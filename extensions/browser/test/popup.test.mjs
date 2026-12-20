@@ -254,3 +254,24 @@ test('popup page save and tab dump show redirected merged slug and refresh stale
   assert.equal(local.lastChannel, 'final-d');
   assert.equal(local.lastChannelId, 'id-final-d');
 });
+
+for (const next of [{ id: 'notes-id', slug: 'notes' }, { id: 'scratch-id', slug: '_', kind: 'scratchpad' }]) {
+  test('a redirected page save preserves a later dropdown choice of #' + next.slug, async t => {
+    const original = { id: 'old-id', slug: 'old' };
+    const merged = { id: 'merged-id', slug: 'merged' };
+    const { element, local } = await openPopup(t, [original, next], original.slug);
+    const pending = Promise.withResolvers();
+    globalThis.fetch.mock.mockImplementation(async url =>
+      url.endsWith('/channels') ? Response.json([merged, next]) : pending.promise);
+    element('btn-save-page').click();
+    await setImmediate();
+    const select = element('channel-select');
+    select.value = next.slug;
+    await select.change();
+    pending.resolve(Response.json({ id: 'saved', channel_id: merged.id, channel_slug: merged.slug }));
+    await setImmediate();
+    assert.equal(element('status-msg').textContent, 'Saved page to #merged');
+    assert.equal(select.value, next.slug);
+    assert.equal(local.lastChannel, next.slug === '_' ? merged.slug : next.slug);
+  });
+}

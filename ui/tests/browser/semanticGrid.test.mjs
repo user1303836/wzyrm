@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { after, before, test } from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
 import { startHub } from './hub.mjs';
+import { shelfEntry } from '../../src/lib/shelf.ts';
 
 const { chromium, request } = createRequire(import.meta.url)('playwright');
 
@@ -165,6 +166,52 @@ async function openApp(t, { width = 1440, height = 900, theme = 'light', hash = 
   await page.locator('[data-wzyrm-part="feed"]').waitFor();
   return page;
 }
+
+test('transparent ink diagrams use the figure mat and respect an explicit Lightbox background', async (t) => {
+  await createChannel('diagrams');
+  const diagram = await postItem('diagrams', 'Transparent ink', {
+    name: 'ink.svg', mimeType: 'image/svg+xml',
+    buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="980" height="295"><path d="M0 0L980 295" stroke="black"/></svg>')
+  });
+  const page = await openApp(t, { hash: '/#channel/diagrams', theme: 'dark' });
+  const preview = page.locator(`[data-preview-id="${diagram.attachments[0].id}"] img`);
+  await preview.evaluate(img => img.decode());
+  const { ratio, brightness } = await preview.evaluate(img => {
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.fillStyle = getComputedStyle(img).backgroundColor;
+    ctx.fillRect(0, 0, 1, 1);
+    return { ratio: img.width / img.height, brightness: ctx.getImageData(0, 0, 1, 1).data[0] };
+  });
+  assert.ok(brightness > 180, 'black ink needs a light mat');
+  assert.ok(Math.abs(ratio - 980 / 295) < .05, 'remove the 4:3 placeholder bands after decoding');
+  const backdrops = page.getByRole('group', { name: 'Image background' });
+  await preview.click();
+  await backdrops.waitFor();
+  assert.equal(await backdrops.getByRole('button', { name: 'Light' }).getAttribute('aria-pressed'), 'true');
+  await backdrops.getByRole('button', { name: 'Dark' }).click();
+  await page.keyboard.press('Escape');
+  await preview.click();
+  assert.equal(await backdrops.getByRole('button', { name: 'Dark' }).getAttribute('aria-pressed'), 'true');
+  await page.keyboard.press('Escape');
+  await page.locator('.view-switch [data-view-mode="semantic"]').click();
+  await page.locator('[data-semantic-cell]').first().click();
+  await page.locator('[data-semantic-detail-hero] img').waitFor();
+  for (const theme of ['light', 'paper', 'mono', 'dark', 'charcoal']) {
+    const mats = await page.evaluate(theme => {
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.classList.toggle('dark', theme === 'dark' || theme === 'charcoal');
+      const ctx = document.createElement('canvas').getContext('2d');
+      return ['.sg-media-base', '[data-semantic-detail-hero] img'].map(selector => {
+        const img = document.querySelector(selector);
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = getComputedStyle(img).backgroundColor;
+        ctx.fillRect(0, 0, 1, 1);
+        return getComputedStyle(img).objectFit === 'contain' && ctx.getImageData(0, 0, 1, 1).data[0] > 180;
+      });
+    }, theme);
+    assert.deepEqual(mats, [true, true], theme);
+  }
+});
 
 test('Semantic Grid view switcher, layout, topic filtering, inline search, and Detail Card work end-to-end', async (t) => {
   const page = await openApp(t, { hash: '/#channel/notes', theme: 'light' });
@@ -437,6 +484,108 @@ test('Semantic Grid view switcher, layout, topic filtering, inline search, and D
   // Verify zero horizontal overflow on 1440x900
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   assert.equal(overflow, false);
+});
+
+test('edge selections stay in the exposed map through every zoom stop, with lines behind the cells', async t => {
+  for (const width of [1024, 1280]) {
+    const page = await openApp(t, { width, height: 800, theme: 'dark' });
+    await page.locator('.view-switch [data-view-mode="semantic"]').click();
+    await page.locator('[data-semantic-cell]').first().waitFor();
+    const edges = await page.locator('[data-semantic-cell]').evaluateAll(nodes => {
+      nodes.sort((a, b) => Number(a.dataset.col) - Number(b.dataset.col));
+      return [nodes[0].dataset.semanticCell, nodes.at(-1).dataset.semanticCell];
+    });
+    for (const id of edges) {
+      const tile = page.locator(`[data-semantic-cell="${id}"]`);
+      await tile.click();
+      await page.locator('[data-semantic-detail]').waitFor();
+      await page.locator('.sg-affinity-layer path').first().waitFor();
+      assert.ok(await page.evaluate(() => {
+        const layer = selector => Number(getComputedStyle(document.querySelector(selector)).zIndex);
+        return layer('.sg-affinity-layer') < layer('.sg-cells-layer');
+      }));
+      const zoom = page.locator('[data-semantic-zoom-level]');
+      for (const stop of ['1×', '2×', '3×', '3.8×']) {
+        if (stop !== '1×') await zoom.click();
+        await page.waitForTimeout(220);
+        assert.equal((await zoom.textContent()).trim(), stop);
+        const bounds = await tile.evaluate(el => {
+          const r = el.getBoundingClientRect();
+          const vp = el.closest('.sg-viewport').getBoundingClientRect();
+          const detail = document.querySelector('[data-semantic-detail]').getBoundingClientRect();
+          return [r.left - vp.left, Math.min(vp.right, detail.left) - r.right, r.top - vp.top, vp.bottom - r.bottom];
+        });
+        assert.ok(bounds.every(n => n >= 0), `${width} at ${stop}: ${bounds}`);
+      }
+      await zoom.click();
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(240);
+    }
+  }
+});
+
+test('compact multi-image and video badges fit the front face, Shelf markers leave filenames clear', async t => {
+  const page = await openApp(t, { width: 390, height: 844, hash: '/#channel/visual', theme: 'dark' });
+  await page.waitForFunction(() => localStorage.wzyrm_library_id);
+  await page.evaluate(entries => {
+    const key = 'wzyrm_shelf:' + localStorage.wzyrm_library_id;
+    localStorage.setItem(key, JSON.stringify({ entries, collapsed: false, lastClearedShelf: [] }));
+    window.dispatchEvent(new StorageEvent('storage', { key }));
+  }, visualItems.map(item => shelfEntry(item)));
+  await page.route('**/api/v1/semantic-grid*', async route => {
+    const data = await (await route.fetch()).json();
+    data.cols = 10;
+    data.rows = 8;
+    const [stack, video, audio, files] = data.cells;
+    const repeat = (cell, count) => Array.from({ length: count }, (_, i) =>
+      ({ ...cell.item.attachments[0], id: cell.item_id + '-' + i }));
+    stack.item.attachments = repeat(stack, 15);
+    Object.assign(files, { kind: 'file', col: 4, row: 4 });
+    files.item.attachments = repeat(files, 5).map(att => ({ ...att, kind: 'file', filename: 'signal.mid' }));
+    video.kind = 'video';
+    const file = video.item.attachments[0];
+    Object.assign(file, { kind: 'video', thumb_url: file.content_url, duration_ms: 5000 });
+    audio.kind = 'audio';
+    audio.col = 5;
+    audio.row = 4;
+    audio.item.attachments = repeat(audio, 4).map(att => ({
+      ...att, kind: 'audio', filename: 'North pier rehearsal microphone B take 015.wav', duration_ms: 9000
+    }));
+    await route.fulfill({ json: data });
+  });
+  await page.locator('.view-switch [data-view-mode="semantic"]').click();
+  await page.locator('.sg-multi-badge-visual').waitFor();
+  assert.equal(await page.locator('.sg-island-label').count(), 0);
+  for (const selector of ['.sg-multi-badge-visual', '.sg-media-pill']) {
+    const badge = page.locator(selector);
+    assert.ok(await badge.evaluate(el => {
+      const frame = el.closest('.sg-media-frame').getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      return r.left >= frame.left && r.right <= frame.right && r.top >= frame.top && r.bottom <= frame.bottom;
+    }), selector);
+    assert.ok(await badge.evaluate(el => !el.closest('.sg-media-frame').querySelector('.sg-shelf-dot')));
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.waitForTimeout(220);
+  const files = page.locator('.sg-cell:has(.sg-ext-pill) .sg-multi-badge-card');
+  assert.equal(await files.innerText(), '5');
+  for (const width of [68, 76, 84, 96, 104]) {
+    assert.ok(await files.evaluate((el, width) => {
+      const cell = el.closest('.sg-cell');
+      cell.style.width = width + 'px';
+      const front = el.closest('.sg-cell-body').getBoundingClientRect();
+      const count = el.getBoundingClientRect();
+      return count.left >= front.left && count.right <= front.right && count.height > 0;
+    }, width), 'file count clipped at ' + width);
+  }
+  await page.locator('[data-semantic-zoom-level]').click();
+  await page.waitForTimeout(220);
+  await page.locator('[data-semantic-zoom-level]').click();
+  await page.waitForTimeout(220);
+  const audio = page.locator('.sg-cell:has(.sg-audio-meta)');
+  const name = await audio.locator('.sg-truncate').boundingBox();
+  const marker = await audio.locator('.sg-shelf-dot').boundingBox();
+  assert.ok(marker.y + marker.height <= name.y);
 });
 
 test('Visual channel supports Meaning/Color perspective toggle and Lightbox preview', async (t) => {

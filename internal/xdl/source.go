@@ -103,7 +103,8 @@ func (w *Worker) archiveSource(ctx context.Context, item *model.Item, link Media
 			}
 			if err != nil {
 				var remote *fileHTTPError
-				if len(p.Files) > 1 && (errors.Is(err, errInvalidFile) || errors.Is(err, errDownloadLimit) || errors.As(err, &remote)) {
+				if len(p.Files) > 1 && (errors.Is(err, errInvalidFile) || errors.Is(err, errDownloadLimit) ||
+					errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &remote)) {
 					missing++
 					err = nil
 					continue

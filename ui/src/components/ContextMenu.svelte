@@ -27,6 +27,7 @@
   let subActiveIdx = $state(-1);
   let subX = $state(0);
   let subY = $state(0);
+  let subMaxHeight = $state<number>();
 
   const openSubmenu = $derived.by((): ContextMenuSubmenu | null => {
     if (!openSubmenuId) return null;
@@ -81,15 +82,24 @@
     const vh = window.innerHeight;
     const pad = 8;
 
-    let left = parentRect.right - 2;
-    if (left + subRect.width > vw - pad) {
-      left = Math.max(pad, parentRect.left - subRect.width + 2);
+    const right = parentRect.right - 2;
+    const left = parentRect.left - subRect.width + 2;
+    const fitsRight = right + subRect.width <= vw - pad;
+    if (!fitsRight && left < pad) {
+      const above = rowRect.top - pad;
+      const below = vh - pad - rowRect.bottom;
+      const openAbove = below < subRect.height && above > below;
+      subMaxHeight = Math.max(0, (openAbove ? above : below) - 2);
+      subX = Math.max(pad, Math.min(parentRect.left, vw - pad - subRect.width));
+      subY = openAbove ? Math.max(pad, rowRect.top - subRect.height) : rowRect.bottom;
+      subOrigin = openAbove ? 'center bottom' : 'center top';
+      return;
     }
     let top = rowRect.top - 4;
     if (top + subRect.height > vh - pad) {
       top = Math.max(pad, vh - subRect.height - pad);
     }
-    subX = Math.max(pad, left);
+    subX = fitsRight ? right : left;
     subY = Math.max(pad, top);
     const rowCenter = rowRect.top + rowRect.height / 2 - subY;
     subOrigin = (subX < parentRect.left ? 'right ' : 'left ') +
@@ -105,6 +115,15 @@
 
   async function showSubmenu(entry: ContextMenuSubmenu, rowEl: HTMLElement | null, focusFirst = false) {
     if (entry.disabled) return;
+    if (!focusFirst && menuEl) {
+      const rect = menuEl.getBoundingClientRect();
+      if (Math.max(rect.left, window.innerWidth - rect.right) < 180 + 8 - 2) {
+        openSubmenuId = null;
+        subActiveIdx = -1;
+        return;
+      }
+    }
+    subMaxHeight = undefined;
     openSubmenuId = entry.id;
     const idxs = selectableIndices(entry.items);
     subActiveIdx = focusFirst && idxs.length > 0 ? idxs[0] : -1;
@@ -422,9 +441,10 @@
       role="menu"
       aria-label={openSubmenu.label}
       style:left={subX + 'px'} style:top={subY + 'px'} style:--menu-origin={subOrigin}
-      class="menu-surface fixed z-[951] min-w-[180px] max-w-[min(340px,calc(100vw-16px))] text-[13px] select-none"
+      class="menu-surface fixed z-[951] w-max min-w-[180px] max-w-[min(340px,calc(100vw-16px))] text-[13px] select-none"
     >
-      <div class="max-h-[min(258px,calc(100dvh-18px))] overflow-y-auto py-1">
+      <div style:max-height={subMaxHeight === undefined ? undefined : Math.min(258, subMaxHeight) + 'px'}
+        class="max-h-[min(258px,calc(100dvh-18px))] overflow-y-auto py-1">
         {#each openSubmenu.items as sub, sIdx (sub.kind === 'divider' ? `sdiv-${sIdx}` : sub.id)}
           {#if sub.kind === 'divider'}
             <div role="separator" class="my-1 mx-3 h-px bg-[var(--border-hairline)]"></div>

@@ -258,3 +258,39 @@ func TestExportRejectsUnconfirmedListing(t *testing.T) {
 		})
 	}
 }
+
+func TestExportKeepsCanonicallyEquivalentFilenamesDistinct(t *testing.T) {
+	client := NewClient("https://fixture.test", "", "test")
+	client.HTTP.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/v1/channels":
+			return cliResponse(200, `[{"slug":"audio","name":"Audio"}]`)
+		case "/api/v1/channels/audio/items":
+			return cliResponse(200, `[{"id":"item","attachments":[
+				{"id":"a","filename":"Café.wav","content_url":"/one"},
+				{"id":"b","filename":"Cafe\u0301.wav","content_url":"/two"}
+			]}]`)
+		case "/one", "/two":
+			return cliResponse(200, req.URL.Path)
+		}
+		t.Fatalf("unexpected export request %s", req.URL)
+		return nil, nil
+	})
+	dir := t.TempDir()
+	if err := cmdExport(t.Context(), client, []string{dir}); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"Café.wav": "/one", "Cafe\u0301_b.wav": "/two"} {
+		data, err := os.ReadFile(filepath.Join(dir, "audio", "attachments", name))
+		if err != nil || string(data) != want {
+			t.Errorf("exported %q: got %q, want %q (%v)", name, data, want, err)
+		}
+	}
+}
+
+func TestItemTablePreservesUTF8AtPreviewBoundary(t *testing.T) {
+	prefix := strings.Repeat("a", 80)
+	if got := itemTablePreview(prefix + "日本語"); got != prefix+"..." {
+		t.Fatalf("invalid item listing %q", got)
+	}
+}

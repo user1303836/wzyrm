@@ -48,6 +48,7 @@
   const rows = $derived(audioRows($pager.page));
   const filtered = $derived(query || key || channel || minimum != null || maximum != null);
   const activeId = $derived($audioEngine.current?.file.id);
+  const currentRow = $derived(activeId && rows.find(row => row.file.id === activeId));
   const cursor = $derived(focused ?? activeId);
   const slots = ['a', 'b'] as const;
 
@@ -65,6 +66,10 @@
 
   export function libraryHistory() {
     return { rows: rows.length, audio: { query, minimum, maximum, key, channel, sort } };
+  }
+
+  export function hasPreviewControls() {
+    return !!currentRow && !currentRow.file.source_offline;
   }
 
   $effect.pre(() => pager.open({ lens: 'audio', scope: libraryScope, text: query, sort, minimum, maximum, key, channel, estimates }));
@@ -122,9 +127,13 @@
       compare(activeId === $audioEngine.a.file.id ? 'b' : 'a');
       return true;
     }
-    if (!rows.length) return false;
     const rowId = target?.closest<HTMLElement>('[data-audio-row]')?.dataset.audioRow ?? cursor;
     const index = rows.findIndex(row => row.file.id === rowId);
+    if (k === ' ' && index < 0 && activeId && !hasPreviewControls()) {
+      if (!e.repeat) audioEngine.toggle();
+      return true;
+    }
+    if (!rows.length) return false;
     if (k === 'arrowdown' || k === 'arrowup') {
       const next = index < 0 ? k === 'arrowdown' ? 0 : rows.length - 1
         : Math.max(0, Math.min(rows.length - 1, index + (k === 'arrowdown' ? 1 : -1)));

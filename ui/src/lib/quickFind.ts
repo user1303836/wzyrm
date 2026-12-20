@@ -146,11 +146,12 @@ export function matchingAttachments(item: Item, query: string): Attachment[] {
     const match = taggedItem(item, tags);
     if (!match) return [];
     attachments = matchedAttachments(match);
-    if (kinds.length && !kinds.some(kind => ['link', 'note', 'tab_dump'].includes(kind))) {
-      attachments = attachments.filter(matchesKind);
-    }
-    if (extensions.length) attachments = attachments.filter(matchesExtension);
   }
+  // A sibling file can supply the full-text hit for a matching post.
+  if (kinds.length && !kinds.some(kind => ['link', 'note', 'tab_dump'].includes(kind))) {
+    attachments = attachments.filter(matchesKind);
+  }
+  if (extensions.length) attachments = attachments.filter(matchesExtension);
   if (attachments.length <= 1) return attachments;
   const filename = text.trim().replace(/^"|"$/g, '').toLowerCase();
   if (filename && !item.similarity) {

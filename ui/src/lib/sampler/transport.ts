@@ -7,13 +7,19 @@ const modules = new WeakMap<AudioContext, Map<string, Promise<void>>>();
 async function install(context: AudioContext, id: string) {
   let cache = modules.get(context);
   if (!cache) modules.set(context, cache = new Map());
-  if (!cache.has(id)) {
-    const blob = new Blob([workletSource(id)], { type: 'text/javascript' });
-    const url = URL.createObjectURL(blob);
-    const ready = context.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
+  if (cache.has(id)) return cache.get(id);
+  const blob = new Blob([workletSource(id)], { type: 'text/javascript' });
+  const url = URL.createObjectURL(blob);
+  try {
+    const ready = context.audioWorklet.addModule(url);
     cache.set(id, ready);
+    await ready;
+  } catch (error) {
+    cache.delete(id);
+    throw error;
+  } finally {
+    URL.revokeObjectURL(url);
   }
-  return cache.get(id);
 }
 
 export async function createTransport(context: AudioContext, source: SampleSource, initial: SamplerPatch,

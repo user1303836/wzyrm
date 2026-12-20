@@ -86,7 +86,12 @@ function localRange(value: string, now: Date) {
 }
 
 function validDate(value: string) {
-  return /^(?:today|yesterday|[1-9]\d*[hdw]|\d{4}(?:-(?:0[1-9]|1[0-2]))?)$/i.test(value) ||
+  const relative = /^([1-9]\d*)([hdw])$/.exec(value.toLowerCase());
+  if (relative) {
+    const hours = relative[2] === 'h' ? 1 : relative[2] === 'd' ? 24 : 168;
+    return Number(relative[1]) * hours * 3_600_000_000_000 < 2 ** 63;
+  }
+  return /^(?:today|yesterday|\d{4}(?:-(?:0[1-9]|1[0-2]))?)$/i.test(value) ||
     Boolean(localDayStartISO(value)) || (/^\d{4}-\d\d-\d\dT/i.test(value) && Number.isFinite(Date.parse(value)));
 }
 

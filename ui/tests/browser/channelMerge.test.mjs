@@ -415,3 +415,48 @@ test('red-team regressions: HTTP abort after server merge, live SampleEditor rem
   await ctxMenu.waitFor({ state: 'detached' });
   await rail.locator('[data-channel-drop-slug="ctx-menu-merged"]').waitFor();
 });
+
+test('merge review fits source names and counts on phones and refreshes live totals', async t => {
+  const a = await createChan('Café Review');
+  const b = await createChan('Arrivals');
+  const parent = await postItem(a.slug, { body: 'Notes', pinned: true });
+  const thread = await (await api.post('/api/v1/channels/' + a.slug + '/threads', {
+    data: { title: 'Responses', parent_item_id: parent.id }
+  })).json();
+  await postItem(a.slug, { body: 'A reply', thread_id: thread.id });
+  const deleted = await postItem(a.slug, { body: 'Removed' });
+  assert.ok((await api.delete('/api/v1/items/' + deleted.id)).ok());
+  await postItem(b.slug, { body: 'Second channel' });
+  const page = await openPage(t);
+  const row = channel => page.locator('[data-wzyrm-part="rail"] [data-channel-drop-slug="' + channel.slug + '"]');
+  for (const channel of [a, b]) await row(channel).click({ modifiers: [modKey] });
+  await row(a).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Merge 2 channels…' }).click();
+  const modal = page.locator('[data-merge-channels-modal]');
+  await modal.getByLabel('Merged channel name').fill('Studio Review');
+  const counts = modal.getByText(/1 post · 1 reply · 1 thread · 1 pinned · 1 in Trash/);
+  await counts.waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await t.test('source name and all counts stay in view', async () => {
+    assert.ok(await counts.evaluate(el => {
+      const row = el.parentElement;
+      const name = row.querySelector('span span').getBoundingClientRect();
+      const label = el.getBoundingClientRect();
+      return name.width > 20 && row.scrollWidth <= row.clientWidth && label.right <= row.getBoundingClientRect().right + 1;
+    }));
+  });
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await modal.getByRole('button', { name: 'Review merge' }).click();
+  await modal.getByText('2 posts', { exact: true }).waitFor();
+  const confirmation = modal.locator('[data-confirm-merge-channels]');
+  let gated = false;
+  await page.route('**/channels/merge/preview', async route => {
+    gated = await confirmation.isDisabled();
+    await route.continue();
+  });
+  await postItem(b.slug, { body: 'Added during confirmation' });
+  await modal.getByText('3 posts', { exact: true }).waitFor();
+  await modal.locator('[data-confirm-merge-channels]:enabled').waitFor();
+  assert.ok(gated);
+  await modal.getByText('1 reply', { exact: true }).waitFor();
+});

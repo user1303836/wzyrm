@@ -23,6 +23,7 @@ import (
 
 	"golang.org/x/image/webp"
 
+	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
@@ -169,37 +170,13 @@ func detectArticleImageMagic(head []byte) string {
 	if len(head) >= 12 && string(head[:4]) == "RIFF" && string(head[8:12]) == "WEBP" {
 		return "image/webp"
 	}
-	if isAVIFMagic(head) {
+	if media.IsAVIF(head) {
 		return "image/avif"
 	}
 	if isSVGMagic(head) {
 		return "image/svg+xml"
 	}
 	return ""
-}
-
-func isAVIFMagic(head []byte) bool {
-	if len(head) < 12 || string(head[4:8]) != "ftyp" {
-		return false
-	}
-	boxSize := int(binary.BigEndian.Uint32(head[0:4]))
-	if boxSize < 12 {
-		return false
-	}
-	if boxSize > len(head) {
-		boxSize = len(head)
-	}
-	major := string(head[8:12])
-	if major == "avif" || major == "avis" {
-		return true
-	}
-	for off := 16; off+4 <= boxSize; off += 4 {
-		brand := string(head[off : off+4])
-		if brand == "avif" || brand == "avis" {
-			return true
-		}
-	}
-	return false
 }
 
 func isSVGMagic(head []byte) bool {
@@ -387,7 +364,7 @@ func (w *Worker) cacheArticleImage(ctx context.Context, rawURL string) (model.Li
 		}
 		written += nc
 	}
-	if written == 0 || written > maxAllowed {
+	if written == 0 || written > maxAllowed || resp.ContentLength > 0 && written != resp.ContentLength {
 		tmp.Close()
 		return model.LinkMedia{}, false
 	}
@@ -654,12 +631,13 @@ func parseSVGFile(f *os.File) (int, int, bool) {
 	dec.Strict = true
 	dec.Entity = xml.HTMLEntity
 	var rootSeen bool
+	depth := 0
 	var width, height int
 	tokens := 0
 	for {
 		tok, err := dec.Token()
 		if errors.Is(err, io.EOF) {
-			return width, height, rootSeen
+			return width, height, rootSeen && depth == 0
 		}
 		if err != nil {
 			return 0, 0, false
@@ -668,8 +646,19 @@ func parseSVGFile(f *os.File) (int, int, bool) {
 		if tokens > maxSVGXMLTokens {
 			return 0, 0, false
 		}
-		if se, ok := tok.(xml.StartElement); ok && !rootSeen {
-			if !strings.EqualFold(se.Name.Local, "svg") {
+		switch se := tok.(type) {
+		case xml.EndElement:
+			depth--
+		case xml.CharData:
+			if depth == 0 && len(bytes.TrimSpace(bytes.TrimPrefix(se, []byte("\xef\xbb\xbf")))) != 0 {
+				return 0, 0, false
+			}
+		case xml.StartElement:
+			depth++
+			if depth != 1 {
+				continue
+			}
+			if rootSeen || se.Name.Local != "svg" || se.Name.Space != "" && se.Name.Space != "http://www.w3.org/2000/svg" {
 				return 0, 0, false
 			}
 			rootSeen = true
@@ -739,11 +728,13 @@ func (w *Worker) HydrateLinkMedia(ctx context.Context, linkID string) (*model.Li
 			defer w.store.BeginIngest()()
 			media = w.cacheArticleImages(opCtx, link.ArticleMarkdown)
 		}
-		updated, ev, err := w.db.SaveLinkEmbedMedia(opCtx, link.ID, media)
+		updated, ev, err := w.db.HydrateArticleMedia(opCtx, link.ID, link.ArticleMarkdown, media)
 		if err != nil {
 			return nil, err
 		}
-		w.publishLinkReadyAndUpdated(opCtx, ev, link.ItemID)
+		if ev != nil {
+			w.publishLinkReadyAndUpdated(opCtx, ev, link.ItemID)
+		}
 		return updated, nil
 	})
 	if err != nil {

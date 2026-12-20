@@ -48,6 +48,22 @@ test('drafts isolate channels, threads, replies and libraries, and only text sur
   assert.equal(reload('B', 'channel:1').value.body, 'Bchannel:1');
 });
 
+test('draft storage and merged drafts keep Unicode characters intact at the text limit', t => {
+  storage(t);
+  const open = createDrafts();
+  const target = open('A', 'channel:target');
+  const source = open('A', 'channel:source');
+  const prefix = 'a'.repeat(draftTextLimit - 1);
+  target.set(value(prefix + '🎵'));
+  target.flush();
+  assert.equal(createDrafts()('A', 'channel:target').value.body.length, prefix.length);
+  target.set(value(prefix.slice(2)));
+  source.set(value('🎵'));
+  target.absorb(source);
+  assert.equal(target.value.body.length, prefix.length);
+  assert.ok(target.value.body.endsWith('\n\n'));
+});
+
 test('typing is debounced and successful submit clears storage before a pending timer can recreate it', async t => {
   const values = storage(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });

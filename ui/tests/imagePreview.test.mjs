@@ -1,13 +1,34 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  thumbnailSource, initialTier, needsOriginal, imageSize, requestImage
+  gridPreviewSource, isSvgImage, thumbnailSource, initialTier, needsOriginal, imageSize, requestImage
 } from '../src/lib/imagePreview.ts';
 
 const proof = {
   kind: 'image', width: 6752, height: 2880, size_bytes: 28_500_000,
   thumb_url: '/thumb', preview_url: '/preview', content_url: '/content'
 };
+
+test('SVG mats cover diagrams with MIME parameters and older filename-only uploads', () => {
+  assert.ok(isSvgImage({ ...proof, filename: 'proof', mime_type: 'image/svg+xml; charset=utf-8' }));
+  assert.ok(isSvgImage({ ...proof, filename: 'ink.SVG' }));
+  assert.ok(!isSvgImage({ ...proof, filename: 'ink.svg.png', mime_type: 'image/png' }));
+  assert.ok(!isSvgImage({ kind: 'file', filename: 'ink.svg' }));
+  assert.ok(!isSvgImage(undefined));
+});
+
+test('grid resolves real pixel demand for cropped and justified panoramas without fetching big originals', () => {
+  const panorama = { ...proof, width: 2400, height: 600 };
+  assert.equal(gridPreviewSource(panorama, 370, 370, 2), '/preview');
+  assert.equal(gridPreviewSource(panorama, 1118, 279, 2), '/preview');
+  assert.equal(gridPreviewSource(panorama, 370, 370, 2, true), '');
+  assert.equal(gridPreviewSource(panorama, 200, 50, 2), '');
+  assert.equal(gridPreviewSource({ ...panorama, source_offline: true }, 370, 370, 2), '');
+  const legacy = { ...panorama, preview_url: undefined };
+  assert.equal(gridPreviewSource(legacy, 370, 370, 2), '');
+  assert.equal(gridPreviewSource({ ...legacy, size_bytes: 10000 }, 370, 370, 2), '/content');
+  assert.equal(gridPreviewSource({ ...legacy, width: 600, height: 2400, size_bytes: 10000 }, 370, 370, 2), '/content');
+});
 
 test('a display tier is opt-in per file and large cards never request an original', () => {
   assert.equal(initialTier(proof), 'display');

@@ -85,8 +85,8 @@ export function regionFile(file: Attachment, region: NamedRegion): Attachment {
   const slice = regionAttachment(file, region);
   const name = region.name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^[. ]+|[. ]+$/g, '') || 'Region';
   const stem = file.filename.replace(/\.[^.]*$/, '');
-  const ext = file.filename.match(/\.(wav|mp3|aiff?|flac|m4a|ogg)$/i)?.[1] ?? 'wav';
-  return { ...slice, filename: stem + ' - ' + name + '.' + ext, mime_type: ext === 'wav' ? 'audio/wav' : file.mime_type };
+  const ext = slice.filename.slice(slice.filename.lastIndexOf('.'));
+  return { ...slice, filename: stem + ' - ' + name + ext };
 }
 
 export function audioRows(page: LibraryPage | null): AudioRow[] {

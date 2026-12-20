@@ -33,6 +33,7 @@
     onReconnectStorage,
     onClose,
     onRetry,
+    onOpenThread,
     onSendReply,
     onInspectItem,
     onInspectAttachment,
@@ -74,6 +75,7 @@
     onReconnectStorage?: () => Promise<void> | void;
     onClose: () => void;
     onRetry?: () => void;
+    onOpenThread: (item: Item) => void;
     onSendReply: SavePosts;
     onInspectItem?: (item: Item) => void;
     onInspectAttachment?: (att: Attachment, item: Item) => void;
@@ -107,6 +109,12 @@
 
   export function showsItem(id: string) {
     return itemInViewport(viewportEl, id);
+  }
+
+  export function revealReply(id: string) {
+    const card = repliesEl?.querySelector<HTMLElement>(`article[data-item-id="${CSS.escape(id)}"]`);
+    if (card) replyScroll.center(card);
+    return card;
   }
 
   $effect(() => {
@@ -246,7 +254,7 @@
               {onOpenReader}
               onExpandEmbed={replyScroll.release}
               {onProvenance}
-              onOpenThread={focus}
+              {onOpenThread}
               {onJumpChannel}
               {onClickTag}
               {onTogglePin}

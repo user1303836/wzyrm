@@ -704,11 +704,11 @@
         type="button"
         onclick={onBack}
         class="h-7 px-2 rounded-md text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 transition cursor-pointer shrink-0"
-        aria-label={`Back to ${channelLabel(sourceSlug)}`}
-        title={`Back to ${channelLabel(sourceSlug)}`}
+        aria-label="Back"
+        title="Back"
       >
         <Icon name="arrow-left" size={13} />
-        <span class="font-mono-meta hidden @[660px]/toolbar:inline">{channelLabel(sourceSlug)}</span>
+        <span class="hidden @[660px]/toolbar:inline">Back</span>
       </button>
 
       <span class="hidden @[660px]/toolbar:inline text-[var(--border-strong)] shrink-0">/</span>
@@ -912,7 +912,7 @@
               onclick={onBack}
               class="h-7 px-3 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--ink-primary)] cursor-pointer"
             >
-              Back to {channelLabel(sourceSlug)}
+              Back
             </button>
           </div>
         </div>

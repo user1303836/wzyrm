@@ -23,19 +23,22 @@ func AIFFPreview(src io.ReaderAt, size int64) (io.ReadSeeker, error) {
 	var channels, frames, bits, rate, data, length int64
 	little := false
 	var chunk [8]byte
-	for pos, count := int64(12), 0; pos+8 <= end && count < 1024; count++ {
+	for pos, count := int64(12), 0; pos < end; count++ {
+		if pos+8 > end || count >= 1024 {
+			return nil, ErrUnprocessableMedia
+		}
 		if _, err := src.ReadAt(chunk[:], pos); err != nil {
 			return nil, err
 		}
 		pos += 8
 		n := int64(be.Uint32(chunk[4:]))
-		if pos+n > end {
+		if pos+n+n%2 > end {
 			return nil, ErrUnprocessableMedia
 		}
 		switch string(chunk[:4]) {
 		case "COMM":
 			var comm [22]byte
-			if n < 18 || format == "AIFC" && n < 22 {
+			if rate != 0 || n < 18 || format == "AIFC" && n < 22 {
 				return nil, ErrUnprocessableMedia
 			}
 			if _, err := src.ReadAt(comm[:min(n, 22)], pos); err != nil {
@@ -54,6 +57,9 @@ func AIFFPreview(src io.ReaderAt, size int64) (io.ReadSeeker, error) {
 			frames = int64(be.Uint32(comm[2:]))
 			bits = int64(be.Uint16(comm[6:]))
 			// AIFF rates use an 80-bit float with an explicit leading bit.
+			if comm[10]&0x80 == 0 {
+				return nil, ErrUnprocessableMedia
+			}
 			exponent := int(be.Uint16(comm[8:])) - 16383 - 63
 			hz := math.Ldexp(float64(be.Uint64(comm[10:])), exponent)
 			if hz < 1 || hz > 768000 || channels < 1 || channels > 8 || bits < 8 || bits > 32 || bits%8 != 0 {
@@ -62,7 +68,7 @@ func AIFFPreview(src io.ReaderAt, size int64) (io.ReadSeeker, error) {
 			rate = int64(math.Round(hz))
 		case "SSND":
 			var offset [4]byte
-			if n < 8 {
+			if data != 0 || n < 8 {
 				return nil, ErrUnprocessableMedia
 			}
 			if _, err := src.ReadAt(offset[:], pos); err != nil {
@@ -70,9 +76,6 @@ func AIFFPreview(src io.ReaderAt, size int64) (io.ReadSeeker, error) {
 			}
 			skip := 8 + int64(be.Uint32(offset[:]))
 			data, length = pos+skip, n-skip
-		}
-		if rate > 0 && data > 0 {
-			break
 		}
 		pos += n + n%2
 	}

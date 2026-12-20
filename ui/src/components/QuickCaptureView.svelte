@@ -507,7 +507,7 @@
     class="detached-title h-9 px-3 flex items-center justify-between gap-2 shrink-0 select-none"
   >
     <div class="relative flex items-center gap-1.5 min-w-0">
-      <span class="brand-mark size-5" aria-hidden="true"></span>
+      <span class="brand-mark size-5 shrink-0" aria-hidden="true"></span>
 
       <button
         type="button"
@@ -516,7 +516,7 @@
         aria-expanded={pickerOpen}
         aria-label="Switch target channel"
         title={`Switch channel (${formatComboDisplay(channelHotkey)} or ⌥↑/↓)`}
-        class={`inline-flex items-center gap-1 font-mono-meta text-[11.5px] font-medium px-2 py-0.5 rounded-md border transition cursor-pointer ${
+        class={`inline-flex min-w-0 items-center gap-1 font-mono-meta text-[11.5px] font-medium px-2 py-0.5 rounded-md border transition cursor-pointer ${
           pickerOpen
             ? 'bg-[var(--bg-selected)] border-[var(--accent-border)] text-[var(--ink-primary)]'
             : 'bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border-[var(--border-hairline)] text-[var(--ink-primary)]'
@@ -538,9 +538,9 @@
         <div
           role="listbox"
           aria-label="Target channels"
-          class="menu-surface absolute left-0 top-[calc(100%+6px)] z-30 w-[236px]"
+          class="menu-surface absolute left-0 top-[calc(100%+6px)] z-30 w-[236px] flex flex-col max-h-[calc(100dvh-44px)]"
         >
-          <div class="px-2 py-1.5 border-b border-[var(--border-hairline)] flex items-center gap-1.5">
+          <div class="px-2 py-1.5 border-b border-[var(--border-hairline)] flex items-center gap-1.5 shrink-0">
             <Icon name="hash" size={12} class="text-[var(--ink-muted)]" />
             <input
               bind:this={pickerInputEl}
@@ -553,7 +553,7 @@
             />
           </div>
 
-          <div class="max-h-[168px] overflow-y-auto py-1">
+          <div class="min-h-0 max-h-[168px] overflow-y-auto py-1">
             {#if filteredChannels.length === 0}
               <div class="px-2.5 py-2 text-[11px] text-[var(--ink-muted)]">No matching channel</div>
             {:else}
@@ -586,12 +586,11 @@
       {/if}
     </div>
 
-    <div class="flex items-center gap-1.5 shrink-0">
+    <div class="flex items-center gap-1.5 min-w-0">
       {#if postedFlash && (inTauri || (!body && !stagedFiles.length))}
         {@const saved = postedFlash}
-        <span class="text-[11px] text-[var(--ink-secondary)] truncate max-w-[160px]">
-          Saved to {channelLabel(channels.find(c => c.id === saved.channel_id) ?? saved.channel_slug)}
-        </span>
+        {@const confirmation = 'Saved to ' + channelLabel(channels.find(c => c.id === saved.channel_id) ?? saved.channel_slug)}
+        <span class="text-[11px] text-[var(--ink-secondary)] truncate max-w-[160px]" title={confirmation}>{confirmation}</span>
         <button type="button" class="text-[11px] font-medium hover:underline cursor-pointer"
           onclick={() => showSavedItem(saved).catch(() => { postedFlash = undefined; errorMsg = 'Could not open the post'; })}>Show</button>
       {:else if errorMsg}

@@ -84,6 +84,7 @@
     fetchBootstrap,
     fetchChannels,
     fetchChannelItems,
+    fetchChannelThreads,
     fetchItemsPage,
     type PageCursor,
     fetchItem,
@@ -444,7 +445,7 @@
   let draggingFiles = $state(false);
   let uploadProgress = $state<UploadProgress | null>(null);
   const draftFor = createDrafts((drop, keptMemo) => {
-    if (drop.memoryOnly) showToast(`${drop.memoryOnly} Keep this window open until saved.`, { durationMs: 7000 });
+    if (drop.memoryOnly) warnMemoryOnly(drop.memoryOnly);
     else if (keptMemo) showToast(drop.channelSlug ? `Voice memo kept in your ${channelLabel(drop.channelSlug)} draft.` :
       'Voice memo kept in Transfers.');
     void refreshOfflineDrops();
@@ -548,6 +549,7 @@
     onAction?: () => void;
     secondary?: { label: string; run: () => void };
     durationMs?: number;
+    wrap?: boolean;
   };
   let toast = $state<({ msg: string } & ToastOptions) | null>(null);
   const pendingSaves = new Map<() => void, ReturnType<typeof setTimeout> | undefined>();
@@ -1083,6 +1085,10 @@
     return `lens:${nav.lens}${suffix}`;
   }
 
+  function warnMemoryOnly(reason: string) {
+    showToast(`Keep this window open until saved. ${reason}`, { durationMs: 7000, wrap: true });
+  }
+
   function showToast(msg: string, opts?: ToastOptions) {
     if (toastTimer) clearTimeout(toastTimer);
     toast = { msg, ...opts };
@@ -1247,7 +1253,7 @@
     pendingSaves.clear();
   }
 
-  function confirmSaved(posts: Item[], partial?: { summary: string; retry?: () => void }) {
+  function confirmSaved(posts: Item[], partial?: { summary: string; retry?: () => void; wrap?: boolean }) {
     if (!posts.length) return;
     const routes = new Map<string, UndoAction>();
     for (const item of posts) {
@@ -1277,7 +1283,7 @@
       const secondary = partial?.retry ? { label: 'Retry', run: partial.retry }
         : actionLabel === 'Show' && reverse ? { label: 'Undo', run: reverse } : undefined;
       showToast(partial ? `${message} · ${partial.summary}` : message, {
-        actionLabel, durationMs: 7000,
+        actionLabel, durationMs: 7000, wrap: partial?.wrap,
         onAction: actionLabel === 'Show' ? () => showIncoming(item) : reverse,
         secondary
       });
@@ -1310,6 +1316,11 @@
     if (focusedItemId !== noteMatch.id || quickFind) {
       noteMatch = undefined;
       return;
+    }
+    if (activeReplyParent) {
+      const reply = threadDrawerRef?.revealReply(noteMatch.id);
+      if (reply) return highlightPassage(reply.querySelector<HTMLElement>('[data-message-body]') ?? reply, noteMatch.match,
+        reply.closest<HTMLElement>('[data-drawer-scroll]') ?? undefined, 'note-match');
     }
     const card = feedViewportEl?.querySelector<HTMLElement>(`article[data-item-id="${CSS.escape(noteMatch.id)}"]`);
     if (!card || !feedViewportEl) return;
@@ -4315,6 +4326,38 @@
         return;
       }
     }
+    const channel = currentChannels.resolve(item.channel_id, item.channel_slug);
+    if (channel && item.thread_id && !channel.threads?.some(thread => thread.id === item.thread_id)) {
+      // Bootstrap lists standalone threads only. Replies belong in their parent's drawer.
+      overlayRequest?.abort();
+      const request = overlayRequest = new AbortController();
+      const library = activeLibraryId;
+      try {
+        const threads = await fetchChannelThreads(channel.id, request.signal);
+        const thread = threads.find(row => row.id === item.thread_id);
+        if (!thread) throw new Error('Missing thread');
+        if (thread.parent_item_id) {
+          const parent = await fetchItem(thread.parent_item_id, request.signal);
+          if (request.signal.aborted || library !== activeLibraryId) return;
+          if (parent.reply_thread_id !== thread.id) throw new Error('Thread changed');
+          if (parent.thread_id) {
+            await selectNav({ kind: 'channel', slug: channel.slug }, { initial });
+          } else {
+            await jumpToFeedItem(parent, initial);
+          }
+          if (library !== activeLibraryId || activeNav.kind !== 'channel' || activeNav.slug !== channel.slug || activeNav.threadId) return;
+          await openReplyThread(parent, item);
+          if (activeReplyParent?.id !== parent.id) return;
+          focusedItemId = item.id;
+          await tick();
+          threadDrawerRef?.revealReply(item.id);
+          return;
+        }
+      } catch {
+        if (!request.signal.aborted && library === activeLibraryId) showToast('Could not open this conversation.');
+        return;
+      }
+    }
     return jumpToFeedItem(item, initial);
   }
 
@@ -4397,7 +4440,7 @@
           const warning = drops.find(d => d.memoryOnly)?.memoryOnly;
           if (!warning) draft?.staged(posts);
           if (!isCurrent()) return;
-          if (warning) showToast(`${warning} Keep this window open until saved.`, { durationMs: 7000 });
+          if (warning) warnMemoryOnly(warning);
           void refreshOfflineDrops();
         }
       }, posts);
@@ -4440,13 +4483,13 @@
       if (queued) {
         const targetIds = results.filter(row => 'channelSlug' in row).map(row => row.id);
         const retry = () => void flushOfflineQueue({ includeFailed: true, targetIds });
-        if (queued.memoryOnly) showToast(`${queued.memoryOnly} Keep this window open until saved.`, { durationMs: 7000 });
+        if (queued.memoryOnly) warnMemoryOnly(queued.memoryOnly);
         else if (queued.state === 'queued') showToast('Waiting to sync', jump);
         else showToast(queued.state === 'auth_required' ? "Couldn't save. Sign in to retry." :
           queued.lastError === unavailableDestination ? `Couldn't save. ${unavailableDestination}` : "Couldn't save", {
           actionLabel: 'Retry', onAction: retry, durationMs: 5000
         });
-        confirmSaved(posted, queued.memoryOnly ? { summary: 'Keep this window open until all are saved.' }
+        confirmSaved(posted, queued.memoryOnly ? { summary: 'Keep this window open until all are saved.', wrap: true }
           : queued.state === 'queued' ? { summary: `${targetIds.length} waiting to sync` }
           : { summary: `${targetIds.length} failed`, retry });
       } else confirmSaved(posted);
@@ -4835,12 +4878,13 @@
       if (liveArrival(ev, device, clientId) && ev.item_id === ev.payload.item_id) incoming?.handoff(ev.payload);
       return;
     }
-    if (ev.type === 'item.created' && ev.item_id && ev.item_id === ev.payload?.id) {
+    const newCapture = ev.type === 'item.created' && !ev.replayed && !ev.restored;
+    if (newCapture && ev.item_id && ev.item_id === ev.payload?.id) {
       if (liveArrival(ev, device, clientId)) {
         incoming?.arrive(ev.payload);
         if (!recentView && ev.actor_id !== 'system:arena') markDeviceSave(ev.payload);
       }
-      if (inTauri && !ev.replayed && emptyBeforeSave && firstRun.fromQuickCapture(ev.client_id)) {
+      if (inTauri && emptyBeforeSave && firstRun.fromQuickCapture(ev.client_id)) {
         confirmedCapture(true, ev.payload);
       }
     }
@@ -5163,13 +5207,13 @@
       if (activeTabDumpId) {
         scheduleTabDumpRefresh();
       }
-      if (ev.type === 'item.created' && !ev.replayed && ev.client_id !== clientId && feedViewportEl &&
+      if (newCapture && ev.client_id !== clientId && feedViewportEl &&
           !atLatest(feedViewportEl) && !items.some(item => item.id === ev.item_id) &&
           (activeNav.kind === 'view' || !ev.payload || itemForFeed(ev.payload, activeNav))) {
         feedScroll.release();
         arrivals = [...arrivals.slice(-199), ev.item_id];
       }
-      if (ev.type === 'item.created' && !ev.replayed && ev.payload?.id === ev.item_id &&
+      if (newCapture && ev.payload?.id === ev.item_id &&
           (ev.payload as Item).refs?.some(ref => ref.relation === 'copy')) {
         receiveCopy(ev.payload);
       } else refreshLive(ev.item_id);
@@ -5179,7 +5223,7 @@
     }
   }
 
-  async function openReplyThread(item: Item) {
+  async function openReplyThread(item: Item, target?: Item) {
     const reqSeq = ++repliesRequestSeq;
     closeDrawers();
     activeReplyParent = item;
@@ -5197,7 +5241,7 @@
         if (!channel) throw new Error('This channel is unavailable.');
         const list = await fetchChannelItems(channel, { threadId: item.reply_thread_id, repliesOnly: true, limit: 100 });
         if (reqSeq !== repliesRequestSeq || activeReplyParent?.id !== item.id) return;
-        threadReplies = mergeDrawerPage(list, threadReplies, changes)
+        threadReplies = mergeDrawerPage(target ? includeJumpTarget(list, target) : list, threadReplies, changes)
           .sort((a, b) => a.id.localeCompare(b.id));
         repliesError = null;
       } catch (err) {
@@ -6930,7 +6974,7 @@
             class="fixed right-4 max-w-[calc(100vw-2rem)] z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in"
             style="box-shadow: var(--shadow-popover);"
           >
-            <span class="truncate max-w-[min(55vw,28rem)]">{toast.msg}</span>
+            <span class={toast.wrap ? 'min-w-0 max-w-md [overflow-wrap:anywhere]' : 'truncate max-w-[min(55vw,28rem)]'}>{toast.msg}</span>
             {#if toast.actionLabel && toast.onAction}
               <button
                 type="button"
@@ -7014,6 +7058,7 @@
           repliesError = null;
         }}
         onRetry={() => activeReplyParent && openReplyThread(activeReplyParent)}
+        onOpenThread={openReplyThread}
         onSendReply={handleSendReply}
         onInspectItem={(target) => openInspector(target)}
         onInspectAttachment={(att, target) => openInspector(target, att.id)}
@@ -7079,7 +7124,7 @@
     </div>
 
     {#key connectionRevision}
-      <PersistentAudioDock hidden={!!audioBrowser || quietMode} onJump={jumpToResult} />
+      <PersistentAudioDock hidden={quietMode || !!audioBrowser?.hasPreviewControls()} onJump={jumpToResult} />
       <IncomingDeviceToast bind:this={incoming} {shelf} {currentChannels} accept={acceptHandoffs}
         bottomSpace={composeHeight + shelfHeight + (newItemCount && !latestAtTop ? 36 : 0) + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
     {/key}

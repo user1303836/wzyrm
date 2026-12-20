@@ -8,6 +8,11 @@ export type PreviewSource = Pick<Attachment, 'filename' | 'content_url' | 'previ
   thumb_url?: string | null;
 };
 
+export function isSvgImage(file?: Pick<Attachment, 'kind' | 'mime_type' | 'filename'> | null) {
+  return file?.kind === 'image' &&
+    (/^image\/svg\+xml(?:\s*;|$)/i.test(file.mime_type) || /\.svgz?$/i.test(file.filename));
+}
+
 export function largeImage(file: Attachment) {
   return file.kind === 'image' && !/^(blob:|data:)/i.test(file.content_url) &&
     (!!file.preview_url || file.size_bytes >= 2 * 1024 ** 2 || (file.width ?? 0) * (file.height ?? 0) >= 6_000_000);
@@ -15,6 +20,15 @@ export function largeImage(file: Attachment) {
 
 export function thumbnailSource(file: Attachment) {
   return file.thumb_url || (file.kind === 'image' && !file.source_offline && !largeImage(file) ? file.content_url : '');
+}
+
+export function gridPreviewSource(file: Attachment, width: number, height: number, density: number, contain = false) {
+  if (file.kind !== 'image' || file.source_offline || !file.width || !file.height || isSvgImage(file)) return '';
+  const edge = Math.max(file.width, file.height);
+  const fit = contain ? Math.min : Math.max;
+  // The hub limits the long edge of thumbnails to 800px. Cover can magnify just a narrow slice.
+  if (edge <= 800 || fit(width / file.width, height / file.height) * edge * density <= 800) return '';
+  return file.preview_url || (!largeImage(file) ? file.content_url : '');
 }
 
 export function initialTier(file: PreviewSource) {

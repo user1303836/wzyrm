@@ -342,6 +342,15 @@ func (s *Server) attachmentOffline(w http.ResponseWriter, att *model.Attachment,
 	return true
 }
 
+func attachmentContent(att *model.Attachment, src io.ReadSeeker, size int64, preview bool) (body io.ReadSeeker, name, mime, tag string) {
+	if reader, ok := src.(io.ReaderAt); ok && preview && model.IsAIFF(att.Kind, att.MimeType) {
+		if wav, err := media.AIFFPreview(reader, size); err == nil {
+			return wav, strings.TrimSuffix(att.Filename, filepath.Ext(att.Filename)) + ".wav", "audio/wav", att.BlobHash + "-wav-v1"
+		}
+	}
+	return src, att.Filename, att.MimeType, att.BlobHash
+}
+
 func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, att *model.Attachment, audioPreview bool) {
 	rsc, size, err := s.store.OpenAttachment(r.Context(), att.StorageMode, att.BlobHash, att.LinkedPath)
 	if err != nil {
@@ -353,15 +362,7 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, att *model.At
 	defer rsc.Close()
 
 	download := r.URL.Query().Get("download") == "1"
-	var body io.ReadSeeker = rsc
-	name, mime, tag := att.Filename, att.MimeType, att.BlobHash
-	if src, ok := rsc.(io.ReaderAt); ok && audioPreview && !download {
-		if wav, err := media.AIFFPreview(src, size); err == nil {
-			body = wav
-			name = strings.TrimSuffix(name, filepath.Ext(name)) + ".wav"
-			mime, tag = "audio/wav", tag+"-wav-v1"
-		}
-	}
+	body, name, mime, tag := attachmentContent(att, rsc, size, audioPreview && !download)
 	w.Header().Set("Content-Type", mime)
 	modified := att.CreatedAt
 	if att.StorageMode == "linked" {

@@ -39,17 +39,36 @@ func checkChannelWriteTx(ctx context.Context, tx *sql.Tx, scopes []string, chann
 }
 
 func (d *DB) BlobVisible(ctx context.Context, hash string) (bool, error) {
+	var q sqlQueryer = d.sql
+	var allowed *string
+	if tokenID := tokenIDFromContext(ctx); tokenID != "" {
+		// A merge must not change the token grants between authorization and the reference check.
+		tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		q = tx
+		scopes, err := tokenScopesForTx(ctx, tx, tokenID, nil)
+		if err != nil {
+			return false, err
+		}
+		allowed, err = blobChannelFilter(scopes)
+		if err != nil {
+			return false, err
+		}
+	}
 	var visible bool
-	err := d.sql.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM attachments a JOIN items i ON i.id=a.item_id
-		WHERE a.blob_hash=?1 AND a.deleted_at IS NULL AND i.deleted_at IS NULL
+	err := q.QueryRowContext(ctx, `WITH refs AS (
+		SELECT item_id FROM attachments WHERE blob_hash=?1 AND deleted_at IS NULL
 		UNION ALL
-		SELECT 1 FROM link_embeds l JOIN items i ON i.id=l.item_id
-		WHERE (l.image_blob_hash=?1 OR l.favicon_hash=?1) AND i.deleted_at IS NULL
+		SELECT item_id FROM link_embeds WHERE image_blob_hash=?1 OR favicon_hash=?1
 		UNION ALL
-		SELECT 1 FROM link_embed_media m JOIN link_embeds l ON l.id=m.link_id JOIN items i ON i.id=l.item_id
-		WHERE m.blob_hash=?1 AND i.deleted_at IS NULL
-	)`, hash).Scan(&visible)
+		SELECT l.item_id FROM link_embed_media m JOIN link_embeds l ON l.id=m.link_id WHERE m.blob_hash=?1
+	) SELECT EXISTS(
+		SELECT 1 FROM refs JOIN items i ON i.id=refs.item_id WHERE i.deleted_at IS NULL
+		AND (?2 IS NULL OR i.channel_id IN (SELECT id FROM channels WHERE slug IN (SELECT value FROM json_each(?2))))
+	)`, hash, allowed).Scan(&visible)
 	return visible, err
 }
 

@@ -1034,6 +1034,10 @@ export async function mergeChannels(payload: MergeChannelsRequest): Promise<Merg
   });
 }
 
+export function fetchChannelThreads(channel: string, signal?: AbortSignal) {
+  return reqJSON<Thread[]>(`/api/v1/channels/${encodeURIComponent(channel)}/threads?archived=true`, { signal });
+}
+
 export async function createThread(
   channelIdOrSlug: string,
   payload: { title: string; icon?: string; parent_item_id?: string | null }
@@ -1350,8 +1354,8 @@ export async function deleteRoutingRule(id: string): Promise<void> {
   await reqJSON(`/api/v1/rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export async function listShares(): Promise<ShareLink[]> {
-  return reqJSON<ShareLink[]>('/api/v1/shares');
+export async function listShares(signal?: AbortSignal): Promise<ShareLink[]> {
+  return reqJSON<ShareLink[]>('/api/v1/shares', { signal });
 }
 
 export async function createShare(payload: {

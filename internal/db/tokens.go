@@ -130,6 +130,44 @@ func (d *DB) RevokeAPIToken(ctx context.Context, id string) error {
 	return nil
 }
 
+// A nil list grants all channels. A narrower item grant can accompany the
+// legacy channels:read permission used to populate the clipper's channel menu.
+func ReadableChannelsFromScopes(scopes []string) ([]string, bool) {
+	if TokenHasScope(scopes, "items:read:*") {
+		return nil, true
+	}
+	var channels []string
+	for _, scope := range scopes {
+		for _, prefix := range []string{"items:read:", "channels:read:"} {
+			if slug, ok := strings.CutPrefix(scope, prefix); ok && slug != "" && slug != "*" {
+				channels = append(channels, slug)
+			}
+		}
+	}
+	if len(channels) != 0 || TokenHasScope(scopes, "channels:read:*") {
+		return channels, true
+	}
+	return nil, false
+}
+
+// A nil filter means every channel is readable. Match current slugs literally,
+// since redirects for retired channels must never widen access.
+func blobChannelFilter(scopes []string) (*string, error) {
+	channels, ok := ReadableChannelsFromScopes(scopes)
+	if !ok || !TokenHasScope(scopes, "attachments:read") {
+		return nil, ErrForbidden
+	}
+	if channels == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(channels)
+	if err != nil {
+		return nil, err
+	}
+	filter := string(data)
+	return &filter, nil
+}
+
 func TokenHasScope(scopes []string, required string) bool {
 	for _, s := range scopes {
 		if s == "*" || s == required {

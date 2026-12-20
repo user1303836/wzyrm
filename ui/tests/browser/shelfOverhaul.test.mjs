@@ -561,7 +561,7 @@ test('Shelf previews and exports the selected audio interval and drops it when t
   const preview = page.getByRole('dialog', { name: 'Quick preview' });
   const player = preview.locator('audio');
   await player.waitFor({ state: 'attached' });
-  await preview.getByText('250 ms', { exact: true }).waitFor();
+  await preview.getByRole('group', { name: 'Room tone_slice.wav' }).getByText('250 ms', { exact: true }).waitFor();
   const src = await player.getAttribute('src');
   assert.ok(src.includes(row.region.content_url), src);
   await page.keyboard.press('Escape');
@@ -816,4 +816,32 @@ test('Shelf recognizes a real video poster, bounded waveform, document, link and
   assert.equal(await tiles(page).count(), 1);
   await button(shelf, 'Close shelf browser').click();
   await expectCount(page, 18);
+});
+
+test('long destination labels leave Save visible in main and detached Shelf', async t => {
+  const { open, photos, post } = await setup(t);
+  await post('channels', { name: '資料 日本語 Café — Field recordings from the North Atlantic and photography references' });
+  const short = await post('channels', { name: 'Short' });
+  const entries = await photos(1);
+  const main = await open();
+  await seed(main, entries);
+  const detached = await open(true);
+  await detached.setViewportSize({ width: 480, height: 540 });
+  for (const page of [main, detached]) {
+    await page.bringToFront();
+    await dock(page).getByRole('button', { name: /^Send to/ }).click();
+    const dialog = page.getByRole('dialog', { name: 'Save as Reference' });
+    await dialog.getByLabel('Destination channel').selectOption(short.id);
+    await dialog.getByLabel('Optional note').fill('Keep for tomorrow');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    assert.ok(await button(dialog, 'Save').evaluate(el => {
+      const form = el.closest('form');
+      const box = form.getBoundingClientRect();
+      const save = el.getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth && form.scrollWidth <= form.clientWidth &&
+        save.right <= box.right && el.contains(document.elementFromPoint(save.x + save.width / 2, save.y + save.height / 2));
+    }));
+    await button(dialog, 'Close destinations').click();
+  }
 });

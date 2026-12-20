@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { shelfEntry } from '../../src/lib/shelf.ts';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const dist = fileURLToPath(new URL('../../dist/', import.meta.url));
@@ -37,8 +38,9 @@ function image(id, blob, dhash, color, day, width = 640) {
   return item;
 }
 
-async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, views = [], width = 1180, beforeSave, refresh, broadcast, offlineVolume } = {}) {
-  const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width, height: 790 } });
+async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, views = [], width = 1180, beforeSave, refresh, broadcast, offlineVolume,
+  destinations = [], deviceScaleFactor = 1 } = {}) {
+  const context = await browser.newContext({ serviceWorkers: 'block', deviceScaleFactor, viewport: { width, height: 790 } });
   const errors = [];
   context.on('page', page => {
     page.setDefaultTimeout(4000);
@@ -72,7 +74,8 @@ async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, vi
     const reply = json => route.fulfill({ json, headers: { 'access-control-allow-origin': '*' } });
     if (path.endsWith('/bootstrap')) return reply({
       status, server_info: hub, prefs: { onboarding_complete: true, ...prefs }, latest_seq: items.length,
-      categories: [], channels: [{ ...channel, item_count: items.length }], tags: [], saved_views: views,
+      categories: [], channels: [{ ...channel, item_count: items.length },
+        ...destinations.map(slug => ({ ...channel, id: slug, name: slug, slug }))], tags: [], saved_views: views,
       custom_themes: [], routing_rules: [], plugin_actions: []
     });
     if (path.endsWith('/items')) {
@@ -364,6 +367,64 @@ async function grid(t, items = examples(), options = {}) {
   await page.locator('[data-sheet-cell]').first().waitFor();
   return page;
 }
+
+test('short justified rows keep the filename and narrow portrait controls intact', async t => {
+  const items = ['tower', 'video', 'midi', 'wide'].map(id => image(id, id, null, '#31675f'));
+  const [tower, video, midi, wide] = items.map(item => item.attachments[0]);
+  Object.assign(tower, { width: 800, height: 2400 });
+  Object.assign(video, { kind: 'video', width: 480, height: 852, duration_ms: 5000, thumb_url: video.content_url });
+  Object.assign(midi, { kind: 'file', filename: 'pulse.mid', width: 0, height: 0 });
+  Object.assign(wide, { width: 6000, height: 600 });
+  const page = await grid(t, items, { width: 1220, deviceScaleFactor: 2 });
+  await page.waitForFunction(() => localStorage.wzyrm_library_id);
+  await page.evaluate(entries => {
+    const key = 'wzyrm_shelf:' + localStorage.wzyrm_library_id;
+    localStorage.setItem(key, JSON.stringify({ entries, collapsed: false, lastClearedShelf: [] }));
+    window.dispatchEvent(new StorageEvent('storage', { key }));
+  }, items.map(item => shelfEntry(item)));
+  await button(page, 'Justified').click();
+  await button(page, 'Comfortable').click();
+  await page.getByRole('slider', { name: 'Thumbnail size' }).press('Home');
+  await page.locator('[data-sheet-cell] [aria-label="On shelf"]').first().waitFor();
+  const file = tile(page, 'midi');
+  assert.ok((await file.boundingBox()).height < 96);
+  assert.ok(await file.locator('.filename').evaluate(el => el.clientHeight >= el.scrollHeight));
+  for (const id of ['tower', 'video']) {
+    const cell = tile(page, id).locator('../..');
+    await cell.hover();
+    assert.ok((await cell.boundingBox()).width < 52);
+    assert.equal(await cell.locator('[aria-label="On shelf"]').count(), 0);
+    assert.equal(await cell.locator('.metadata').isVisible(), false);
+    await cell.locator('.check').click();
+    assert.equal(await cell.locator('.check').getAttribute('aria-pressed'), 'true');
+    assert.ok(await cell.evaluate(el => {
+      const tile = el.getBoundingClientRect();
+      const check = el.querySelector('.check').getBoundingClientRect();
+      const duration = el.querySelector('.video-label')?.getBoundingClientRect();
+      return check.left >= tile.left && check.right <= tile.right && (!duration ||
+        (duration.top >= check.bottom && duration.left >= tile.left && duration.right <= tile.right));
+    }));
+  }
+  assert.equal((await tile(page, 'video').locator('..').locator('.video-label').textContent()).trim(), '0:05');
+});
+
+test('large grid crops use a sharper source and recover the thumbnail on preview failure', async t => {
+  const item = image('horizon', 'wide', null, '#31675f');
+  Object.assign(item.attachments[0], { width: 2400, height: 600, thumb_url: '/fixture/thumb', preview_url: '/fixture/display' });
+  const page = await grid(t, [item], { width: 1440, deviceScaleFactor: 2 });
+  const img = tile(page, 'horizon').locator('img');
+  await page.getByRole('slider', { name: 'Thumbnail size' }).press('End');
+  await img.evaluate(el => el.decode());
+  assert.match(await img.getAttribute('src'), /\/fixture\/display$/);
+  await button(page, 'Justified').click();
+  await img.evaluate(el => el.decode());
+  assert.match(await img.getAttribute('src'), /\/fixture\/display$/);
+  await page.route('**/fixture/display', route => route.abort());
+  await page.reload();
+  await page.locator('[data-attachment-id="horizon"] img[src$="/fixture/thumb"]').first().waitFor();
+  await img.evaluate(el => el.decode());
+  assert.match(await img.getAttribute('src'), /\/fixture\/thumb$/);
+});
 
 test('a long contact sheet keeps focus, ranges and the same photo across window boundaries', async t => {
   const items = Array.from({ length: 160 }, (_, i) => image('take' + i, 'blob' + i, null, '#31675f'));
@@ -699,6 +760,27 @@ test('opening a stack mid-sheet keeps the group in place and returns focus to it
   }
 });
 
+test('a minimum-size Grid Tab Dump keeps the title and tab count intact in both layouts', async t => {
+  const dump = post('tabs', 'North Pier reference material and interviews');
+  dump.metadata = { kind: 'tab_dump', total_tabs: 24, domains_count: 1, browser: 'Chrome' };
+  const page = await grid(t, [dump, ...examples()], { width: 1440, deviceScaleFactor: 2 });
+  await page.getByRole('slider', { name: 'Thumbnail size' }).press('Home');
+  const card = page.locator('[data-tab-dump-tile="tabs"]');
+  for (const mode of ['Square', 'Justified']) {
+    await button(page, mode).click();
+    await card.hover();
+    assert.ok(await card.evaluate(el => {
+      const frame = el.getBoundingClientRect();
+      const count = [...el.querySelectorAll('div')].find(d => d.textContent.trim().startsWith('24 tabs'));
+      const title = el.querySelector('.line-clamp-2');
+      return [title, count].every(d => {
+        const b = d.getBoundingClientRect();
+        return b.height > 0 && b.bottom <= frame.bottom && b.right <= frame.right && b.top >= frame.top;
+      }) && el.scrollHeight <= el.clientHeight && count.scrollWidth <= count.clientWidth;
+    }), mode);
+  }
+});
+
 test('offline Grid files keep Retry and Reconnect visible and clickable on compact tiles', async t => {
   const items = [image('cover', 'a', null, '#31675f'), image('copy', 'a', null, '#31675f'),
     image('screen', 'b', null, '#2256a8', 12), image('wide', 'c', null, '#834130', 11)];
@@ -852,6 +934,108 @@ test('expanded link and Reader share the saved article structure, width and copy
   await button(card, 'Collapse').click();
   assert.equal(await card.locator('[data-article-body]').count(), 0);
   assert.equal((await card.boundingBox()).height, collapsed.height);
+});
+
+test('a grouped gallery hover keeps the first line free of floating actions', async t => {
+  const gallery = image('gallery', 'proof', null, '#31675f');
+  gallery.body = 'Final shortlist for the print wall — choose three crops';
+  const page = await workspace(t, { items: [gallery, post('note', 'Reference')], width: 800 });
+  const card = page.locator('article[data-grouped][data-item-id="post-gallery"]');
+  await card.locator('img').first().hover();
+  const tools = await card.locator('.card-actions').boundingBox();
+  const text = await card.locator('[data-message-body]').boundingBox();
+  assert.ok(tools.y + tools.height <= text.y);
+  await card.evaluate(el => {
+    const feed = el.closest('[data-wzyrm-part="feed"]');
+    feed.style.paddingBottom = '100vh';
+    feed.scrollTop += el.getBoundingClientRect().top - feed.getBoundingClientRect().top - 1;
+  });
+  const imageBox = await card.locator('img').first().boundingBox();
+  await page.mouse.move(imageBox.x + 48, imageBox.y + 48);
+  const feed = await page.locator('[data-wzyrm-part="feed"]').boundingBox();
+  assert.ok(Math.abs((await card.boundingBox()).y - feed.y) < 3);
+  await page.waitForFunction(() => {
+    const el = document.querySelector('article[data-grouped] .card-actions');
+    const rect = el.getBoundingClientRect();
+    const body = el.closest('article').querySelector('[data-message-body]').getBoundingClientRect();
+    return (rect.bottom <= body.top || rect.top >= body.bottom) && [...el.querySelectorAll('button')].every(b => {
+      const r = b.getBoundingClientRect();
+      return b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+  }, null, { timeout: 1500 });
+});
+
+test('a grouped gallery at the feed header keeps every first-row checkbox clickable', async t => {
+  const gallery = post('shortlist', 'Final shortlist for the print wall — choose three crops #print');
+  gallery.attachments = Array.from({ length: 15 }, (_, i) => ({
+    ...image('crop' + i, 'blob' + i, null, '#31675f').attachments[0], item_id: gallery.id
+  }));
+  const page = await workspace(t, { items: [gallery, post('note', 'Reference')], width: 800 });
+  const card = page.locator('article[data-grouped][data-item-id="shortlist"]');
+  await card.evaluate(el => {
+    const feed = el.closest('[data-wzyrm-part="feed"]');
+    feed.style.paddingBottom = '100vh';
+    feed.scrollTop += el.getBoundingClientRect().top - feed.getBoundingClientRect().top - 1;
+  });
+  await card.locator('img').first().hover();
+  await button(card, 'Select crop0.png').click();
+  await card.locator('img').nth(2).hover();
+  for (const i of [1, 2]) {
+    const pick = button(card, 'Select crop' + i + '.png');
+    const hit = await pick.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest('button')?.ariaLabel;
+    });
+    assert.equal(hit, 'Select crop' + i + '.png');
+  }
+  await button(card, 'Select crop2.png').click();
+  await button(card, 'Deselect crop2.png').waitFor();
+  await button(card, 'Deselect crop0.png').waitFor();
+  await button(card, 'Pin entire post').waitFor();
+});
+
+test('Move requires a separate destination click when the submenu cannot fit beside the trigger', async t => {
+  const destinations = ['_', 'commissions-and-research-from-the-north-pier', ...Array.from({ length: 9 }, (_, i) => 'channel-' + i)];
+  const page = await workspace(t, { width: 390, destinations, items: [post('note', 'Keep this post here')] });
+  const note = page.locator('article[data-item-id="note"]');
+  for (const [x, y] of [[366, 600], [20, 600], [366, 90]]) {
+    await note.evaluate((el, [clientX, clientY]) => el.dispatchEvent(new MouseEvent('contextmenu',
+      { clientX, clientY, button: 2, bubbles: true, cancelable: true })), [x, y]);
+    const move = page.getByRole('menuitem', { name: /^Move to/ });
+    const box = await move.boundingBox();
+    const point = [box.x + 24, box.y + box.height / 2];
+    await page.mouse.move(...point);
+    await page.mouse.click(...point);
+    const submenu = page.locator('[data-wzyrm-context-submenu="move-channel"]');
+    await submenu.waitFor();
+    const sub = await submenu.boundingBox();
+    assert.ok(sub.y + sub.height <= box.y + .5 || sub.y >= box.y + box.height - .5);
+    await page.keyboard.press('Escape');
+    await submenu.waitFor({ state: 'detached' });
+    assert.ok(await move.evaluate(el => document.activeElement === el));
+    await page.keyboard.press('Escape');
+  }
+});
+
+test('a repeated copy in Settings gets a full confirmation interval', async t => {
+  const page = await workspace(t, { items: [post('note', 'Test')] });
+  await button(page, 'Settings').click();
+  const copy = button(page, 'Copy Starter CSS');
+  await copy.waitFor();
+  await page.clock.install();
+  await copy.click();
+  await page.clock.fastForward(1100);
+  const copied = button(page, 'Template Copied');
+  await copied.click();
+  await page.clock.fastForward(650);
+  assert.ok(await copied.isVisible());
+  await page.clock.fastForward(1000);
+  assert.ok(await copy.isVisible());
+  await copy.click();
+  await page.keyboard.press('Escape');
+  await button(page, 'Settings').click();
+  await copy.waitFor();
+  assert.equal(await copied.count(), 0);
 });
 
 test('Markdown leaves grouped code selectable and Copy accessible next to the post toolbar', async t => {

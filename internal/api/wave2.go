@@ -603,12 +603,16 @@ func (s *Server) handlePublicSharePage(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, att := range it.Attachments {
 			base := "/s/" + url.PathEscape(sh.Token) + "/a/" + url.PathEscape(att.ID)
+			view := base
+			if model.IsAIFF(att.Kind, att.MimeType) {
+				view += "?preview=1"
+			}
 			ivm.Attachments = append(ivm.Attachments, shareAttachmentVM{
 				ID:          att.ID,
 				Kind:        att.Kind,
 				Filename:    att.Filename,
 				SizeLabel:   formatShareBytes(att.SizeBytes),
-				ViewURL:     base,
+				ViewURL:     view,
 				DownloadURL: base + "?download=1",
 			})
 		}
@@ -663,10 +667,11 @@ func (s *Server) handlePublicShareAttachment(w http.ResponseWriter, r *http.Requ
 	}
 
 	var rsc storage.ReadSeekCloser
+	size := att.SizeBytes
 	if !sh.Live && att.StorageMode == "linked" {
 		rsc, err = storage.OpenLinkedSnapshot(r.Context(), att.LinkedPath, att.SizeBytes, att.BlobHash)
 	} else {
-		rsc, _, err = s.store.OpenAttachment(r.Context(), att.StorageMode, att.BlobHash, att.LinkedPath)
+		rsc, size, err = s.store.OpenAttachment(r.Context(), att.StorageMode, att.BlobHash, att.LinkedPath)
 	}
 	if err != nil {
 		if errors.Is(err, storage.ErrSourceOffline) {
@@ -687,15 +692,18 @@ func (s *Server) handlePublicShareAttachment(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	w.Header().Set("Content-Type", att.MimeType)
+	query := r.URL.Query()
+	download := query.Get("download") == "1"
+	body, name, mime, _ := attachmentContent(att, rsc, size, !download && query.Get("preview") == "1")
+	w.Header().Set("Content-Type", mime)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-	setAttachmentSecurityHeaders(w, att.MimeType, att.Filename, r.URL.Query().Get("download") == "1")
+	setAttachmentSecurityHeaders(w, mime, name, download)
 	modified := att.CreatedAt
 	if sh.Live && att.StorageMode == "linked" {
 		modified = time.Time{}
 	}
-	http.ServeContent(w, r, att.Filename, modified, rsc)
+	http.ServeContent(w, r, name, modified, body)
 }
 
 func writeShareStatusHTML(w http.ResponseWriter, code int, msg string) {
@@ -764,7 +772,7 @@ header .exp{font-size:12px;color:#666670}
 .att img,.att video{display:block;width:100%;max-height:420px;object-fit:contain;background:#f2f2f5}
 .att audio{width:100%;display:block;padding:10px}
 .att-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;font-size:12px;border-top:1px solid #eaeaef;background:#fff}
-.att-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#18181b;font-weight:500}
+.att-name{min-width:0;overflow-wrap:anywhere;color:#18181b;font-weight:500}
 .att-dl{color:#2b4bf2;text-decoration:none;white-space:nowrap;font-weight:500}
 .att-dl:hover{text-decoration:underline}
 .link{display:block;overflow-wrap:anywhere;border:1px solid #eaeaef;border-radius:8px;padding:10px 12px;margin-top:10px;text-decoration:none;color:inherit;background:#fafafa}
@@ -786,9 +794,9 @@ footer{margin-top:28px;text-align:center;font-size:12px;color:#666670}
     <div class="att">
       {{if eq .Kind "image"}}<a href="{{.ViewURL}}" target="_blank" rel="noopener"><img src="{{.ViewURL}}" alt="{{.Filename}}"></a>
       {{else if eq .Kind "video"}}<video controls preload="metadata" src="{{.ViewURL}}"></video>
-      {{else if eq .Kind "audio"}}<audio controls preload="metadata" src="{{.ViewURL}}"></audio>
+      {{else if eq .Kind "audio"}}<audio controls preload="metadata" aria-label="{{.Filename}}" src="{{.ViewURL}}"></audio>
       {{end}}
-      <div class="att-foot"><span class="att-name">{{.Filename}} · {{.SizeLabel}}</span><a class="att-dl" href="{{.DownloadURL}}">Download</a></div>
+      <div class="att-foot"><span class="att-name" title="{{.Filename}}">{{.Filename}} · {{.SizeLabel}}</span><a class="att-dl" aria-label="Download {{.Filename}}" href="{{.DownloadURL}}">Download</a></div>
     </div>
     {{end}}
   </div>

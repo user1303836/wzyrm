@@ -4,6 +4,7 @@
   import { channelLabel } from '../lib/channels';
   import { formatTimeExact, formatTimeShort } from '../lib/format';
   import { openDumpInWindow } from '../lib/tabActions';
+  import { tabDumpCount } from '../lib/tabResume';
   import Icon from './Icon.svelte';
 
   let {
@@ -35,25 +36,10 @@
   let openingWindow = $state(false);
 
   const meta = $derived((item.metadata ?? {}) as Record<string, unknown>);
-  const totalTabs = $derived(typeof meta.total_tabs === 'number' ? meta.total_tabs : 0);
-  const unfiledTabs = $derived(
-    typeof item.reply_count === 'number'
-      ? item.reply_count
-      : item.reply_thread_id
-        ? 0
-        : totalTabs
-  );
+  const { remaining: unfiledTabs, label: tabCountLabel } = $derived(tabDumpCount(item));
   const domainsCount = $derived(typeof meta.domains_count === 'number' ? meta.domains_count : 0);
   const browserName = $derived(typeof meta.browser === 'string' ? meta.browser : '');
   const title = $derived(item.body?.trim() || `${String(meta.created_label || '')} Tab Dump`.trim());
-
-  const tabCountLabel = $derived.by(() => {
-    if (totalTabs > 0 && unfiledTabs !== totalTabs) {
-      return `${unfiledTabs} of ${totalTabs} tabs`;
-    }
-    const n = unfiledTabs || totalTabs;
-    return `${n} ${n === 1 ? 'tab' : 'tabs'}`;
-  });
 
   const recentlyCreated = $derived.by(() => {
     const t = Date.parse(item.created_at);

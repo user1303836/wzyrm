@@ -14,6 +14,31 @@ import (
 
 var ErrImageTooLarge = errors.New("image exceeds the preview decode limit")
 
+// IsAVIF checks the major and compatible brands within the file type box.
+func IsAVIF(head []byte) bool {
+	if len(head) < 12 || string(head[4:8]) != "ftyp" {
+		return false
+	}
+	boxSize := int(binary.BigEndian.Uint32(head[0:4]))
+	if boxSize < 12 {
+		return false
+	}
+	if boxSize > len(head) {
+		boxSize = len(head)
+	}
+	major := string(head[8:12])
+	if major == "avif" || major == "avis" {
+		return true
+	}
+	for off := 16; off+4 <= boxSize; off += 4 {
+		brand := string(head[off : off+4])
+		if brand == "avif" || brand == "avis" {
+			return true
+		}
+	}
+	return false
+}
+
 type imageReader struct {
 	ctx context.Context
 	io.Reader

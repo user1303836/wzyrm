@@ -150,8 +150,7 @@ func hubOnlyTable(name string) bool {
 	return false
 }
 
-// PrepareBackup modifies only a private VACUUM INTO snapshot.
-func PrepareBackup(ctx context.Context, path string, linked map[string]ManagedBlobInfo, unavailable []string) error {
+func editSnapshot(ctx context.Context, path string, edit func(*sql.Tx) error) error {
 	conn, err := sql.Open("sqlite", sqliteFileURI(path)+"?mode=rw&_pragma=journal_mode(DELETE)&_pragma=secure_delete(ON)")
 	if err != nil {
 		return err
@@ -162,46 +161,75 @@ func PrepareBackup(ctx context.Context, path string, linked map[string]ManagedBl
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range restoreTables {
-		if hubOnlyTable(table) {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
-				return err
-			}
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE key NOT IN ('seq','schema_version','library_id')`); err != nil {
+	if err := edit(tx); err != nil {
 		return err
 	}
-	if len(unavailable) != 0 {
-		missing, err := json.Marshal(unavailable)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE link_embeds SET image_blob_hash='' WHERE image_blob_hash IN (SELECT value FROM json_each(?));
+	return tx.Commit()
+}
+
+func removeMissingLinkImages(ctx context.Context, tx *sql.Tx, unavailable []string) error {
+	if len(unavailable) == 0 {
+		return nil
+	}
+	missing, err := json.Marshal(unavailable)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE link_embeds SET image_blob_hash='' WHERE image_blob_hash IN (SELECT value FROM json_each(?));
 			UPDATE link_embeds SET favicon_hash='' WHERE favicon_hash IN (SELECT value FROM json_each(?))`, string(missing), string(missing)); err != nil {
+		return err
+	}
+	var hasEmbedMedia bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='link_embed_media')`).Scan(&hasEmbedMedia); err != nil {
+		return err
+	}
+	if hasEmbedMedia {
+		if _, err := tx.ExecContext(ctx, `UPDATE link_embeds SET media_hydrated=0
+				WHERE id IN (SELECT link_id FROM link_embed_media WHERE blob_hash IN (SELECT value FROM json_each(?)))`, string(missing)); err != nil {
 			return err
 		}
-		var hasEmbedMedia bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='link_embed_media')`).Scan(&hasEmbedMedia); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM link_embed_media WHERE blob_hash IN (SELECT value FROM json_each(?))`, string(missing)); err != nil {
 			return err
 		}
-		if hasEmbedMedia {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM link_embed_media WHERE blob_hash IN (SELECT value FROM json_each(?))`, string(missing)); err != nil {
-				return err
+	}
+	return nil
+}
+
+// PrepareHandoff preserves hub credentials and edits only the outgoing private snapshot.
+func PrepareHandoff(ctx context.Context, path string, unavailable []string) error {
+	return editSnapshot(ctx, path, func(tx *sql.Tx) error {
+		return removeMissingLinkImages(ctx, tx, unavailable)
+	})
+}
+
+// PrepareBackup modifies only a private VACUUM INTO snapshot.
+func PrepareBackup(ctx context.Context, path string, linked map[string]ManagedBlobInfo, unavailable []string) error {
+	return editSnapshot(ctx, path, func(tx *sql.Tx) error {
+		for _, table := range restoreTables {
+			if hubOnlyTable(table) {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
+					return err
+				}
 			}
 		}
-	}
-	for id, blob := range linked {
-		res, err := tx.ExecContext(ctx, `UPDATE attachments SET storage_mode='managed', linked_path='', blob_hash=?, size_bytes=?
-			WHERE id=? AND storage_mode='linked'`, blob.Hash, blob.SizeBytes, id)
-		if err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE key NOT IN ('seq','schema_version','library_id')`); err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			return errors.New("linked original missing in snapshot")
+		if err := removeMissingLinkImages(ctx, tx, unavailable); err != nil {
+			return err
 		}
-	}
-	return tx.Commit()
+		for id, blob := range linked {
+			res, err := tx.ExecContext(ctx, `UPDATE attachments SET storage_mode='managed', linked_path='', blob_hash=?, size_bytes=?
+			WHERE id=? AND storage_mode='linked'`, blob.Hash, blob.SizeBytes, id)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				return errors.New("linked original missing in snapshot")
+			}
+		}
+		return nil
+	})
 }
 
 type RecoveryTarget struct {

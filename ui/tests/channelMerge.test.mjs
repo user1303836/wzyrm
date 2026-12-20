@@ -309,6 +309,22 @@ test('ShelfStore remaps active items, undo history, and cold-open destination ac
   ]);
 });
 
+test('merging a channel with a pending save keeps destination autosave running', async t => {
+  mockStorage(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const open = createDrafts();
+  const source = open('lib', 'channel:ch-a');
+  const target = open('lib', 'channel:ch-b');
+  source.set({ body: 'sending', files: [], split: false });
+  const saving = source.submit(async () => 1);
+  target.set({ body: 'new destination note', files: [], split: false });
+  const index = channelIndex([chB], [chA, chB], { by_id: { 'ch-a': 'ch-b' } });
+  assert.equal(open.mergeChannels('lib', index).length, 1);
+  await saving;
+  t.mock.timers.tick(250);
+  assert.equal(createDrafts()('lib', 'channel:ch-b').value.body, 'new destination note');
+});
+
 test('drafts combine unsent text and staged files across merged source channels without loss', (t) => {
   const storage = mockStorage(t);
   const lib = 'lib-drafts';

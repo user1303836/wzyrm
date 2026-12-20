@@ -65,7 +65,7 @@ export const HOTKEY_DEFS: HotkeyActionDef[] = [
   {
     id: 'toggle_view',
     label: 'Switch view',
-    description: 'Cycle through Stream, Grid and List where available',
+    description: 'Cycle through Stream, Grid, Semantic and List where available',
     category: 'Workspace',
     defaultCombo: 'Mod+Shift+G',
     allowInInput: true

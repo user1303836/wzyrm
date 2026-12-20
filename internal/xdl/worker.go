@@ -418,15 +418,20 @@ func (w *Worker) needsToolsUpfront(link MediaLink, spec PlatformSpec, ytdlpBin s
 	return false
 }
 
-func (w *Worker) publishDownload(item *model.Item, eventType string, payload any) {
+func (w *Worker) publishDownload(ctx context.Context, itemID, eventType string, payload any) {
 	if w.bus == nil {
+		return
+	}
+	// A merge or move can finish while the download is waiting on the network.
+	channelID, threadID, err := w.db.ItemLocation(ctx, itemID)
+	if err != nil {
 		return
 	}
 	w.bus.Publish(&model.Event{
 		Type:      eventType,
-		ChannelID: item.ChannelID,
-		ThreadID:  item.ThreadID,
-		ItemID:    item.ID,
+		ChannelID: channelID,
+		ThreadID:  threadID,
+		ItemID:    itemID,
 		ActorID:   "system:xdl",
 		Timestamp: time.Now().UTC(),
 		Payload:   payload,
@@ -444,7 +449,7 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 	}
 	missingTool := func() {
 		log.Printf("xdl: yt-dlp not found for %s (%s)", link.Platform, link.CanonicalURL)
-		w.publishDownload(item, "xdl.missing_tool", map[string]string{
+		w.publishDownload(ctx, item.ID, "xdl.missing_tool", map[string]string{
 			"tool":           "yt-dlp",
 			"platform":       link.Platform,
 			"platform_label": platformLabel,
@@ -463,7 +468,7 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 	emitStarted := func(phase string) {
 		p := basePayload()
 		p["phase"] = phase
-		w.publishDownload(item, "xdl.started", p)
+		w.publishDownload(ctx, item.ID, "xdl.started", p)
 	}
 
 	var ytdlpBin string
@@ -484,7 +489,7 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 			p["status"] = "failed"
 			p["error"] = trimErrMsg(sanitizeXdlError(wrapSetupErr(ensureErr)), 240)
 			p["retryable"] = true
-			w.publishDownload(item, "xdl.finished", p)
+			w.publishDownload(ctx, item.ID, "xdl.finished", p)
 			return
 		}
 		if ensureErr != nil {
@@ -560,7 +565,7 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 	default:
 		payload["status"] = "skipped"
 	}
-	w.publishDownload(item, "xdl.finished", payload)
+	w.publishDownload(ctx, item.ID, "xdl.finished", payload)
 }
 
 func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) error {

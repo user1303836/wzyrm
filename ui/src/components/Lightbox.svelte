@@ -26,6 +26,7 @@
   import Icon from './Icon.svelte';
   import { useMediaTools } from '../lib/mediaTools.svelte';
   import LightboxCompare, { type Backdrop } from './LightboxCompare.svelte';
+  import { isSvgImage } from '../lib/imagePreview';
   import ImagePreviewStatus from './ImagePreviewStatus.svelte';
   import { PreviewMedia } from '../lib/previewMedia.svelte';
   import LightboxFilmstrip from './LightboxFilmstrip.svelte';
@@ -99,7 +100,7 @@
   let viewer = $state<ReturnType<typeof LightboxCompare>>();
   let view = $state.raw<View>(null);
   let stripOpen = $state(true);
-  let backdrop = $state<Backdrop>(storedBackdrop());
+  let chosenBackdrop = $state(storedBackdrop());
   let eyedropper = $state(false);
   let option = $state(false);
   let flickKey = $state(false);
@@ -109,6 +110,7 @@
       ? alternatives.find(file => selectedIds.has(file.att.id))?.att.id : undefined
   )));
   const reference = $derived(compareId ? alternatives.find(file => file.att.id === compareId) : undefined);
+  const backdrop = $derived(chosenBackdrop ?? (isSvgImage(att) || isSvgImage(reference?.att) ? 'light' : 'dark'));
   const secondary = $derived(reference && new PreviewMedia(reference.att));
   const flick = $derived(!!secondary?.image && (flickKey || flickButton));
   const picking = $derived(isImage && !!primary.corsMode && !cropping && (eyedropper || option));
@@ -119,16 +121,15 @@
   const sequence = $derived(secondary ? alternatives : items);
   const position = $derived(secondary ? sequence.findIndex(item => item.att.id === compareId) : index);
 
-  function storedBackdrop(): Backdrop {
+  function storedBackdrop(): Backdrop | undefined {
     try {
       const value = localStorage.getItem('wzyrm_lightbox_backdrop');
       if (value && Object.hasOwn(backdrops, value)) return value as Backdrop;
     } catch {}
-    return 'dark';
   }
 
   function setBackdrop(value: Backdrop) {
-    backdrop = value;
+    chosenBackdrop = value;
     try { localStorage.setItem('wzyrm_lightbox_backdrop', value); } catch {}
   }
 

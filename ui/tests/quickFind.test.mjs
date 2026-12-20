@@ -58,6 +58,14 @@ test('targets filenames, extension, OCR, kind aliases and quoted matches indepen
   assert.deepEqual(matchingAttachments({}, 'anything'), []);
 });
 
+test('explicit file filters constrain Quick Find actions even when a sibling provided the text hit', () => {
+  const mixed = { ...item, match_context: { source: 'filename', attachment_id: 'b' } };
+  for (const [query, ids] of [
+    ['type:image loop', ['a', 'c']], ['ext:jpg loop', ['c']], ['type:image "Bass Loop.wav"', ['a', 'c']],
+    ['type:audio cover.png', ['b']], ['type:media ext:png loop', ['a']]
+  ]) assert.deepEqual(matchingAttachments(mixed, query).map(f => f.id), ids, query);
+});
+
 test('an exact third filename wins over partial sibling matches and stale search evidence', () => {
   const post = { match_context: { source: 'filename', attachment_id: 'a' }, attachments: [
     { id: 'a', filename: 'old-final-study.jpg' }, { id: 'b', filename: 'final-study.jpg.png' }, item.attachments[2]

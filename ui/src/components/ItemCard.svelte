@@ -1,6 +1,6 @@
 <script lang="ts">
   import { shelfBadge, useShelfMembership } from '../lib/shelfMembership.svelte';
-  import { thumbnailSource } from '../lib/imagePreview';
+  import { isSvgImage, thumbnailSource } from '../lib/imagePreview';
   import { copyFeedback } from '../lib/copyFeedback';
   import { tick } from 'svelte';
   import { articleContent, articlePreview, articleSource, isSocialDomain, paperSummary } from '../lib/article';
@@ -23,7 +23,7 @@
     setBrowserAttachmentDragData
   } from '../lib/native';
   import { beginChannelMovePointerDrag, type DragPreviewPayload, type DragPreviewThumb } from '../lib/dragPreview';
-  import { savedRegionFile, pieceLabel, provenance, type MediaPiece, type Piece } from '../lib/pieces';
+  import { savedRegionFile, pieceLabel, pieceRangeLabel, provenance, type MediaPiece, type Piece } from '../lib/pieces';
   import { itemTitle } from '../lib/quickFind';
   import { recordFiles } from '../lib/usage';
   import { exclusiveVideo } from '../lib/mediaPlayback';
@@ -141,6 +141,43 @@
   const selectedFiles = $derived(selectedAttachments.filter((att) => att.item_id === item.id));
   const onShelf = useShelfMembership();
   let showActionIcons = $state(false);
+  let hovering = $state(false);
+  let actionsFocused = $state(false);
+
+  function placeGroupedActions(actions: HTMLElement) {
+    const card = actions.closest('article');
+    const feed = card?.closest('[data-wzyrm-part="feed"]');
+    if (!card || !feed) return;
+    const place = () => {
+      const box = card.getBoundingClientRect();
+      const viewport = feed.getBoundingClientRect();
+      const above = 4 - actions.offsetHeight;
+      if (box.top + above >= viewport.top || box.bottom <= viewport.top) {
+        actions.style.removeProperty('--group-actions-top');
+        return;
+      }
+      const caption = card.querySelector('[data-message-body]')?.getBoundingClientRect();
+      const bar = actions.getBoundingClientRect();
+      let top = Math.max(viewport.top, caption?.bottom ?? box.top);
+      for (const pick of card.querySelectorAll('.photo > button[aria-pressed]')) {
+        const rect = pick.getBoundingClientRect();
+        if (rect.top >= top + bar.height) break;
+        if (rect.bottom > top && rect.right > bar.left && rect.left < bar.right) top = rect.bottom + 4;
+      }
+      actions.style.setProperty('--group-actions-top', Math.ceil(Math.min(top, viewport.bottom - bar.height) - box.top) + 'px');
+    };
+    place();
+    const resize = new ResizeObserver(place);
+    resize.observe(card);
+    feed.addEventListener('scroll', place);
+    window.addEventListener('resize', place);
+    return () => {
+      resize.disconnect();
+      feed.removeEventListener('scroll', place);
+      window.removeEventListener('resize', place);
+      actions.style.removeProperty('--group-actions-top');
+    };
+  }
   let addingTag = $state(false);
   let tagDraft = $state('');
   let tagInput: TagInput | undefined = $state();
@@ -407,7 +444,8 @@
     if (e.target === e.currentTarget || e.target.closest('[data-capture-meta]')) handleMoveItemPointerDown(e);
   }}
   data-keep-mounted={addingTag || showAll || expandedEmbedIds.size > 0 || draggingMove || undefined}
-  onpointerenter={() => (showActionIcons = true)}
+  onpointerenter={() => { showActionIcons = true; hovering = true; }}
+  onpointerleave={() => (hovering = false)}
   onfocusin={() => (showActionIcons = true)}
   onclick={(e) => {
     if (e.target instanceof Element && e.target.closest(':is([data-message-body], [data-link-embed]) :is(a, button, pre)')) return;
@@ -479,7 +517,10 @@
 
   {/if}
   {#if !item._queued}
-    <div class="card-actions" class:dragging={draggingMove}>
+    <div class="card-actions" class:dragging={draggingMove}
+      {@attach grouped && (hovering || actionsFocused) ? placeGroupedActions : undefined}
+      onfocusin={() => (actionsFocused = true)}
+      onfocusout={() => (actionsFocused = false)}>
       {#if grouped}
         <time class="font-mono-meta text-[11px] text-[var(--ink-muted)] px-1.5"
           datetime={item.created_at} title={formatTimeExact(item.created_at)}>{formatTimeShort(item.created_at)}</time>
@@ -514,8 +555,16 @@
     <div class="flex items-center gap-2 min-w-0 mb-1" data-wzyrm-part="provenance">
       <button type="button" onclick={() => source && onProvenance(source)}
         class="inline-flex items-center min-w-0 gap-1.5 px-1.5 py-1 rounded-md text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-selected)] cursor-pointer"
-        title={`From ${pieceLabel(source)}`}>
-        <Icon name="reply" size={13} /><span class="truncate">From {pieceLabel(source)}</span>
+        title={`From ${pieceLabel(source)}`} aria-label={`From ${pieceLabel(source)}`}>
+        <Icon name="reply" size={13} />
+        {#if source.derived_kind === 'audio_loop' || source.derived_kind === 'video_clip'}
+          <span class="min-w-0 flex flex-col sm:flex-row sm:gap-1 text-left">
+            <span class="truncate">From {source.source_filename}</span>
+            <span class="shrink-0 whitespace-nowrap tabular-nums"><span class="hidden sm:inline">· </span>{pieceRangeLabel(source)}</span>
+          </span>
+        {:else}
+          <span class="truncate">From {pieceLabel(source)}</span>
+        {/if}
       </button>
       {#if savedRegion && !savedRegion.source_offline}
         {@const file = savedRegion}
@@ -740,6 +789,7 @@
       {#each tiles as img, imgIdx (img.id)}
         {@const isSel = selectedIds.has(img.id)}
         {@const thumbnail = thumbnailSource(img)}
+        {@const intrinsicSvg = tiles.length === 1 && isSvgImage(img) && (!img.width || !img.height) && thumbnail && thumbnail !== failedThumbs[img.id]}
         {@const spanThreeFirst = tiles.length === 3 && imgIdx === 0}
         {@const tileBoxClass =
           tiles.length === 1
@@ -753,7 +803,7 @@
                 : 'aspect-square'}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
-          use:reservePreview={tiles.length === 1 ? img : null}
+          use:reservePreview={tiles.length === 1 && !intrinsicSvg ? img : null}
           data-attachment-id={img.id}
           draggable={!inTauri && !img.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([img], { eager: true })}
@@ -806,11 +856,12 @@
               data-preview-id={img.id}
               class:thumbnail-edge={!isSel}
               onclick={(e) => handleImageTileClick(e, img)}
-              class="absolute inset-0 w-full h-full block text-left cursor-zoom-in"
+              class={`w-full block text-left cursor-zoom-in ${intrinsicSvg ? 'relative' : 'absolute inset-0 h-full'}`}
             >
               {#if thumbnail && thumbnail !== failedThumbs[img.id]}
                 <img
                   src={mediaUrlFor(thumbnail, img.id)}
+                  class:svg-mat={isSvgImage(img)}
                   alt={img.metadata?.alt_text || img.filename}
                   loading="lazy"
                   draggable="false"
@@ -818,7 +869,8 @@
                     if (!storageAvailable && !img.source_offline) markMediaFailed(img.id);
                     else failedThumbs[img.id] = thumbnail;
                   }}
-                  class={tiles.length === 1 ? 'block w-full h-full object-contain' : 'block w-full h-full object-cover'}
+                  class={intrinsicSvg ? 'block w-full h-auto max-h-[380px] [aspect-ratio:auto_4/3]' :
+                    tiles.length === 1 ? 'block w-full h-full object-contain' : 'block w-full h-full object-cover'}
                 />
               {:else}
                 <span class="flex justify-center text-[var(--ink-secondary)]" aria-label={img.filename}>
@@ -1404,10 +1456,7 @@
     pointer-events: none;
     transition: opacity 90ms;
   }
-  [data-grouped] .card-actions { top: -12px; }
-  @media (hover: hover) and (width >= 48rem) {
-    [data-grouped]:has(> :global([data-message-body] > .code-block:first-child)) .card-actions { top: -26px; }
-  }
+  [data-grouped] .card-actions { top: var(--group-actions-top, -26px); }
   article:hover .card-actions, .card-actions:focus-within, .card-actions.dragging {
     opacity: 1;
     pointer-events: auto;

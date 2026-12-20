@@ -26,7 +26,7 @@ export function fromOtherDevice(source: string | undefined, actor: string | unde
 }
 
 export function liveArrival(event: WSEvent, local: DeviceIdentity, clientId: string): boolean {
-  if (event.replayed || event.client_id === clientId || !event.item_id) return false;
+  if (event.replayed || event.restored || event.client_id === clientId || !event.item_id) return false;
   const source = event.payload?.source_device;
   return typeof source === 'string' && fromOtherDevice(source, event.actor_id, local);
 }

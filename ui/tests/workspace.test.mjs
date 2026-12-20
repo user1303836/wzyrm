@@ -5,6 +5,7 @@ import {
   readSavedViewMode, renameSavedViewMode, typeFilters, utilityActions, writeSavedViewMode
 } from '../src/lib/workspace.ts';
 import { savedViewState, workspaceState } from '../src/lib/navHistory.ts';
+import { HOTKEY_DEFS } from '../src/lib/hotkeys.ts';
 
 test('Files offers disjoint file types and keeps the full post for scoped actions', () => {
   const files = { kind: 'lens', lens: 'file' };
@@ -81,6 +82,9 @@ test('semantic view mode is available beside Stream and Grid and persists per ch
   assert.deepEqual(allowedViewModes(ch), ['stream', 'grid', 'semantic']);
   assert.deepEqual(allowedViewModes(files), ['stream', 'grid', 'list', 'semantic']);
   assert.deepEqual(allowedViewModes(audio), ['stream']);
+  const help = HOTKEY_DEFS.find(action => action.id === 'toggle_view').description.toLowerCase();
+  for (const mode of allowedViewModes(files)) assert.ok(help.includes(mode), mode);
+  assert.match(help, /list where available/);
 
   let stored = writeSavedViewMode(null, ch, 'semantic');
   stored = writeSavedViewMode(stored, thread, 'grid');

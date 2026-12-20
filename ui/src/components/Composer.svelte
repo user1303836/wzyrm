@@ -216,6 +216,12 @@
     return 'file';
   }
 
+  function imagePreviewFailed(file: File, url: string | null) {
+    if (!url || previewMap.get(file)?.objectUrl !== url) return;
+    URL.revokeObjectURL(url);
+    previewMap = new Map(previewMap).set(file, { kind: 'file' });
+  }
+
   function captureVideoFrame(file: File, onCaptured: (thumb: string, durationMs?: number) => void) {
     const tmpUrl = URL.createObjectURL(file);
     const video = document.createElement('video');
@@ -432,7 +438,8 @@
               class="group/prev relative w-16 h-16 rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)] shrink-0"
               title={`${f.name} (${formatBytes(f.size)})`}
             >
-              <img use:stripFade src={meta.objectUrl} alt={f.name} draggable="false" class="w-full h-full object-cover" />
+              <img use:stripFade src={meta.objectUrl} alt={f.name} draggable="false" class="w-full h-full object-cover"
+                onerror={(event) => imagePreviewFailed(f, event.currentTarget.getAttribute('src'))} />
               <div class="absolute inset-x-0 bottom-0 px-1 py-0.5 bg-black/65 text-[9px] font-mono-meta text-white/95 truncate opacity-0 group-hover/prev:opacity-100 transition">
                 {f.name}
               </div>

@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
 )
@@ -384,11 +385,11 @@ func sniffFile(b []byte, ct, suffix string) string {
 		return ".ogg"
 	case len(b) >= 10 && starts("ID3") && b[3] >= 2 && b[3] <= 4, len(b) >= 4 && b[0] == 0xff && b[1]&0xe6 == 0xe2 && b[2]&0xf0 != 0xf0 && b[2]&12 != 12:
 		return ".mp3"
+	case media.IsAVIF(b):
+		return ".avif"
 	case len(b) >= 12 && string(b[4:8]) == "ftyp":
 		brand := string(b[8:12])
 		switch brand {
-		case "avif", "avis":
-			return ".avif"
 		case "qt  ":
 			return ".mov"
 		case "M4A ", "M4B ":

@@ -392,6 +392,23 @@ type CreateRoutingRuleInput struct {
 	ActionAddTags     []string
 }
 
+func hasRuleCondition(r model.RoutingRule) bool {
+	return r.MatchChannel != "" || r.MatchDomain != "" || r.MatchKind != "" || r.MatchExt != "" || r.MatchContains != ""
+}
+
+func validateRoutingRule(r model.RoutingRule) error {
+	if !r.Enabled {
+		return nil
+	}
+	if !hasRuleCondition(r) {
+		return fmt.Errorf("%w: choose at least one condition", ErrInvalidInput)
+	}
+	if r.ActionChannelSlug == "" && len(r.ActionAddTags) == 0 {
+		return fmt.Errorf("%w: choose a destination or add a tag", ErrInvalidInput)
+	}
+	return nil
+}
+
 func (d *DB) CreateRoutingRule(ctx context.Context, in CreateRoutingRuleInput, actorID string) (*model.RoutingRule, *model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
@@ -433,6 +450,9 @@ func (d *DB) CreateRoutingRule(ctx context.Context, in CreateRoutingRuleInput, a
 		ActionChannelSlug: strings.TrimPrefix(strings.TrimSpace(in.ActionChannelSlug), "#"),
 		ActionAddTags:     tags,
 		CreatedAt:         now,
+	}
+	if err := validateRoutingRule(*r); err != nil {
+		return nil, nil, err
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -570,6 +590,9 @@ func (d *DB) UpdateRoutingRule(ctx context.Context, id string, in UpdateRoutingR
 	updated.ActionAddTags = make([]string, 0)
 	_ = json.Unmarshal([]byte(tagsJSON), &updated.ActionAddTags)
 	updated.CreatedAt = parseTime(createdAt)
+	if err := validateRoutingRule(updated); err != nil {
+		return nil, nil, err
+	}
 
 	allRules, err := listRoutingRulesTx(ctx, tx)
 	if err != nil {
@@ -733,7 +756,7 @@ func (d *DB) evaluateRoutingRulesTx(ctx context.Context, tx *sql.Tx, srcChannelS
 }
 
 func ruleMatches(r model.RoutingRule, srcSlug string, domains []string, kinds, exts map[string]bool, lowerBody string, lowerFilenames []string) bool {
-	if r.MatchChannel == "" && r.MatchDomain == "" && r.MatchKind == "" && r.MatchExt == "" && r.MatchContains == "" {
+	if !hasRuleCondition(r) {
 		return false
 	}
 

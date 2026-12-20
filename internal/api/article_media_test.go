@@ -69,6 +69,89 @@ func makeTestAVIFBytes() []byte {
 	return b.Bytes()
 }
 
+func TestMergedArticleBlobScopesCopyAndTrash(t *testing.T) {
+	ctx := t.Context()
+	s, d := newTestServer(t)
+	h := s.Handler()
+	a := createChannelForMergeTest(t, h, "Essays")
+	b := createChannelForMergeTest(t, h, "Sketches")
+	other := createChannelForMergeTest(t, h, "Reading")
+	post, _, err := d.CreateItem(ctx, db.CreateItemInput{ChannelID: a.ID, Body: "https://example.org/essay"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, size, err := s.store.Store.Put(ctx, bytes.NewReader(makeTestPNGBytes(t, 20, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, _, err := d.SaveLinkEmbedMedia(ctx, post.Links[0].ID, []model.LinkMedia{{
+		URL: "https://example.org/figure.png", BlobHash: hash, SizeBytes: size, MimeType: "image/png",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := func(name string, scopes ...string) map[string]string {
+		token := createTokenForTest(t, h, name, append(scopes, "channels:read", "attachments:read"))
+		return map[string]string{"Authorization": "Bearer " + token}
+	}
+	partial := reader("partial", "items:read:essays")
+	both := reader("both", "items:read:essays", "items:read:sketches")
+	outside := reader("outside", "items:read:reading", "items:write:reading")
+	check := func(label string, headers map[string]string, want int) {
+		t.Helper()
+		rec := doReq(h, "GET", link.Media[0].BlobURL, nil, headers)
+		if rec.Code != want {
+			t.Errorf("%s: blob returned %d, want %d", label, rec.Code, want)
+		}
+	}
+	check("source", partial, 200)
+	check("outside", outside, 404)
+	check("global", reader("all", "items:read:*"), 200)
+	check("legacy", reader("legacy"), 200)
+	postJSONMergeTest(t, h, "/api/v1/channels/merge", map[string]any{
+		"source_channel_ids": []string{a.ID, b.ID}, "name": "Library",
+	}, nil, 200, nil)
+	check("downgraded", partial, 403)
+	check("all sources", both, 200)
+	check("retired scope", reader("retired", "channels:read:essays"), 404)
+	check("still outside", outside, 404)
+
+	path := "/api/v1/channels/" + other.ID + "/items/copy"
+	body := map[string]any{"entries": []db.CopyEntry{{ItemID: post.ID}}}
+	postJSONMergeTest(t, h, path, body, outside, 403, nil)
+	var copies []model.Item
+	copier := reader("copier", "items:read:library", "items:write:reading")
+	postJSONMergeTest(t, h, path, body, copier, 201, &copies)
+	check("readable copy", outside, 200)
+	before, err := d.LatestSeq(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postJSONMergeTest(t, h, path, map[string]any{
+		"entries": []db.CopyEntry{{ItemID: copies[0].ID}, {ItemID: post.ID}},
+	}, outside, 403, nil)
+	if after, err := d.LatestSeq(ctx); err != nil || after != before {
+		t.Fatalf("mixed copy was not atomic: %d to %d, %v", before, after, err)
+	}
+	if _, err := d.SoftDeleteItem(ctx, copies[0].ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	check("trashed copy", outside, 404)
+	check("original", both, 200)
+	if _, _, err := d.Restore(ctx, "item", copies[0].ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	check("restored copy", outside, 200)
+	if _, err := d.SoftDeleteItem(ctx, post.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(h, "DELETE", "/api/v1/trash/item/"+post.ID, nil, nil); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	check("purged original", both, 404)
+	check("copy after purge", outside, 200)
+}
+
 func TestCacheLinkMediaEndpointSVGSecurityAndHandoffBackup(t *testing.T) {
 	ctx := t.Context()
 	pngBytes := makeTestPNGBytes(t, 96, 64)
@@ -165,14 +248,33 @@ func TestCacheLinkMediaEndpointSVGSecurityAndHandoffBackup(t *testing.T) {
 		t.Fatalf("AVIF blob GET = %d ct=%q", avifRec.Code, avifRec.Header().Get("Content-Type"))
 	}
 
-	// 4. Verify Hub Handoff transfers all cached inline article image blobs to Hub B!
-	dstSrv, _ := newTestServerWithUnfurl(t, nil)
+	// The outgoing snapshot can omit a missing cache entry without losing the remaining figures.
+	other := createChannelForMergeTest(t, srcSrv.Handler(), "Essays")
+	var merged model.MergeChannelsResult
+	postJSONMergeTest(t, srcSrv.Handler(), "/api/v1/channels/merge", map[string]any{
+		"source_channel_ids": []string{ch.ID, other.ID}, "name": "Library",
+	}, nil, 200, &merged)
+	if _, _, err := srcDB.SaveLinkEmbedMedia(ctx, resp.Link.ID, []model.LinkMedia{{
+		URL: "https://example.org/missing.png", BlobHash: strings.Repeat("b", 64),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	dstSrv, dstDB := newTestServerWithUnfurl(t, nil)
 	dstTS := httptest.NewServer(dstSrv.Handler())
 	defer dstTS.Close()
 
 	srcSrv.runLibraryHandoff(dstTS.URL, "", false)
 	if srcSrv.handoffState.Phase != "completed" {
 		t.Fatalf("handoff failed: %+v", srcSrv.handoffState)
+	}
+	if id, _, err := dstDB.ResolveChannel(ctx, ch.ID); err != nil || id != merged.TargetChannel.ID {
+		t.Fatalf("handoff redirect: %q, %v", id, err)
+	}
+	if link, err := dstDB.GetLinkEmbed(ctx, resp.Link.ID); err != nil || link.MediaHydrated || len(link.Media) != 3 {
+		t.Fatalf("handoff failed to prune missing figure: %+v, %v", link, err)
+	}
+	if _, err := dstDB.AuthenticateToken(ctx, roTok); err != nil {
+		t.Fatalf("handoff lost API token: %v", err)
 	}
 	for mime, m := range mediaByMime {
 		gotDst := doReq(dstSrv.Handler(), http.MethodGet, m.BlobURL, nil, nil)
@@ -208,7 +310,8 @@ func TestCacheLinkMediaEndpointSVGSecurityAndHandoffBackup(t *testing.T) {
 		t.Fatalf("backup Recover: %v", err)
 	}
 	restoredItem, err := restoredDB.GetItem(ctx, item.ID)
-	if err != nil || len(restoredItem.Links) != 1 || len(restoredItem.Links[0].Media) != 3 {
+	if err != nil || restoredItem.ChannelID != merged.TargetChannel.ID || len(restoredItem.Links) != 1 ||
+		restoredItem.Links[0].MediaHydrated || len(restoredItem.Links[0].Media) != 3 {
 		t.Fatalf("restored item missing article media: %+v err=%v", restoredItem, err)
 	}
 	for mime, m := range mediaByMime {

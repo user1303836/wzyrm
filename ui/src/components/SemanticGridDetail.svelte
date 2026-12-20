@@ -4,7 +4,7 @@
   import { channelLabel } from '../lib/channels';
   import { safeExternalLink } from '../lib/externalLink';
   import { formatBytes, formatDuration, formatRelativeDate, formatTimeExact } from '../lib/format';
-  import { thumbnailSource } from '../lib/imagePreview';
+  import { isSvgImage, thumbnailSource } from '../lib/imagePreview';
   import {
     beginNativePointerDrag,
     isTauri,
@@ -346,6 +346,7 @@
           {#if previewSrc}
             <img
               src={previewSrc}
+              class:svg-mat={isSvgImage(activeVisual)}
               alt={activeVisual.filename}
               draggable="false"
               onerror={() => { mediaFailed = previewRaw; }}
@@ -984,9 +985,9 @@
   .sg-media-preview-btn img {
     width: 100%;
     max-height: 210px;
-    object-fit: cover;
     display: block;
   }
+  .sg-media-preview-btn img:not(.svg-mat) { object-fit: cover; }
   .sg-media-fallback {
     display: flex;
     flex-direction: column;
@@ -1359,7 +1360,7 @@
     outline-offset: 1px;
   }
 
-  @container semantic-grid (width < 860px) {
+  @container semantic-grid (width < 560px) {
     .sg-detail {
       position: absolute;
       inset: 0 0 0 auto;

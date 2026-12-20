@@ -600,6 +600,7 @@ export interface APIToken {
 export interface WSEvent {
   client_id?: string;
   replayed?: boolean;
+  restored?: boolean;
   seq: number;
   type: string;
   channel_id?: string;

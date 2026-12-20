@@ -172,7 +172,7 @@
   button:focus-visible { --focus-offset: -2px; }
   .arrow { margin-left: auto; visibility: hidden; }
   button:is(:hover,:focus-visible) .arrow { visibility: visible; }
-  .save { display: grid; gap: 8px; padding: 11px 12px 12px; border-top: 1px solid var(--border-hairline); }
+  .save { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 11px 12px 12px; border-top: 1px solid var(--border-hairline); }
   .save label { font-size: 12px; font-weight: 500; }
   .save input, select { padding: 5px 7px; border-radius: var(--radius-control); border: 1px solid var(--border-subtle); background: var(--bg-canvas); }
   input, select { min-width: 0; }

@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/model"
 )
 
 func encodePNG(t *testing.T, img image.Image) []byte {
@@ -316,6 +317,85 @@ func TestArticleImageSSRFBlocked(t *testing.T) {
 	reqHTTP, _ := http.NewRequest(http.MethodGet, "https://example.com/img.png", nil)
 	if err := w.client.CheckRedirect(reqHTTP, make([]*http.Request, 6)); err == nil {
 		t.Fatalf("expected CheckRedirect to block >= 6 redirects")
+	}
+}
+
+func TestHydrateLinkMediaDiscardsSupersededArticle(t *testing.T) {
+	ctx := t.Context()
+	w, database, _ := newTestUnfurlEnv(t)
+	ch, err := database.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := database.CreateItem(ctx, db.CreateItemInput{ChannelID: ch.ID, Body: "https://example.org/story"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := item.Links[0]
+	img := encodePNG(t, image.NewNRGBA(image.Rect(0, 0, 40, 20)))
+	var replacementSeq atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/old.png" {
+			replacement := model.LinkEmbed{ID: link.ID, ArticleMarkdown: "![New](http://" + r.Host + "/new.png)"}
+			ev, err := database.SetArchivedLink(ctx, replacement)
+			if err != nil {
+				t.Error(err)
+				rw.WriteHeader(500)
+				return
+			}
+			replacementSeq.Store(ev.Seq)
+		}
+		rw.Header().Set("Content-Type", "image/png")
+		_, _ = rw.Write(img)
+	}))
+	defer srv.Close()
+	w.SetHTTPClient(srv.Client())
+	link.ArticleMarkdown = "![Old](" + srv.URL + "/old.png)"
+	if _, err := database.SetArchivedLink(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	got, err := w.HydrateLinkMedia(ctx, link.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MediaHydrated || len(got.Media) != 0 || !strings.Contains(got.ArticleMarkdown, "/new.png") {
+		t.Fatalf("late figure applied to a different article: %+v", got)
+	}
+	if seq, err := database.LatestSeq(ctx); err != nil || seq != replacementSeq.Load() {
+		t.Fatalf("stale hydration changed sequence to %d: %v", seq, err)
+	}
+	got, err = w.HydrateLinkMedia(ctx, link.ID)
+	if err != nil || !got.MediaHydrated || len(got.Media) != 1 || got.Media[0].URL != srv.URL+"/new.png" {
+		t.Fatalf("replacement figures: %+v %v", got, err)
+	}
+}
+
+func TestArticleImageRejectsIncompleteResponsesAndInvalidSVGDocuments(t *testing.T) {
+	w, _, _ := newTestUnfurlEnv(t)
+	pngBytes := encodePNG(t, image.NewNRGBA(image.Rect(0, 0, 40, 20)))
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "image/svg+xml")
+		switch r.URL.Path {
+		case "/short.png":
+			rw.Header().Set("Content-Type", "image/png")
+			rw.Header().Set("Content-Length", fmt.Sprint(len(pngBytes)+100))
+			_, _ = rw.Write(pngBytes)
+		case "/two.svg":
+			fmt.Fprint(rw, `<svg width="50" height="40"/><svg/>`)
+		case "/trailing.svg":
+			fmt.Fprint(rw, `<svg width="50" height="40"/>incomplete`)
+		case "/wrong.svg":
+			fmt.Fprint(rw, `<svg xmlns="urn:icons" width="50" height="40"/>`)
+		case "/nested.svg":
+			fmt.Fprint(rw, `<svg xmlns="http://www.w3.org/2000/svg" width="50" height="40"><svg/></svg><!--done-->`)
+		}
+	}))
+	defer srv.Close()
+	w.SetHTTPClient(srv.Client())
+	for _, name := range []string{"short.png", "two.svg", "trailing.svg", "wrong.svg", "nested.svg"} {
+		if _, ok := w.cacheArticleImage(t.Context(), srv.URL+"/"+name); ok != (name == "nested.svg") {
+			t.Errorf("%s cached=%v", name, ok)
+		}
 	}
 }
 

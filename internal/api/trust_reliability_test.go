@@ -133,10 +133,16 @@ func TestTrustScopedTrashAPI(t *testing.T) {
 	}
 	sub := s.bus.Subscribe(nil, 8)
 	defer s.bus.Unsubscribe(sub)
+	general["X-Wzyrm-Client"] = "restore-tab"
 	request("POST", "items/"+gen.ID+"/restore", "", general, 200)
 	request("POST", "attachments/"+file.ID+"/restore", "", notes, 200)
-	if len(sub.C) != 2 || (<-sub.C).Type != "item.created" || (<-sub.C).Type != "item.updated" {
+	if len(sub.C) != 2 {
 		t.Fatal("missing restore events")
+	}
+	post, attachment := <-sub.C, <-sub.C
+	if post.Type != "item.created" || !post.Restored || post.ClientID != "restore-tab" ||
+		attachment.Type != "item.updated" || !attachment.Restored {
+		t.Fatalf("incorrect live restore events: %+v, %+v", post, attachment)
 	}
 	if hits, err := d.Search(ctx, db.ParseSearchQuery("lostpoem")); err != nil || len(hits) != 1 {
 		t.Fatal(hits, err)

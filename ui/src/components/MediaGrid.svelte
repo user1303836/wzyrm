@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { tabDumpCount } from '../lib/tabResume';
   import { shelfBadge, useShelfMembership } from '../lib/shelfMembership.svelte';
-  import { thumbnailSource } from '../lib/imagePreview';
+  import { gridPreviewSource, isSvgImage, thumbnailSource } from '../lib/imagePreview';
+  import { devicePixelRatio } from 'svelte/reactivity/window';
   import { marqueeVelocity, scrollStep as edgeScrollStep } from '../lib/edgeScroll';
   import { dismissDragFirst } from '../lib/layerStack';
   import { flushSync, tick, untrack } from 'svelte';
@@ -131,6 +133,7 @@
   let failedMediaIds = $state<Set<string>>(new Set());
   let mediaRetryNonce = $state<Record<string, number>>({});
   let unavailableThumbnails = $state<Record<string, string>>({});
+  let unavailablePreviews = $state<Record<string, string>>({});
 
   $effect(() => {
     if (storageAvailable && failedMediaIds.size > 0) {
@@ -197,20 +200,10 @@
 
   function tabDumpMeta(item: Item) {
     const meta = (item.metadata ?? {}) as Record<string, unknown>;
-    const totalTabs = typeof meta.total_tabs === 'number' ? meta.total_tabs : 0;
-    const unfiledTabs =
-      typeof item.reply_count === 'number'
-        ? item.reply_count
-        : item.reply_thread_id
-          ? 0
-          : totalTabs;
     const domainsCount = typeof meta.domains_count === 'number' ? meta.domains_count : 0;
     const browser = typeof meta.browser === 'string' ? meta.browser : '';
     const title = item.body?.trim() || `${String(meta.created_label || '')} Tab Dump`.trim();
-    const tabLabel =
-      totalTabs > 0 && unfiledTabs !== totalTabs
-        ? `${unfiledTabs}/${totalTabs} tabs`
-        : `${unfiledTabs || totalTabs} ${(unfiledTabs || totalTabs) === 1 ? 'tab' : 'tabs'}`;
+    const tabLabel = tabDumpCount(item).compactLabel;
     return { title, tabLabel, domainsCount, browser };
   }
 
@@ -779,7 +772,7 @@
               </div>
             {/if}
             <div data-sheet-cell={tile.key} data-item-id={tile.item.id} role="group" class="cell"
-              {@attach onShelf(tile.item.id, cell.file?.id) ? shelfBadge({
+              {@attach cell.width >= (cell.file?.kind === 'video' ? 92 : 56) && cell.height >= 56 && onShelf(tile.item.id, cell.file?.id) ? shelfBadge({
                 visual: !!cell.file && visualTile(cell.file), video: cell.file?.kind === 'video', stacked: !!stack && !frame
               }) : undefined}
               class:stacked={!!stack && !frame}
@@ -812,11 +805,14 @@
     </div>
   {:else if tile.kind === 'tab_dump'}
     {@const td = tabDumpMeta(tile.item)}
+    {@const compact = cell.width < 178 || cell.height < 148}
     <div class="group w-full h-full flex flex-col">
       <div class="mx-3 h-[5px] rounded-t-[5px] border border-b-0 border-[var(--border-subtle)] bg-[var(--bg-subtle)] group-hover:border-[var(--border-strong)] transition-colors shrink-0"></div>
       <button
         type="button"
         data-tab-dump-tile={tile.item.id}
+        title={td.title}
+        class:compact-dump={compact}
         oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
         onclick={() => {
           if (onOpenTabDump) onOpenTabDump(tile.item);
@@ -824,36 +820,40 @@
         }}
         class="flex-1 min-h-0 w-full rounded-lg border border-[var(--border-subtle)] border-t-2 border-t-[var(--accent)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:border-t-[var(--accent)] p-3 flex flex-col justify-between text-left transition-colors cursor-pointer overflow-hidden"
       >
-        <div class="flex items-center justify-between gap-1.5">
-          <span class="inline-flex items-center gap-1 font-mono-meta text-[10px] font-medium tracking-[0.05em] uppercase text-[var(--accent)]">
-            <Icon name="app-window" size={12} />
-            <span>Tab Dump</span>
-          </span>
-          {#if td.browser}
-            <span class="font-mono-meta text-[10px] text-[var(--ink-muted)] truncate max-w-[92px]">
-              {td.browser}
+        {#if !compact}
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="inline-flex items-center gap-1 font-mono-meta text-[10px] font-medium tracking-[0.05em] uppercase text-[var(--accent)]">
+              <Icon name="app-window" size={12} />
+              <span>Tab Dump</span>
             </span>
-          {/if}
-        </div>
+            {#if td.browser}
+              <span class="font-mono-meta text-[10px] text-[var(--ink-muted)] truncate max-w-[92px]">
+                {td.browser}
+              </span>
+            {/if}
+          </div>
+        {/if}
 
-        <div class="my-auto py-1 space-y-1.5 min-w-0">
+        <div class="my-auto py-1 space-y-1.5 min-w-0 w-full">
           <div class="text-[13px] font-semibold tracking-[-0.01em] leading-snug text-[var(--ink-primary)] line-clamp-2">
             {td.title}
           </div>
           <div class="font-mono-meta text-[11px] text-[var(--ink-secondary)] tabular-nums">
-            {td.tabLabel}{#if td.domainsCount > 0} · {td.domainsCount} {td.domainsCount === 1 ? 'domain' : 'domains'}{/if}
+            {td.tabLabel}{#if !compact && td.domainsCount > 0} · {td.domainsCount} {td.domainsCount === 1 ? 'domain' : 'domains'}{/if}
           </div>
         </div>
 
-        <div class="pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between gap-1.5">
-          <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
-            {#if tile.item.channel_slug}{channelLabel(tile.item.channel_slug)}{/if}
-          </span>
-          <span class="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)] shrink-0">
-            <span>Open</span>
-            <Icon name="arrow-right" size={11} />
-          </span>
-        </div>
+        {#if !compact}
+          <div class="pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between gap-1.5">
+            <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
+              {#if tile.item.channel_slug}{channelLabel(tile.item.channel_slug)}{/if}
+            </span>
+            <span class="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)] shrink-0">
+              <span>Open</span>
+              <Icon name="arrow-right" size={11} />
+            </span>
+          </div>
+        {/if}
       </button>
     </div>
   {:else if tile.kind === 'attachment'}
@@ -862,8 +862,11 @@
     {@const folded = stack && !frames.has(stack.lead)}
     {@const visual = visualTile(att)}
     {@const thumbnail = thumbnailSource(att)}
+    {@const preview = gridPreviewSource(att, cell.width, cell.height, devicePixelRatio.current ?? 1, !!stack && preferences.layout === 'justified')}
+    {@const source = preview && preview !== unavailablePreviews[att.id] ? preview : thumbnail}
+    {@const short = cell.height < 96}
     {@const isSel = isSelected(att.id)}
-    <div class="attachment" class:visual class:in-stack={!!stack} oncontextmenu={(e) => onAttachmentContextMenu?.(e, att, tile.item)}
+    <div class="attachment" class:visual class:short class:in-stack={!!stack} oncontextmenu={(e) => onAttachmentContextMenu?.(e, att, tile.item)}
       role="group" aria-label={att.filename}>
       {#if !storageAvailable && failedMediaIds.has(att.id)}
         {@const message = `On ${storageVolumeLabel || 'external storage'} (unavailable)`}
@@ -908,12 +911,13 @@
           onpointerleave={() => { if (scrubId === att.id) scrubId = null; }}
           onclick={(e) => handleMediaClick(e, att, tile.item, stack)}>
           {#if visual}
-            {#if thumbnail && unavailableThumbnails[att.id] !== thumbnail}
-              <img src={mediaUrlFor(thumbnail, att.id)}
-                alt={att.metadata?.alt_text || att.filename} loading={windowed && att.thumb_url ? 'eager' : 'lazy'} draggable="false"
+            {#if source && unavailableThumbnails[att.id] !== source}
+              <img src={mediaUrlFor(source, att.id)} class:svg-mat={isSvgImage(att)}
+                alt={att.metadata?.alt_text || att.filename} loading={windowed && source === att.thumb_url ? 'eager' : 'lazy'} draggable="false"
                 onerror={() => {
-                  if (!storageAvailable && !att.source_offline) markMediaFailed(att.id);
-                  else unavailableThumbnails[att.id] = thumbnail;
+                  if (source !== thumbnail && thumbnail) unavailablePreviews[att.id] = source;
+                  else if (!storageAvailable && !att.source_offline) markMediaFailed(att.id);
+                  else unavailableThumbnails[att.id] = source;
                 }}
                 class="w-full h-full object-cover" />
             {:else}
@@ -942,16 +946,20 @@
               {/if}
             {/if}
           {:else}
-            {#if att.kind === 'audio'}
-              <Icon name="music" size={20} />
-            {:else}
-              <FileTypeIcon filename={att.filename} localPath={att.linked_path} size={40} />
+            {#if cell.height >= 48}
+              {#if att.kind === 'audio'}
+                <Icon name="music" size={20} />
+              {:else}
+                <FileTypeIcon filename={att.filename} localPath={att.linked_path} size={short ? 20 : 40} />
+              {/if}
             {/if}
             <span class="filename">{att.filename}</span>
-            <span class="info font-mono-meta">
-              {fileExtension(att.filename)} · {formatBytes(att.size_bytes)}
-              {#if att.duration_ms} · {formatDuration(att.duration_ms)}{/if}
-            </span>
+            {#if !short}
+              <span class="info font-mono-meta">
+                {fileExtension(att.filename)} · {formatBytes(att.size_bytes)}
+                {#if att.duration_ms} · {formatDuration(att.duration_ms)}{/if}
+              </span>
+            {/if}
           {/if}
         </button>
       {/if}
@@ -966,10 +974,13 @@
         <AttachmentTags item={tile.item} file={att} overlay={att.kind === 'video' ? 'video' : true}
           {activeTag} {onInspectAttachment} {onClickTag} {onRemoveAttachmentTag} />
       {/if}
-      {#if att.kind === 'video'}
-        <span class="video-label font-mono-meta">
-          <Icon name="play" size={10} />
-          {#if att.duration_ms}{formatDuration(att.duration_ms)}{/if}
+      {#if att.kind === 'video' && (cell.height >= 50 || cell.width >= 92)}
+        {@const duration = att.duration_ms ? formatDuration(att.duration_ms) : ''}
+        {@const compact = cell.width < 92}
+        {@const showTime = duration && cell.width >= duration.length * 7 + (compact ? 10 : 58)}
+        <span class="video-label font-mono-meta" class:compact>
+          {#if !compact || !showTime}<Icon name="play" size={10} />{/if}
+          {#if showTime}{duration}{/if}
         </span>
       {/if}
       {#if stack}
@@ -1053,6 +1064,7 @@
 {/snippet}
 
 <style>
+  .compact-dump { padding: 6px 8px; }
   .sheet, .surface { display: flex; flex-direction: column; }
   .sheet { min-height: 100%; overflow-anchor: none; user-select: none; }
   .sticky-tools { position: sticky; top: 0; z-index: 4; flex: none; height: var(--toolbar-height); }
@@ -1183,6 +1195,9 @@
     color: var(--ink-secondary);
   }
   .visual .target { cursor: zoom-in; }
+  .short:not(.visual) .target { gap: 3px; }
+  .short:not(.visual) .filename { flex: none; line-height: 16px; }
+  .short:not(.visual) .metadata, .short:has(.video-label) .metadata { display: none; }
   .stacked .target { cursor: pointer; }
   .scrub-track {
     position: absolute;
@@ -1208,7 +1223,7 @@
   .check, .metadata, .video-label { position: absolute; display: flex; align-items: center; }
   .check {
     top: 7px;
-    left: 7px;
+    left: clamp(0px, 50% - 9px, 7px);
     width: 18px;
     height: 18px;
     justify-content: center;
@@ -1236,6 +1251,15 @@
     right: 7px;
   }
   .video-label { top: 7px; }
+  .video-label.compact {
+    inset: auto auto 4px 50%;
+    transform: translateX(-50%);
+    padding: 2px 3px;
+    font-size: 10px;
+  }
+  @container tile (width < 92px) {
+    .visual .metadata { display: none; }
+  }
   .metadata { bottom: 7px; left: 7px; justify-content: space-between; color: var(--ink-secondary); }
   .metadata :is(span, button), .target :is(.filename, .info) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .metadata > span, .metadata button:not(.channel) { margin-left: auto; flex: 0 0 auto; max-width: 100%; }

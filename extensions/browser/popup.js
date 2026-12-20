@@ -267,18 +267,29 @@ async function syncRedirectedChannel(config, destination, savedItem, fallbackSlu
   try {
     const channels = await fetchChannels(config);
     if (generation !== channelGeneration || !currentConnection(config)) return actualSlug;
-    state.channels = channels;
     const live = channels.find(ch =>
       (savedItem.channel_id && ch.id === savedItem.channel_id) ||
       (savedItem.channel_slug && ch.slug === savedItem.channel_slug)
     );
-    if (live && isPermanentChannel(live)) {
+    // A late redirect belongs to the completed save, not the next clip.
+    const laterChoice = () => {
+      const selected = selectedChannel();
+      if (!selected || selected.slug === requestedSlug) return null;
+      return channels.find(ch => selected.id ? ch.id === selected.id : ch.slug === selected.slug);
+    };
+    const current = laterChoice();
+    const remembered = state.config.lastChannelId
+      ? state.config.lastChannelId === destination?.id
+      : state.config.lastChannel === requestedSlug;
+    if (isPermanentChannel(live) && (!current || (!isPermanentChannel(current) && remembered))) {
       state.config = await saveConfig({ lastChannel: live.slug, lastChannelId: live.id });
       if (generation !== channelGeneration || !currentConnection(config)) return actualSlug;
     }
+    const selected = laterChoice() || live;
+    state.channels = channels;
     populateChannels(channels);
-    if (live && !isPermanentChannel(live)) {
-      els.channelSelect.value = live.slug;
+    if (selected && activeChannel() !== selected.slug) {
+      els.channelSelect.value = selected.slug;
       updateChannelCtas();
     }
   } catch {}
