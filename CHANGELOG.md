@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-19
+
+Comprehensive visual, UX, media, sync, and security polish release addressing 70 verified findings across Stream, Grid, Semantic Grid, Channel Merge, Trash, Search, Audio/Video tools, and macOS storage.
+
+### Fixed
+
+- **Safe Menus, Thread Replies & Drag-to-Channel:** Prevents the narrow-window **Move** submenu from opening directly under the pointer, ensures clicking nested reply counts targets that reply thread, opens Quick Find thread hits with clear thread context instead of hijacking the channel composer, keeps sidebar edge-scrolling from shifting a visible thread out from under a stationary file drag, and stops grouped hover toolbars from intercepting gallery checkboxes or covering post text.
+- **Transparent SVG Diagrams & Sharp Media Grids:** Adds readable light mats behind transparent black-ink SVGs across Stream, Lightbox, and Semantic Grid (all five themes), upgrades high-zoom Grid panorama thumbnails for Retina clarity, fits compact Justified filenames/controls to packed tile bounds, and keeps small `.psd` staging previews identifiable.
+- **Semantic Grid Framing & Compact Readability:** Keeps edge selections visible when stepping zoom with details open, docks details cleanly on compact desktop widths, draws affinity lines behind tiles so captions stay clear, fits overview cluster labels and compact stack badges cleanly on phones, and keeps Shelf markers clear of durations and filenames.
+- **Channel Merge, Trash, Shelf & Quick Capture:** Refreshes live merge counts before confirmation, fits phone merge summaries cleanly, prevents long channel names from pushing **Save** off the Shelf popover, shows distinguishing filenames in Trash permanent-delete prompts (dismissing prompts if another window restores the post and suppressing spurious transfer toasts on restore), keeps Quick Capture save confirmations and channel pickers unclipped at compact sizes, and preserves full offline warnings and audio loop cut ranges on narrow screens.
+- **Audio, Video, Public Shares, Tab Dumps & Search:** Enables playable AIFF previews and full distinguishing filenames on public shares, removes revoked/expired shares cleanly from Settings, keeps Audio Browser stop controls accessible when a looping sample is filtered out, preserves sub-second loop/clip intervals and accurate WAV export metadata on WebM voice memo slices, recovers Sample Editor after transient AudioWorklet failures, keeps remaining Tab Dump counts consistent across Stream, Quick Find, Inspector, Grid, Around Time, and Semantic Grid, and hardens search/FTS5 parsing for incomplete qualifiers, non-breaking spaces, and Unicode names.
+- **macOS Storage, Sync, Backup, Handoff & Scoped Access:** Excludes macOS internal and hidden APFS system mounts (such as `Recovery`) from external storage suggestions, enforces live channel read grants on shared blobs and post copies after channel merges, routes in-flight download progress to merged channels, verifies cached article figures during Handoff and makes omitted backup figures retryable after restore, hardens Reader figure/SVG/AIFF/AVIF validation, preserves distinct NFC/NFD Unicode filenames on export, and keeps CLI previews valid UTF-8.
+
 ## [0.4.12] - 2026-12-19
 
 Multi-channel merge, 36 supported media sources + universal direct-file downloads, inline cached article figures, Semantic Grid & video hover polish, and a redesigned What's New update sheet.
