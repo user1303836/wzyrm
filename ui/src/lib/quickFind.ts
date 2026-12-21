@@ -12,6 +12,29 @@ import type { SearchPage } from './api';
 
 export const quickFindPageSize = 40;
 
+export function quickFindJump() {
+  let queued = false;
+  let request: AbortController | undefined;
+  function cancel() {
+    queued = false;
+    request?.abort();
+    request = undefined;
+  }
+  return {
+    cancel,
+    queue() { queued = true; },
+    take() {
+      const ready = queued;
+      queued = false;
+      return ready;
+    },
+    start() {
+      cancel();
+      return request = new AbortController();
+    }
+  };
+}
+
 export function queryOwnsKey(e: KeyboardEvent, mac: boolean) {
   if (e.altKey || (mac && e.ctrlKey)) return true;
   if (['Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) return true;

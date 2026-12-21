@@ -4302,22 +4302,23 @@
     void jumpToResult(item);
   }
 
-  function jumpToResult(item: Item) {
+  function jumpToResult(item: Item, request?: AbortController) {
     aroundAnchor = null;
     inspectedTarget = null;
     activeReplyParent = null;
     pinnedDrawerOpen = false;
-    return jumpToItem(item);
+    return jumpToItem(item, false, request);
   }
 
-  async function openSearchResult(item: Item, match = item.match_context) {
+  async function openSearchResult(item: Item, match = item.match_context, request?: AbortController) {
     const att = item.attachments?.find(file => file.id === match?.attachment_id);
     if (match?.source === 'transcript' && att?.kind !== 'video') {
       const url = youtubeAt(item, match);
       if (url && await openExternalUrl(url)) return;
     }
     const library = activeLibraryId;
-    await jumpToResult(item);
+    if (request?.signal.aborted) return;
+    await jumpToResult(item, request);
     if (!match || focusedItemId !== item.id || activeLibraryId !== library) return;
     if ((match.source === 'ocr' && att?.kind === 'image') ||
         (match.source === 'transcript' && match.timestamp_ms != null && att?.kind === 'video')) {
@@ -4362,15 +4363,15 @@
     }
   }
 
-  async function jumpToItem(item: Item, initial = false) {
+  async function jumpToItem(item: Item, initial = false, intent?: AbortController) {
     item = currentChannels.item(item);
     freshDeviceSaves = freshDeviceSaves.filter(save => save.id !== item.id);
     if (!quickFind) rememberOpened(activeLibraryId, item.id);
     const origin = item.metadata?.arena_parent_id;
     if (item.actor_id === 'system:arena' && item.thread_id && typeof origin === 'string') {
       const library = activeLibraryId;
-      const parent = await fetchItem(origin).catch(() => null);
-      if (library !== activeLibraryId) return;
+      const parent = await fetchItem(origin, intent?.signal).catch(() => null);
+      if (intent?.signal.aborted || library !== activeLibraryId) return;
       const collection = parent && arenaCollections(parent).find((c) =>
         c.thread_id === item.thread_id && c.slug === item.metadata?.arena_channel_slug);
       if (parent && collection) {
@@ -4386,10 +4387,11 @@
     if (channel && item.thread_id && !channel.threads?.some(thread => thread.id === item.thread_id)) {
       // Bootstrap lists standalone threads only. Replies belong in their parent's drawer.
       overlayRequest?.abort();
-      const request = overlayRequest = new AbortController();
+      const request = overlayRequest = intent ?? new AbortController();
       const library = activeLibraryId;
       try {
         const threads = await fetchChannelThreads(channel.id, request.signal);
+        if (request.signal.aborted || library !== activeLibraryId) return;
         const thread = threads.find(row => row.id === item.thread_id);
         if (!thread) throw new Error('Missing thread');
         if (thread.parent_item_id) {
@@ -7275,7 +7277,7 @@
         deviceName={device.name}
         onClose={goBack}
         onSelectChannel={(slug) => selectAndFocusComposer({ kind: 'channel', slug })}
-        onSelectItem={openSearchResult}
+        onSelectItem={(item, request) => openSearchResult(item, item.match_context, request)}
         onPinView={handlePinView}
       />
     {/key}

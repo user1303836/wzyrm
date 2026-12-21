@@ -19,7 +19,7 @@
   import { detectDefaultDevice, formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import { isCompositionKey, altArrowStep, isEditing, isMacPlatform } from '../lib/hotkeys';
   import { firstRun, firstRunKey } from '../lib/firstRun';
-  import { clipboardSearch, itemTitle, matchedLink, matchingAttachments, matchParts, queryOwnsKey, quickFindPageSize, quickFindResults, resultSwatches, searchTerms, splitByDevice, usageHistory } from '../lib/quickFind';
+  import { clipboardSearch, itemTitle, matchedLink, matchingAttachments, matchParts, queryOwnsKey, quickFindJump, quickFindPageSize, quickFindResults, resultSwatches, searchTerms, splitByDevice, usageHistory } from '../lib/quickFind';
   import { loadUsage, recordUsage, syncUsage, usageChanged } from '../lib/usage';
   import { capitalize, editSearch, normalizePageUrl, orientations, panelFor, parseSearchFilters, toggleFilter, typeLabels, updateSearchText, type FilterPanel } from '../lib/searchFilters';
   import { isStagedImage } from '../lib/stagedFiles';
@@ -56,7 +56,7 @@
     status?: StatusResponse | null;
     onClose: () => void;
     onSelectChannel: (slug: string) => void | Promise<void>;
-    onSelectItem: (item: Item) => void | Promise<void>;
+    onSelectItem: (item: Item, request: AbortController) => void | Promise<void>;
     onPinView?: (name: string, query: string, state: SavedViewState) => Promise<void>;
   } = $props();
 
@@ -137,7 +137,7 @@
   let reuseHint = $state(false);
   let firstSearch = true;
   let immediate = false;
-  let enterAfterSearch = false;
+  const pendingJump = quickFindJump();
   let held = $state.raw<{ channels: Channel[]; groups: ResultGroup[] }>();
   let pointer: { x: number; y: number } | undefined;
 
@@ -226,7 +226,7 @@
     void libraryId;
     loading = searching;
     held = undefined;
-    enterAfterSearch = false;
+    pendingJump.cancel();
     results = [];
     total = undefined;
     hasMore = loadingMore = moreError = false;
@@ -307,8 +307,7 @@
         running = false;
         if (!signal.aborted) {
           loading = loadingMore = false;
-          if (enterAfterSearch && (!indexing || results.length)) {
-            enterAfterSearch = false;
+          if ((!indexing || results.length) && pendingJump.take()) {
             void perform(() => jump(active, currentChannel));
           }
         }
@@ -515,6 +514,7 @@
   }
 
   function showFilters(event: MouseEvent, title: FilterPanel, edit = -1) {
+    pendingJump.cancel();
     pinning = false;
     if (panel?.title === title && panel.edit === edit) {
       panel = null;
@@ -549,6 +549,7 @@
   }
 
   function typeQuery(event: Event) {
+    pendingJump.cancel();
     if (event instanceof InputEvent && event.isComposing) return;
     panel = null;
     query = updateSearchText(query, parsed, input.value, event instanceof InputEvent ? event.data : null);
@@ -636,7 +637,7 @@
     if (hit) {
       selected = { key: hit.key, id: hit.item.id, attachmentId: fileFor(hit)?.id };
       rememberOpened(libraryId, hit.item.id, selected.attachmentId);
-      await onSelectItem(hit.item);
+      await onSelectItem(hit.item, pendingJump.start());
     } else if (channel) {
       selected = { id: `channel:${channel.id}` };
       await onSelectChannel(channel.slug);
@@ -940,7 +941,7 @@
     } else if (e.key === 'Enter' && (e.target === input || e.target === document.body)) {
       handled();
       if (canWiden) searchEverywhere();
-      else if (searching && waiting && !currentChannel && !results.length) enterAfterSearch = true;
+      else if (searching && waiting && !currentChannel && !results.length) pendingJump.queue();
       else void perform(() => jump(active, currentChannel));
     }
   }
@@ -969,6 +970,7 @@
     for (const name of dragEvents) window.addEventListener(name, handleDrop, true);
     return () => {
       disposed = true;
+      pendingJump.cancel();
       clearTimeout(noticeTimer);
       stopWatchingDrags();
       window.removeEventListener('storage', syncReuse);
@@ -1323,7 +1325,7 @@
     onJump={async (item) => {
       rememberSearch(libraryId, search);
       rememberOpened(libraryId, item.id);
-      await onSelectItem(item);
+      await onSelectItem(item, pendingJump.start());
     }}
   />
 {/if}
