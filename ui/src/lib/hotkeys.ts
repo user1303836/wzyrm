@@ -1,3 +1,5 @@
+import type { Item } from './types';
+
 export type HotkeyActionId =
   | 'history_back'
   | 'history_forward'
@@ -284,6 +286,13 @@ export function isEditing(e: Event): boolean {
   const origin = e.composedPath?.()[0];
   if (origin && origin !== e.target && isEditableTarget(origin)) return true;
   return typeof document !== 'undefined' && document.activeElement !== e.target && isEditableTarget(document.activeElement);
+}
+
+export function focusedThreadItem(target: EventTarget | null, parent: Item | null, replies: Item[]) {
+  if (!parent) return;
+  const id = (target as Element | null)?.closest?.<HTMLElement>('[data-wzyrm-part="thread-drawer"] article[data-item-id]')?.dataset.itemId;
+  if (!id) return;
+  return id === parent.id ? parent : replies.find(reply => reply.id === id);
 }
 
 export function isInteractiveControl(target: EventTarget | null): boolean {

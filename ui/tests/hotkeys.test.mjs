@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, historyDirection, isEditableTarget,
+  altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, focusedThreadItem, historyDirection, isEditableTarget,
   isEditing, isPlainEnter, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, consumeCaptureEnter
 } from '../src/lib/hotkeys.ts';
 import { isUndoShortcut } from '../src/lib/undo.ts';
@@ -13,6 +13,15 @@ const button = { tagName: 'BUTTON' };
 const key = (key, options = {}) => ({
   key, target: editor, altKey: false, shiftKey: false, metaKey: false, ctrlKey: false,
   preventDefault() { this.defaultPrevented = true; }, ...options
+});
+
+test('thread shortcuts resolve the article containing focus, including a reply descendant', () => {
+  const parent = { id: 'root' }, reply = { id: 'response' };
+  const target = itemId => ({ closest: selector => selector.includes('thread-drawer') ? { dataset: { itemId } } : null });
+  assert.equal(focusedThreadItem(target(reply.id), parent, [reply]), reply);
+  assert.equal(focusedThreadItem(target(parent.id), parent, [reply]), parent);
+  assert.equal(focusedThreadItem(target('other'), parent, [reply]), undefined);
+  assert.equal(focusedThreadItem(button, parent, [reply]), undefined);
 });
 
 test('Shelf destination search sends only on a fresh unmodified Enter', () => {

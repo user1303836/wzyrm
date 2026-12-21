@@ -189,6 +189,7 @@
     type ThemeMode
   } from './lib/theme';
   import {
+    focusedThreadItem,
     formatComboDisplay,
     historyDirection,
     HOTKEY_DEFS,
@@ -5570,30 +5571,34 @@
       }
     }
 
+    const threadItem = focusedThreadItem(e.target, activeReplyParent, threadReplies);
+    const threadFile = threadItem && e.target instanceof HTMLElement
+      ? threadItem.attachments?.find(file => file.id === (e.target as HTMLElement).dataset.previewId) : undefined;
     if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena &&
         matchesHotkey(e, hotkeys.add_to_shelf) &&
         !(e.target instanceof Element && e.target.closest('[data-wzyrm-part="shelf"]'))) {
       const focused = feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:focus');
-      const hover = pointToPreview && feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:hover');
-      const fileId = (hover || focused)?.dataset.previewId;
-      const item = fileId
+      const hover = pointToPreview ? feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:hover') : null;
+      const fileId = threadItem ? threadFile?.id : (focused || hover)?.dataset.previewId;
+      const item = threadItem ?? (fileId
         ? (semanticView ? semanticItems : filteredItems).find(row => row.attachments?.some(att => att.id === fileId))
-        : (semanticView ? semanticItems : filteredItems).find(row => row.id === (browseFile?.item_id ?? focusedItemId));
+        : (semanticView ? semanticItems : filteredItems).find(row => row.id === (browseFile?.item_id ?? focusedItemId)));
       if (selectedEntries.length || item) {
         e.preventDefault();
         if (e.repeat) return;
         if (selectedEntries.length) void keepSelectionOnShelf();
+        else if (threadItem) void keepOnShelf(threadItem, threadFile);
         else if (item) void keepOnShelf(item, fileId ? item.attachments?.find(att => att.id === fileId) : browseFile);
         return;
       }
     }
 
-    if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
+    if (!threadItem && !editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
       e.preventDefault();
       return;
     }
     if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena && !activeTabDumpId &&
-        semanticView && semanticRef?.handleKey(e)) {
+        !threadItem && semanticView && semanticRef?.handleKey(e)) {
       e.preventDefault();
       return;
     }
@@ -5603,7 +5608,7 @@
     }
 
     const previewKey = e.key === ' ' && !e.shiftKey && canPreviewWithSpace(e.target) && canPreviewWithSpace(document.activeElement);
-    const tile = previewKey && feedViewportEl
+    const tile = previewKey && !threadItem && feedViewportEl
       ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus') ||
         (pointToPreview ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover') : null)
       : null;
@@ -5640,8 +5645,8 @@
         goBack();
         return;
       }
-      const id = tile?.dataset.previewId;
-      const focused = (id && streamItems.find(it => it.attachments?.some(file => file.id === id))) || toolbarItem;
+      const id = threadFile?.id ?? tile?.dataset.previewId;
+      const focused = threadItem || (id && streamItems.find(it => it.attachments?.some(file => file.id === id))) || toolbarItem;
       if (focused) {
         const files = matchedAttachments(focused);
         const audio = files.find((a) => a.kind === 'audio');
@@ -5651,7 +5656,7 @@
           files.find(a => a.kind === 'file' || a.kind === 'document');
         const readable = focused.links?.find(articleSource);
 
-        if (isAudioAuditionContext && audio) {
+        if (!threadItem && isAudioAuditionContext && audio) {
           e.preventDefault();
           auditionToggleNonce += 1;
           return;
@@ -5668,7 +5673,8 @@
         }
         if (audio) {
           e.preventDefault();
-          auditionToggleNonce += 1;
+          if (threadItem) spacePreview.press({ att: audio, item: threadItem });
+          else auditionToggleNonce += 1;
           return;
         }
       }
@@ -5690,10 +5696,10 @@
         inspectedTarget = null;
         return;
       }
-      const target = toolbarItem;
+      const target = threadItem ?? toolbarItem;
       if (target) {
         e.preventDefault();
-        openInspector(target, toolbarFile?.id);
+        openInspector(target, threadItem ? threadFile?.id : toolbarFile?.id);
         return;
       }
     }
