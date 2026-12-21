@@ -241,8 +241,10 @@ export function preventRepeatedEnter(event: KeyboardEvent) {
   if (event.key === 'Enter' && event.repeat) event.preventDefault();
 }
 
-export function submitsCapture(event: KeyboardEvent) {
-  return event.key === 'Enter' && !event.shiftKey && !event.defaultPrevented && !isCompositionKey(event);
+export function consumeCaptureEnter(event: KeyboardEvent) {
+  if (event.key !== 'Enter' || event.shiftKey || event.defaultPrevented || isCompositionKey(event)) return false;
+  event.preventDefault();
+  return !event.repeat;
 }
 
 export function comboFromKeyboardEvent(e: KeyboardEvent): string | null {

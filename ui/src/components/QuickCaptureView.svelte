@@ -12,6 +12,7 @@
   import { fileExtension, formatBytes } from '../lib/format';
   import {
     altArrowStep,
+    consumeCaptureEnter,
     formatComboDisplay,
     isCompositionKey,
     isEditing,
@@ -19,7 +20,7 @@
     loadSavedHotkeys,
     matchesHotkey,
     mergeHotkeys,
-    submitsCapture,
+    preventRepeatedEnter,
     type HotkeyMap
   } from '../lib/hotkeys';
   import {
@@ -351,6 +352,7 @@
     }
     if (e.key === 'Enter' || e.key === 'Tab') {
       e.preventDefault();
+      if (e.repeat) return;
       const target = filteredChannels[pickerIndex] ?? filteredChannels[0];
       if (target) pickChannel(target.id);
       else closePicker(true);
@@ -377,10 +379,7 @@
       openPicker();
       return;
     }
-    if (submitsCapture(e)) {
-      e.preventDefault();
-      submit();
-    }
+    if (consumeCaptureEnter(e)) void submit();
   }
 
   function extractClipboardFiles(dt: DataTransfer | null): File[] {
@@ -726,6 +725,7 @@
     <button
       type="button"
       disabled={sending || (!body.trim() && stagedFiles.length === 0)}
+      onkeydown={preventRepeatedEnter}
       onclick={submit}
       class="h-6 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11.5px] font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
     >

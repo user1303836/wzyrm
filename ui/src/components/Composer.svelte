@@ -5,7 +5,7 @@
 </script>
 
 <script lang="ts">
-  import { submitsCapture } from '../lib/hotkeys';
+  import { consumeCaptureEnter, preventRepeatedEnter } from '../lib/hotkeys';
   import { copyTextWithFallback } from '../lib/assetActions';
   import { stripFade } from '../lib/stripFade';
   import { preserveSuffix } from '../lib/filename';
@@ -382,10 +382,7 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    if (submitsCapture(e)) {
-      e.preventDefault();
-      handleSubmit();
-    }
+    if (consumeCaptureEnter(e)) void handleSubmit();
   }
 
   function handlePaste(e: ClipboardEvent) {
@@ -610,7 +607,7 @@
           <ChannelDestPicker {channels} {channel} onPick={(ch) => { onPick(ch); void tick().then(focus); }} />
         {/if}
         {#if !mobile.current || hasDraft}
-          <button type="button" class="send" disabled={!hasDraft} onclick={handleSubmit}
+          <button type="button" class="send" disabled={!hasDraft} onclick={handleSubmit} onkeydown={preventRepeatedEnter}
             data-tip={offline && !reply ? 'Save to Outbox' : action} data-shortcut="Enter" aria-label={action} aria-busy={sending && !hasDraft}>
             {action}
           </button>
