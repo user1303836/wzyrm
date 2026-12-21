@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, historyDirection, isEditableTarget,
-  isEditing, isPlainKey, matchesHotkey, mergeHotkeys, submitsCapture
+  isEditing, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, submitsCapture
 } from '../src/lib/hotkeys.ts';
 import { isUndoShortcut } from '../src/lib/undo.ts';
 import { dismissLayer } from '../src/lib/layerStack.ts';
@@ -12,6 +12,14 @@ const editor = { tagName: 'TEXTAREA' };
 const button = { tagName: 'BUTTON' };
 const key = (key, options = {}) => ({
   key, target: editor, altKey: false, shiftKey: false, metaKey: false, ctrlKey: false, ...options
+});
+
+test('holding Enter cannot advance through two confirmation steps', () => {
+  for (const [name, repeat, expected] of [['Enter', true, true], ['Enter', false, false], [' ', true, false]]) {
+    let prevented = false;
+    preventRepeatedEnter(key(name, { repeat, preventDefault: () => { prevented = true; } }));
+    assert.equal(prevented, expected);
+  }
 });
 
 test('rebound Enter and Space preserve activation on buttons, links and nested controls', () => {

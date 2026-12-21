@@ -237,6 +237,10 @@ export function isPlainKey(event: KeyboardEvent) {
     !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 }
 
+export function preventRepeatedEnter(event: KeyboardEvent) {
+  if (event.key === 'Enter' && event.repeat) event.preventDefault();
+}
+
 export function submitsCapture(event: KeyboardEvent) {
   return event.key === 'Enter' && !event.shiftKey && !event.defaultPrevented && !isCompositionKey(event);
 }

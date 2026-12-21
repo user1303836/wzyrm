@@ -4,6 +4,7 @@
   import { channelLabel } from '../lib/channels';
   import { normalizeChannelDisplayName, validateMergeName } from '../lib/channelMerge';
   import { autofocus, escape, focusPanel, overlayDrag } from '../lib/focus';
+  import { preventRepeatedEnter } from '../lib/hotkeys';
   import { formatTTL } from '../lib/format';
   import type {
     Channel,
@@ -353,6 +354,7 @@
               type="text"
               use:autofocus
               bind:value={nameInput}
+              onkeydown={preventRepeatedEnter}
               disabled={sourcesStale || submitting}
               placeholder="Choose a new name or pick one below"
               autocomplete="off"
@@ -440,6 +442,7 @@
           </button>
           <button
             type="submit"
+            onkeydown={preventRepeatedEnter}
             disabled={!canReview}
             class="h-8 px-3.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[12.5px] font-medium transition-colors duration-100 cursor-pointer disabled:opacity-40 disabled:cursor-default"
           >
@@ -496,6 +499,8 @@
         <footer class="pt-2 border-t border-[var(--border-hairline)] flex items-center justify-end gap-2">
           <button
             type="button"
+            use:autofocus
+            onkeydown={preventRepeatedEnter}
             disabled={submitting}
             onclick={() => { step = 'configure'; submitError = null; }}
             class="h-8 px-3 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors duration-100 cursor-pointer disabled:opacity-40"
@@ -504,7 +509,7 @@
           </button>
           <button
             type="button"
-            use:autofocus
+            onkeydown={preventRepeatedEnter}
             disabled={submitting || sourcesStale || !canReview}
             onclick={executeMerge}
             data-confirm-merge-channels="true"

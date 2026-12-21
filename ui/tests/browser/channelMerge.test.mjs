@@ -196,9 +196,16 @@ test('multi-select sidebar, validation, 2-step merge modal, chronological order,
   await page1.waitForTimeout(200);
   await shot(page1, 'merge-02-light-modal-configure.png');
 
-  // Step 2: explicit confirmation.
-  await modal.getByRole('button', { name: 'Review merge' }).click();
-  await modal.locator('[data-confirm-merge-channels="true"]').waitFor();
+  await nameField.focus();
+  await page1.keyboard.down('Enter');
+  const confirm = modal.locator('[data-confirm-merge-channels="true"]');
+  await confirm.waitFor();
+  await page1.keyboard.down('Enter');
+  assert.ok(await modal.getByRole('button', { name: 'Back' }).evaluate(el => el === document.activeElement));
+  await confirm.focus();
+  await page1.keyboard.down('Enter');
+  await page1.keyboard.up('Enter');
+  assert.ok(await confirm.isEnabled());
   await shot(page1, 'merge-03-light-modal-confirm.png');
 
   // Execute merge!
