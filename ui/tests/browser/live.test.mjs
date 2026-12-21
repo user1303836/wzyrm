@@ -993,6 +993,32 @@ async function uploadImages(page, names) {
   return { card, post };
 }
 
+test('touch users can see Stream and Pinned file selectors before selecting anything', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: true });
+  t.after(() => context.close());
+  const page = await openPage(t, context);
+  const { renderWav } = await import('../../src/lib/sampler/dsp/renderWav.ts');
+  const { defaultPatch } = await import('../../src/lib/sampler/types.ts');
+  const wav = renderWav({ left: new Float32Array(2400), sampleRate: 24000 }, defaultPatch(0.1), 16);
+  const form = new FormData();
+  form.append('files', new Blob(['Text'], { type: 'text/plain' }), 'touch.txt');
+  form.append('files', new Blob([wav], { type: 'audio/wav' }), 'touch.wav');
+  form.append('files', await (await fetch(baseURL + '/icon-512.png')).blob(), 'touch.png');
+  const item = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form })).json();
+  await page.request.patch('/api/v1/items/' + item.id, { data: { pinned: true } });
+  await page.setViewportSize({ width: 390, height: 835 });
+  const check = async root => {
+    for (const file of item.attachments) {
+      const button = root.getByRole('button', { name: 'Select ' + file.filename, exact: true });
+      await button.waitFor();
+      assert.ok(await button.evaluate(el => el.checkVisibility({ opacityProperty: true })), file.filename);
+    }
+  };
+  await check(page.locator('article[data-item-id="' + item.id + '"]'));
+  await page.keyboard.press('Control+Shift+p');
+  await check(page.locator('[data-pinned-id="' + item.id + '"]'));
+});
+
 test('one Semantic Grid drag adds a grouped post once to a populated Shelf', async t => {
   const page = await openPage(t);
   const seed = await save(page, 'Existing reference');

@@ -886,6 +886,7 @@
                     : 'bg-[var(--media-control-bg)] border-[var(--media-control-border)] opacity-0 group-hover/img:opacity-100 focus:opacity-100'
               }`}
               aria-pressed={isSel}
+              data-attachment-select
               aria-label={isSel ? `Deselect ${img.filename}` : `Select ${img.filename}`}
               title="Select image (⌘/Ctrl+Click, Shift+Click range)"
             >
@@ -931,6 +932,7 @@
                     : 'bg-[var(--media-control-bg)] border-[var(--media-control-border)] opacity-0 group-hover/vid:opacity-100 focus:opacity-100'
               }`}
               aria-pressed={isSel}
+              data-attachment-select
               aria-label={isSel ? `Deselect ${vid.filename}` : `Select ${vid.filename}`}
             >
               {#if isSel}<Icon name="check" size={12} strokeWidth={2.4} />{/if}
@@ -1128,6 +1130,7 @@
                     : 'border-[var(--ink-muted)] bg-[var(--bg-canvas)] opacity-0 group-hover/file:opacity-100 focus:opacity-100'
               }`}
               aria-pressed={isSel}
+              data-attachment-select
               aria-label={isSel ? `Deselect ${f.filename}` : `Select ${f.filename}`}
             >
               {#if isSel}<Icon name="check" size={11} strokeWidth={2.3} />{/if}

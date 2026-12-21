@@ -592,6 +592,14 @@ kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
   font-variant-ligatures: none;
 }
 
+@media (hover: none), (any-pointer: coarse) {
+  [data-attachment-select] {
+    opacity: 1;
+    min-width: 24px;
+    min-height: 24px;
+  }
+}
+
 @media (pointer: coarse) {
   :is([data-wzyrm-part="attachment-sheet"] .tiles, [data-wzyrm-part="recent"] .actions,
       [data-wzyrm-part="incoming"] .actions) button:not(.drag):enabled {
