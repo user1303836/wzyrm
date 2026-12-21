@@ -3,7 +3,19 @@ import { test } from 'node:test';
 import {
   actualSize, doubleClickZoom, fitScale, maxScale, nextScale, panBy, pinchZoom, transformFor, zoomAt
 } from '../src/lib/lightboxZoom.ts';
-import { createSpacePreview } from '../src/lib/lightboxPeek.ts';
+import { canPreviewWithSpace, createSpacePreview } from '../src/lib/lightboxPeek.ts';
+
+test('Space belongs to the focused control even over a thumbnail or on a previewable video', () => {
+  const target = (kind, preview = false) => ({
+    closest: list => list.split(', ').includes(kind) ? {} : null,
+    matches: selector => preview && selector === '[data-preview-id]'
+  });
+  assert.equal(canPreviewWithSpace(target('button')), false);
+  assert.equal(canPreviewWithSpace(target('button', true)), true);
+  assert.equal(canPreviewWithSpace(target('video[controls]', true)), false);
+  assert.equal(canPreviewWithSpace(target('audio[controls]')), false);
+  assert.equal(canPreviewWithSpace(target('article')), true);
+});
 import { pixelAt, rgbaToHex } from '../src/lib/eyedropper.ts';
 
 const size = (width, height) => ({ width, height });

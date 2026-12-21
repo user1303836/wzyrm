@@ -13,7 +13,7 @@
   import { provideMediaTools } from './lib/mediaTools.svelte';
   import { clearFileTypeIconCache } from './lib/fileIcons';
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
-  import { createSpacePreview } from './lib/lightboxPeek';
+  import { canPreviewWithSpace, createSpacePreview } from './lib/lightboxPeek';
   import TrashView from './components/TrashView.svelte';
   import { UndoStack, priorLocation, priorRoute, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
@@ -195,7 +195,6 @@
     isCompositionKey,
     isEditableTarget,
     isEditing,
-    isInteractiveControl,
     loadSavedHotkeys,
     matchesHotkey,
     mergeHotkeys,
@@ -5603,10 +5602,10 @@
       return;
     }
 
-    const fileControl = e.target instanceof HTMLElement && e.target.closest('[data-file-row] button');
-    const tile = e.key === ' ' && !e.shiftKey && !fileControl && feedViewportEl
-      ? (pointToPreview && feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover')) ||
-        feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus')
+    const previewKey = e.key === ' ' && !e.shiftKey && canPreviewWithSpace(e.target) && canPreviewWithSpace(document.activeElement);
+    const tile = previewKey && feedViewportEl
+      ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus') ||
+        (pointToPreview ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover') : null)
       : null;
     if (browseRef && !tile?.matches('[data-file-row]') && !modalActive && !e.altKey && !e.metaKey && !e.ctrlKey && e.target instanceof HTMLElement &&
         (!editing || e.target.matches('[data-file-row] input[type="checkbox"]'))) {
@@ -5619,13 +5618,12 @@
     }
 
     if (
-      e.key === ' ' &&
+      previewKey &&
       !e.metaKey &&
       !e.ctrlKey &&
       !e.altKey &&
       !editing &&
       !document.activeElement?.closest('[role="dialog"]') &&
-      (tile || (!isInteractiveControl(e.target) && !isInteractiveControl(document.activeElement))) &&
       !quickFind &&
       !settingsOpen &&
       !addDeviceOpen &&
