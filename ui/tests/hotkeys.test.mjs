@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, focusedThreadItem, historyDirection, isEditableTarget,
+  altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, focusedThreadItem, hasAssignedShortcut, historyDirection, isEditableTarget,
   isEditing, isPlainEnter, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, consumeCaptureEnter
 } from '../src/lib/hotkeys.ts';
 import { isUndoShortcut } from '../src/lib/undo.ts';
@@ -184,5 +184,24 @@ test('macOS Control editing commands stay native while Windows Ctrl+K and Ctrl+F
       assert.equal(matchesHotkey(event, combo, true), platform === 'Win32', platform + ' ' + combo);
       assert.ok(matchesHotkey({ ...event, target: button }, combo, true));
     }
+  }
+});
+
+test('an explicit shortcut takes precedence over Inspector and hidden Back or Forward aliases', () => {
+  const defaults = defaultHotkeyMap();
+  for (const shiftKey of [false, true]) {
+    const event = key('i', { target: button, shiftKey });
+    const map = mergeHotkeys({ quick_find: shiftKey ? 'Shift+I' : 'I' });
+    assert.equal(hasAssignedShortcut(event, defaults), false);
+    assert.equal(hasAssignedShortcut(event, map), true);
+    assert.equal(matchesHotkey(event, map.quick_find), true);
+  }
+  for (const [direction, alt, mod] of [[-1, 'ArrowLeft', '['], [1, 'ArrowRight', ']']]) {
+    const event = defaults.history_back.startsWith('Mod')
+      ? key(alt, { target: button, altKey: true }) : key(mod, { target: button, metaKey: true });
+    const map = mergeHotkeys({ quick_find: comboFromKeyboardEvent(event) });
+    assert.equal(historyDirection(event, defaults), direction);
+    assert.equal(historyDirection(event, map), null);
+    assert.equal(matchesHotkey(event, map.quick_find), true);
   }
 });

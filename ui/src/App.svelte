@@ -191,6 +191,7 @@
   import {
     focusedThreadItem,
     formatComboDisplay,
+    hasAssignedShortcut,
     historyDirection,
     HOTKEY_DEFS,
     isCompositionKey,
@@ -5544,7 +5545,8 @@
       return;
     }
     const editing = isEditing(e);
-    if (isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
+    const assigned = !editing && hasAssignedShortcut(e, hotkeys);
+    if (!assigned && isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
       if (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') {
         e.preventDefault();
         applyUiZoom(uiZoom + 0.1);
@@ -5609,26 +5611,26 @@
       }
     }
 
-    if (!threadItem && !editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
+    if (!assigned && !threadItem && !editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
       e.preventDefault();
       return;
     }
-    if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena && !activeTabDumpId &&
+    if (!assigned && !editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena && !activeTabDumpId &&
         !threadItem && semanticView && semanticRef?.handleKey(e)) {
       e.preventDefault();
       return;
     }
-    if (activeArena && !modalActive && !inspectedTarget && !pinnedDrawerOpen && arenaViewRef?.handleKey(e)) {
+    if (!assigned && activeArena && !modalActive && !inspectedTarget && !pinnedDrawerOpen && arenaViewRef?.handleKey(e)) {
       e.preventDefault();
       return;
     }
 
-    const previewKey = e.key === ' ' && !e.shiftKey && canPreviewWithSpace(e.target) && canPreviewWithSpace(document.activeElement);
+    const previewKey = !assigned && e.key === ' ' && !e.shiftKey && canPreviewWithSpace(e.target) && canPreviewWithSpace(document.activeElement);
     const tile = previewKey && !threadItem && feedViewportEl
       ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus') ||
         (pointToPreview ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover') : null)
       : null;
-    if (browseRef && !tile?.matches('[data-file-row]') && !modalActive && !e.altKey && !e.metaKey && !e.ctrlKey && e.target instanceof HTMLElement &&
+    if (!assigned && browseRef && !tile?.matches('[data-file-row]') && !modalActive && !e.altKey && !e.metaKey && !e.ctrlKey && e.target instanceof HTMLElement &&
         (!editing || e.target.matches('[data-file-row] input[type="checkbox"]'))) {
       const browsing = e.target.matches('body, [data-browse-target]') ||
         (moving && e.target.closest('[data-sheet-cell], [data-file-row], [data-browse-nav], .view-switch, nav[aria-label="Views"]'));
@@ -5698,7 +5700,7 @@
 
     // Inspector shortcut (`i` toggles right-side Metadata Inspector Drawer)
     if (
-      e.key.toLowerCase() === 'i' &&
+      !assigned && e.key.toLowerCase() === 'i' &&
       !e.metaKey &&
       !e.ctrlKey &&
       !e.altKey &&
@@ -5720,7 +5722,7 @@
       }
     }
 
-    if (!modalActive && !activeArena && !activeTabDumpId && !semanticView && !editing && !mobileSidebarOpen && e.key.startsWith('Arrow')) {
+    if (!assigned && !modalActive && !activeArena && !activeTabDumpId && !semanticView && !editing && !mobileSidebarOpen && e.key.startsWith('Arrow')) {
       stepFocusedItem(e);
       if (e.defaultPrevented) return;
     }

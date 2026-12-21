@@ -345,13 +345,18 @@ export function altArrowStep(e: KeyboardEvent, axis: 'horizontal' | 'vertical'):
   return null;
 }
 
+export function hasAssignedShortcut(e: KeyboardEvent, keys: HotkeyMap) {
+  const combo = comboFromKeyboardEvent(e);
+  return !!combo && HOTKEY_DEFS.some(def => keys[def.id] === combo);
+}
+
 export function historyDirection(e: KeyboardEvent, keys: HotkeyMap): -1 | 1 | null {
   if (e.defaultPrevented || isCompositionKey(e) || isEditing(e)) return null;
-  const combo = comboFromKeyboardEvent(e);
-  if (keys.history_back === backCombo && (combo === 'Alt+ArrowLeft' || combo === 'Mod+[')) return -1;
-  if (keys.history_forward === forwardCombo && (combo === 'Alt+ArrowRight' || combo === 'Mod+]')) return 1;
   if (matchesHotkey(e, keys.history_back)) return -1;
   if (matchesHotkey(e, keys.history_forward)) return 1;
+  const combo = comboFromKeyboardEvent(e);
+  if (keys.history_back === backCombo && (combo === 'Alt+ArrowLeft' || combo === 'Mod+[') && !hasAssignedShortcut(e, keys)) return -1;
+  if (keys.history_forward === forwardCombo && (combo === 'Alt+ArrowRight' || combo === 'Mod+]') && !hasAssignedShortcut(e, keys)) return 1;
   return null;
 }
 
