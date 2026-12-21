@@ -41,9 +41,13 @@ test('Mac downloads are checked locally against the selected version, even after
   }
   const resolved = resolveRelease(data);
   const disk = contents => new File([contents], 'wzyrm (1).dmg');
-  assert.match(await checkMacDownload(disk('arm'), resolved), /Matches .*v0\.4\.15.*Apple silicon/);
-  assert.match(await checkMacDownload(disk('x64'), resolved), /Matches .*v0\.4\.15.*Intel/);
-  assert.match(await checkMacDownload(disk('bad'), resolved), /doesn’t match/);
+  for (const [contents, id, chip] of [['arm', 'silicon', 'Apple silicon'], ['x64', 'intel', 'Intel']]) {
+    const match = await checkMacDownload(disk(contents), resolved);
+    assert.ok(match.includes('v0.4.15') && match.includes(chip));
+    assert.ok(match.includes(resolved.assets[id].name));
+    assert.doesNotMatch(match, /wzyrm \(1\)|safe to open/i);
+  }
+  assert.match(await checkMacDownload(disk('bad'), resolved), /doesn’t match.*Don’t open/);
   assert.match(await checkMacDownload({ size: 1 }, resolved), /doesn’t match/);
   delete resolved.assets.intel.sha256;
   assert.match(await checkMacDownload(disk('arm'), resolved), /Apple silicon/);
@@ -104,6 +108,7 @@ test('the public lookup omits credentials and tolerates offline, limited and mal
   assert.equal(url, endpoint);
   assert.equal(options.credentials, 'omit');
   assert.equal(options.referrerPolicy, 'no-referrer');
+  assert.equal(options.redirect, 'error');
   assert.ok(options.signal instanceof AbortSignal);
   fetch.mock.mockImplementation(async () => new Response(null, { status: 403 }));
   assert.equal(await latestRelease(), fallback);

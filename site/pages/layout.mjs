@@ -1,7 +1,9 @@
 import { icon, symbols } from './icons.mjs';
-import { fallback, repository } from '../public/assets/releases.js';
+import { endpoint, fallback, repository } from '../public/assets/releases.js';
 
 export const origin = 'https://wzyrm.com';
+export const macInstallCommand = `curl -fsSL ${origin}/install.sh | sh`;
+export const macInstallSummary = 'The script downloads the official GitHub release for your Mac, checks its SHA-256 checksum and installs <code>/Applications/wzyrm.app</code> by default.';
 export const discord = 'https://discord.gg/DuWtv3BrwX';
 
 export function escapeHTML(value) {
@@ -77,6 +79,7 @@ export function layout({ title, description, content, tools }) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src ${endpoint}; base-uri 'none'; form-action 'none'">
   <meta name="theme-color" content="#000000">
   <title>${title}</title>
   <meta name="description" content="${description}">

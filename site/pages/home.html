@@ -191,14 +191,21 @@
 <dialog id="downloads" aria-labelledby="dlHeading">
   <header><h2 id="dlHeading">download wzyrm</h2><button class="bracket" id="closeDl">close</button></header>
   <div id="platforms">
+    <section id="macSetup" aria-labelledby="macHeading">
+      <div class="mac-title">
+        <h3 id="macHeading">install on mac <span>macOS 13+</span></h3>
+        <a href="/install.sh" target="_blank" rel="noreferrer">read script</a>
+      </div>
+      <div class="mac-run">
+        <p id="macStep" role="status">Paste into Terminal and press Return.</p>
+        <code id="macCommand"><!--mac-command--></code>
+        <button type="button" class="bracket" id="copyMac" aria-label="Copy Mac install command">copy</button>
+      </div>
+      <p><!--mac-summary--> Open wzyrm from <strong>Applications</strong>.</p>
+      <p id="macInstall">Apple hasn’t notarized wzyrm. If macOS says “wzyrm” is damaged or Open Anyway is missing, <a href="/docs/#first-launch">check your download</a>.</p>
+    </section>
+    <h3 id="directHeading">direct downloads <span data-release><!--download-version--></span></h3>
     <!--mac-downloads-->
-    <p id="macInstall">
-      Drag wzyrm to <strong>Applications</strong> and open it there. Stop if macOS reports damage or malware.
-      If Apple can’t verify wzyrm, click <strong>Done</strong>. If you trust the download, find wzyrm in
-      <strong>System Settings → Privacy &amp; Security</strong>. Click <strong>Open</strong> if shown,
-      then <strong>Open Anyway</strong>.
-      <a href="/docs/#first-launch">Check your download or get help</a>
-    </p>
     <!--other-downloads-->
   </div>
   <nav><span>iphone support coming soon</span><a id="releases" href="https://github.com/user1303836/wzyrm/releases/latest" target="_blank" rel="noreferrer">latest release on github</a></nav>

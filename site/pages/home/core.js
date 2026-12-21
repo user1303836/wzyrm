@@ -254,33 +254,58 @@ $('zoneTrack').onclick =
   $('deckSong').onclick =
     () => $('musicPick').click()
 $('zoneNext').onclick = $('infoNext').onclick = $('inNext').onclick = $('bNext').onclick = nextSound
-function showReleaseVersion(release) {
-  $('demoVersion').textContent = '# ' + release.tag
-  $('dlHeading').textContent = 'wzyrm ' + release.tag
-}
-showReleaseVersion(book.release)
+$('demoVersion').textContent = '# ' + book.release.tag
 import('/assets/releases.js')
   .then(async ({ latestRelease, applyRelease }) => {
     const release = await latestRelease()
     applyRelease(release)
-    showReleaseVersion(release)
+    $('demoVersion').textContent = '# ' + release.tag
   })
   .catch(() => {
     // The bundled release is usable offline.
   })
 const downloads = $('downloads')
+const downloadRoute = () => location.hash === '#download' || location.hash === '#downloads'
+const macCommand = $('macCommand')
+const installText = macCommand.textContent
+const macStep = $('macStep')
+const pasteStep = macStep.textContent
+const copyMac = $('copyMac')
+let copyTimer
+function resetMacCopy() {
+  clearTimeout(copyTimer)
+  macStep.textContent = pasteStep
+  copyMac.textContent = 'copy'
+}
+copyMac.onclick = async () => {
+  clearTimeout(copyTimer)
+  try {
+    await navigator.clipboard.writeText(installText)
+    if (!downloads.open) return
+    copyMac.textContent = 'copied'
+    macStep.textContent = 'Copied. Paste in Terminal.'
+    copyTimer = setTimeout(resetMacCopy, 3000)
+  } catch {
+    if (!downloads.open) return
+    window.getSelection()?.selectAllChildren(macCommand)
+    copyMac.textContent = 'copy'
+    macStep.textContent = 'Command selected. Use Copy to finish.'
+  }
+}
 all('[data-download]').forEach((trigger) => {
   trigger.onclick = (event) => {
+    trigger.focus({ preventScroll: true })
     downloads.showModal()
     event.preventDefault()
   }
 })
 $('closeDl').onclick = () => downloads.close()
 downloads.addEventListener('close', () => {
-  if (location.hash === '#download') history.replaceState(null, '', location.pathname + location.search)
+  resetMacCopy()
+  if (downloadRoute()) history.replaceState(null, '', location.pathname + location.search)
 })
 function routeDownload() {
-  if (location.hash === '#download') downloads.showModal()
+  if (downloadRoute()) downloads.showModal()
   else if (downloads.open) downloads.close()
 }
 window.addEventListener('hashchange', routeDownload)
@@ -369,6 +394,7 @@ $('frame').addEventListener('keydown', (e) => {
   }
 })
 window.addEventListener('pagehide', (event) => {
+  resetMacCopy()
   player.pause()
   stopClip(false)
   if (!event.persisted) {
