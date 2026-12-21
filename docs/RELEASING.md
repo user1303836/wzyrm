@@ -66,13 +66,26 @@
 
 ### macOS distribution
 
-Without Apple credentials, Tauri ad-hoc signs the bundled hub and then the app. Keep Hardened Runtime enabled. The seal lets macOS detect changes to the app. It supplies neither a Developer ID nor a notarization ticket. A self-signed certificate, ZIP or unsigned Installer package won’t establish an Apple-trusted publisher.
+Both Mac executables target macOS 13. Check their deployment targets with `xcrun vtool -show-build` after toolchain changes. The Rust shell and Go hub may record different SDK and Hardened Runtime versions. Keep the microphone entitlement on the shell alone.
 
-Check both executables with `otool -l` when changing toolchains. The desktop targets macOS 12, while the bundled hub built with [Go 1.27](https://go.dev/wiki/MinimumRequirements#macos) needs macOS 13. Keep the local setup instructions aligned with the higher minimum.
+On macOS, `make build-desktop` builds the local app and DMG. For releases, the Apple silicon and Intel jobs each run `scripts/prepare-macos-sidecar.sh RUST_TARGET` and pass its JSON as a second Tauri configuration after `tauri.release.conf.json`. This signs the hub as `io.wzyrm.desktop.wzyrmd` and copies it through `macOS.files` before Tauri seals the app. Using only the release config would apply the shell’s entitlements to the hub. Without Apple credentials the workflow uses ad-hoc signatures. They protect bundle integrity but supply no Apple-trusted publisher or notarization ticket.
 
-Both Mac jobs run `scripts/verify-macos-release.sh VERSION aarch64|x64 APP DMG [UPDATER.app.tar.gz]` before upload. The script verifies the disk image, checks the app copied from a read-only mount and compares each payload with the signed build. It checks the bundle ID, version, executable names, architecture and nested signatures. A separate Gatekeeper scan uses a quarantined temporary copy. For an ad-hoc build only, the expected unidentified-distributor result is permitted. An altered bundle or an unrecognized scan failure blocks upload. Both denials can return status 70, so preserve the diagnostic in build logs.
+Run `/usr/bin/python3 -B scripts/test_macos_release.py` on a Mac. Inspect a local ad-hoc build from the repository root with the following command.
 
-For a first-launch test, use a clean Mac or VM with normal Gatekeeper settings. Download the DMG through a browser, drag wzyrm to Applications and launch it there. Follow the [Mac first launch steps](GETTING_STARTED.md#mac-first-launch) for an unverified developer. Stop on a damage or malware alert and record its exact wording, OS build, architecture and DMG checksum. Confirm the bundled hub starts, then check an in-app update and restart from the previous release. A successful local build or unquarantined scan alone cannot confirm the browser flow.
+```sh
+version=$(node -p "require('./desktop/package.json').version")
+arch=aarch64
+if [ "$(uname -m)" = x86_64 ]; then arch=x64; fi
+bundle=desktop/src-tauri/target/release/bundle
+./scripts/verify-macos-release.sh --expect-adhoc "$version" "$arch" \
+  "$bundle/macos/wzyrm.app" "$bundle/dmg/wzyrm_${version}_${arch}.dmg"
+```
+
+The verifier requires Apple approval by default. Pass `--expect-adhoc` only for an intentional ad-hoc build. It requires the specific distributor rejection, reports it as a warning and blocks altered or unexpected results. Two temporary downloads carry Safari and Chrome quarantine flags before extraction. The verifier checks signatures, bytes, permissions, identifiers, minimum OS, architecture, entitlements and policy. ZIP and script-free component PKG inputs are also supported. A PKG is expanded and the test payload separately quarantined. No package is installed.
+
+For an updater build, append the archive path with its adjacent `.sig`. The verifier authenticates the archive and signed version before extraction and checks replacement of a quarantined copy. Native release runners add `--launch` to run only the unquarantined local or verified replacement app with `--version` through LaunchServices and check the hub version. The publish job checks both sets of filenames and digests after artifact transfer. Keep the pinned release actions and CLI lockfile under review when upgrading tools.
+
+Test browser downloads separately on a clean Mac or VM with normal Gatekeeper settings. Record the exact alert, OS build, chip, filename and SHA-256. Stop on damage, malware or a missing approval option. Where launch is permitted, confirm the bundled hub starts and an in-app update from the previous version can restart. A successful integrity check cannot establish Finder approval.
 
 ### Mac Terminal installer
 

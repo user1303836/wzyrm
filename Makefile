@@ -9,7 +9,7 @@ GO_LDFLAGS := -s -w -X github.com/user1303836/wzyrm/internal/version.Version=$(V
 all: build
 
 build-ui:
-	cd ui && (pnpm install --frozen-lockfile || pnpm install)
+	cd ui && pnpm install --frozen-lockfile
 	cd ui && ./node_modules/.bin/vite build
 	rm -rf internal/webui/dist
 	mkdir -p internal/webui/dist
@@ -28,9 +28,19 @@ build-go: build-hub build-cli
 
 build: build-ui build-go
 
+build-desktop: export CGO_ENABLED := 0
 build-desktop: build-ui build-go
-	cd desktop && (pnpm install --frozen-lockfile || pnpm install)
+	cd desktop && pnpm install --frozen-lockfile
+ifeq ($(shell uname -s),Darwin)
+	@set -e; \
+	target=$$(rustc -vV | sed -n 's/^host: //p'); \
+	install -m 755 "$(BIN_DIR)/wzyrmd" "desktop/src-tauri/binaries/wzyrmd-$$target"; \
+	if [ -z "$${APPLE_CERTIFICATE:-}" ] && [ -z "$${APPLE_SIGNING_IDENTITY:-}" ]; then export APPLE_SIGNING_IDENTITY=-; fi; \
+	config=$$(./scripts/prepare-macos-sidecar.sh "$$target"); \
+	cd desktop && CI=true pnpm exec tauri build --ci --bundles app,dmg --config "$$config" -- --locked
+else
 	cd desktop && pnpm run build
+endif
 
 build-android:
 	cd mobile/android && ./gradlew testDebugUnitTest assembleDebug

@@ -62,8 +62,9 @@
       "icons/icon.ico"
     ],
     "macOS": {
+      "hardenedRuntime": true,
       "entitlements": "Entitlements.plist",
-      "minimumSystemVersion": "12.0"
+      "minimumSystemVersion": "13.0"
     }
   }
 }
