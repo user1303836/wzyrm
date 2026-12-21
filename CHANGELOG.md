@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.17] - 2026-12-21
+
+UX & keyboard reliability pass (Wave 1) — protects native text editing and IME across all editors, hardens note-editing and Quick Capture recovery, and prevents accidental destructive confirmations.
+
+### Fixed
+
+- **Text Editing, Cursor & macOS Shortcut Protection (`UX-001`, `UX-002`, `UX-003`, `UX-005`, `UX-014`):** Guards global history navigation (`Option+Left/Right`), Quick Capture destination cycling (`Option+Up/Down`, `Option+Shift+Up/Down`), Quick Find file stepping, Files/Audio/Shelf/Destination search navigation, and macOS Control editing commands (`Control+K/F/D/J/N/P`) so text fields, rich editors, and ARIA textboxes keep native word movement, selection, and editing untouched.
+- **IME Composition Safety (`UX-006`):** Recognizes `keyCode 229` and `Process` IME confirmation/cancellation boundaries across main & reply composers, Quick Capture, Quick Find, tag inputs, and layer dismissal so confirming an IME candidate never prematurely submits an unfinished post or dismisses an overlay.
+- **Safe Note Editing & Multi-Device Conflict Protection (`UX-004`, `UX-007`, `UX-011`):** Serializes Inspector note saves so edits typed during a slow save are never overwritten by the older response, retains failed edits per note with **Retry save** recovery even after closing Inspector, refreshes untouched notes on live WebSocket updates, and protects dirty drafts with an explicit conflict prompt backed by transactional `expected_body` (`409`) checks.
+- **Quick Capture Failure Isolation & Retry (`UX-017`, `UX-018`):** Keeps failed Quick Captures isolated from newer drafts and destinations so a delayed error never merges old files into another channel's post, and preserves transfer identity when retrying a corrected text draft.
+- **Shortcut Persistence, Control Activation & Merge Confirmation Safety (`UX-008`, `UX-023`, `UX-030`):** Persists explicitly unbound shortcuts across reloads, keeps bare `Enter`/`Space` activating focused buttons even when custom shortcuts are bound, focuses **Back** on the irreversible channel-merge confirmation step, and rejects key-repeat `Enter` across the review transition.
+
 ## [0.4.16] - 2026-12-21
 
 Nested Markdown code fences and nested message lists.
@@ -281,7 +293,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.16...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.17...HEAD
+[0.4.17]: https://github.com/user1303836/wzyrm/compare/v0.4.16...v0.4.17
 [0.4.16]: https://github.com/user1303836/wzyrm/compare/v0.4.15...v0.4.16
 [0.4.15]: https://github.com/user1303836/wzyrm/compare/v0.4.14...v0.4.15
 [0.4.14]: https://github.com/user1303836/wzyrm/compare/v0.4.13...v0.4.14
