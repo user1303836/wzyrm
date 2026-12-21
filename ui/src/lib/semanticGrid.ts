@@ -9,6 +9,8 @@ import type {
   SemanticRelatedItem
 } from './types';
 
+export { isEditableTarget } from './hotkeys.ts';
+
 export type LodTier = 1 | 2 | 3;
 export type ArrowDirection = 'up' | 'down' | 'left' | 'right';
 
@@ -1665,22 +1667,4 @@ export function resolveTileCopy(cell: SemanticGridCell, lod: LodTier): TileCopy 
     showMediaCaption,
     genericMedia
   };
-}
-
-// ---------- Keyboard / DOM Target Guard ----------
-
-export function isEditableTarget(target: EventTarget | null): boolean {
-  if (!target || typeof target !== 'object') return false;
-  const el = target as {
-    tagName?: string;
-    isContentEditable?: boolean;
-    closest?: (selector: string) => unknown;
-  };
-  const tag = (el.tagName ?? '').toUpperCase();
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (el.isContentEditable) return true;
-  if (typeof el.closest === 'function' && el.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) {
-    return true;
-  }
-  return false;
 }

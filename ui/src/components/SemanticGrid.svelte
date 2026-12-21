@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import { isEditing } from '../lib/hotkeys';
   import {
     cellRect,
     clampCamera,
@@ -14,7 +15,6 @@
     fitTopicCamera,
     focusCellCamera,
     getTopicColorToken,
-    isEditableTarget,
     islandLabelOpacity,
     lodTierForZoom,
     panCamera,
@@ -679,8 +679,7 @@
   }
 
   export function handleKey(e: KeyboardEvent): boolean {
-    if (e.defaultPrevented) return false;
-    if (isEditableTarget(e.target)) return false;
+    if (e.defaultPrevented || e.isComposing || isEditing(e)) return false;
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
 
     const arrowMap: Record<string, ArrowDirection> = {

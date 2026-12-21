@@ -35,16 +35,14 @@ export const HOTKEY_DEFS: HotkeyActionDef[] = [
     label: 'Back',
     description: 'Return to the previous view or search',
     category: 'Navigation',
-    defaultCombo: backCombo,
-    allowInInput: true
+    defaultCombo: backCombo
   },
   {
     id: 'history_forward',
     label: 'Forward',
     description: 'Reopen the next view or search',
     category: 'Navigation',
-    defaultCombo: forwardCombo,
-    allowInInput: true
+    defaultCombo: forwardCombo
   },
   {
     id: 'quick_find',
@@ -247,16 +245,26 @@ export function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
 }
 
 export function isEditableTarget(target: EventTarget | null): boolean {
-  if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (target.isContentEditable) return true;
-  return false;
+  const node = target as HTMLElement | null;
+  const el = node?.nodeType === 3 ? node.parentElement : node;
+  if (!el) return false;
+  const tag = el.tagName?.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) return true;
+  if (el.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="searchbox"]')) return true;
+  return !!el.shadowRoot?.activeElement && isEditableTarget(el.shadowRoot.activeElement);
 }
 
 export function isEditing(e: Event): boolean {
-  return isEditableTarget(e.target) || (typeof document !== 'undefined' && isEditableTarget(document.activeElement));
+  if (isEditableTarget(e.target)) return true;
+  const origin = e.composedPath?.()[0];
+  if (origin && origin !== e.target && isEditableTarget(origin)) return true;
+  return typeof document !== 'undefined' && document.activeElement !== e.target && isEditableTarget(document.activeElement);
 }
+
+const editingKeys = new Set([
+  'A', 'B', 'C', 'I', 'U', 'V', 'X', 'Y', 'Z', '[', ']', 'Space', 'Enter', 'Tab',
+  'Backspace', 'Delete', 'Insert', 'Home', 'End', 'PageUp', 'PageDown'
+]);
 
 export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = false): boolean {
   if (!combo || e.isComposing || e.defaultPrevented) return false;
@@ -280,19 +288,19 @@ export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = fa
   }
 
   if (wantKey !== 'Escape' && isEditing(e)) {
-    if (!allowInInput || !wantMod || ['A', 'C', 'V', 'X', 'Y', 'Z', 'Space', 'Enter', 'Backspace', 'Delete'].includes(wantKey)
-      || wantKey.startsWith('Arrow')) return false;
+    if (!allowInInput || !wantMod || e.altKey || (isMacPlatform && e.ctrlKey) ||
+        editingKeys.has(wantKey) || wantKey.startsWith('Arrow')) return false;
   }
   return true;
 }
 
 export function historyDirection(e: KeyboardEvent, keys: HotkeyMap): -1 | 1 | null {
-  if (e.defaultPrevented || e.isComposing) return null;
+  if (e.defaultPrevented || e.isComposing || isEditing(e)) return null;
   const combo = comboFromKeyboardEvent(e);
   if (keys.history_back === backCombo && (combo === 'Alt+ArrowLeft' || combo === 'Mod+[')) return -1;
   if (keys.history_forward === forwardCombo && (combo === 'Alt+ArrowRight' || combo === 'Mod+]')) return 1;
-  if (matchesHotkey(e, keys.history_back, true)) return -1;
-  if (matchesHotkey(e, keys.history_forward, true)) return 1;
+  if (matchesHotkey(e, keys.history_back)) return -1;
+  if (matchesHotkey(e, keys.history_forward)) return 1;
   return null;
 }
 

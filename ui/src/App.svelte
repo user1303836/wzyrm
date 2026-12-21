@@ -5393,11 +5393,12 @@
   }
 
   function handleHistoryKey(e: KeyboardEvent) {
+    const direction = historyDirection(e, hotkeys);
+    if (!direction) return;
     if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target instanceof Element &&
         e.target.closest('[data-staged-file], [data-wzyrm-part="shelf"]')) return;
     if (settingsOpen || onboardingOpen || addDeviceOpen || document.querySelector('dialog[open]:not([data-wzyrm-part="lightbox"])')) return;
-    const direction = historyDirection(e, hotkeys);
-    if (direction && navigation.go(direction)) {
+    if (navigation.go(direction)) {
       e.preventDefault();
       e.stopPropagation();
     }

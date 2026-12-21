@@ -1,0 +1,76 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  comboFromKeyboardEvent, defaultHotkeyMap, historyDirection, isEditableTarget,
+  isEditing, matchesHotkey, mergeHotkeys
+} from '../src/lib/hotkeys.ts';
+import { isUndoShortcut } from '../src/lib/undo.ts';
+
+const editor = { tagName: 'TEXTAREA' };
+const button = { tagName: 'BUTTON' };
+const key = (key, options = {}) => ({
+  key, target: editor, altKey: false, shiftKey: false, metaKey: false, ctrlKey: false, ...options
+});
+
+test('history aliases and remapped actions never run in an editor, even in capture phase', () => {
+  const defaults = defaultHotkeyMap();
+  const custom = mergeHotkeys({ history_back: 'Mod+Q', history_forward: 'Escape' });
+  for (const [event, map, direction] of [
+    [key('ArrowLeft', { altKey: true }), defaults, -1],
+    [key('ArrowRight', { altKey: true }), defaults, 1],
+    [key('[', { metaKey: true }), defaults, -1],
+    [key(']', { ctrlKey: true }), defaults, 1],
+    [key('q', { metaKey: true }), custom, -1],
+    [key('Escape'), custom, 1]
+  ]) {
+    assert.equal(historyDirection({ ...event, target: button }, map), direction);
+    for (const target of [editor, { tagName: 'INPUT' }, { tagName: 'SELECT' }, { isContentEditable: true }]) {
+      assert.equal(historyDirection({ ...event, target }, map), null);
+    }
+  }
+});
+
+test('rich text descendants, text nodes, ARIA textboxes and shadow editors own their keys', () => {
+  for (const selector of ['[contenteditable=""]', '[contenteditable="true"]', '[contenteditable="plaintext-only"]', '[role="textbox"]']) {
+    const child = { tagName: 'SPAN', closest: query => query.includes(selector) ? {} : null };
+    assert.ok(isEditableTarget(child));
+    assert.ok(isEditableTarget({ nodeType: 3, parentElement: child }));
+  }
+  const host = { tagName: 'CUSTOM-EDITOR', shadowRoot: { activeElement: editor } };
+  assert.ok(isEditableTarget(host));
+  const event = key('ArrowLeft', { target: button, altKey: true, composedPath: () => [editor, button] });
+  assert.equal(historyDirection(event, defaultHotkeyMap()), null);
+  const undo = { ...event, key: 'z', metaKey: true, altKey: false };
+  assert.equal(isUndoShortcut(undo, isEditing(undo)), false);
+  assert.equal(isEditableTarget(button), false);
+});
+
+test('input-enabled shortcuts leave selection, navigation, clipboard and deletion to the editor', () => {
+  for (const name of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Backspace', 'Delete', 'Home', 'End',
+    'PageUp', 'PageDown', 'Insert', 'Tab', 'Enter', ' ', 'a', 'c', 'x', 'v', 'y', 'z', '[', ']']) {
+    for (const mod of ['metaKey', 'ctrlKey', 'altKey']) {
+      for (const shiftKey of [false, true]) {
+        const event = key(name, { [mod]: true, shiftKey });
+        const combo = comboFromKeyboardEvent(event);
+        assert.equal(matchesHotkey(event, combo, true), false, combo);
+      }
+    }
+  }
+  assert.ok(matchesHotkey(key('Escape'), 'Escape', true));
+  assert.ok(matchesHotkey(key('k', { metaKey: true }), 'Mod+K', true));
+});
+
+test('macOS Control editing commands stay native while Windows Ctrl+K and Ctrl+F still search', async t => {
+  const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => navigator ? Object.defineProperty(globalThis, 'navigator', navigator) : delete globalThis.navigator);
+  for (const platform of ['MacIntel', 'Win32']) {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { platform } });
+    const { matchesHotkey } = await import('../src/lib/hotkeys.ts?' + platform);
+    for (const letter of platform === 'MacIntel' ? 'aekwufbdhnp' : 'kf') {
+      const event = key(letter, { ctrlKey: true });
+      const combo = comboFromKeyboardEvent(event);
+      assert.equal(matchesHotkey(event, combo, true), platform === 'Win32', platform + ' ' + combo);
+      assert.ok(matchesHotkey({ ...event, target: button }, combo, true));
+    }
+  }
+});

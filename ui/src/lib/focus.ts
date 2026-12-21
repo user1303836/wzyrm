@@ -1,5 +1,5 @@
 import { dismissLayer } from './layerStack.ts';
-import { isEditableTarget } from './hotkeys.ts';
+import { isEditing } from './hotkeys.ts';
 import { overlayDrag } from './nativeWindow.ts';
 
 export { overlayDrag };
@@ -13,7 +13,7 @@ export function focusNearest(row: HTMLElement) {
 
 export function navigationKey(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-      isEditableTarget(event.target) || (event.target instanceof Element &&
+      isEditing(event) || (event.target instanceof Element &&
       event.target.closest('audio, video, [role="slider"], [role="menu"], [role="listbox"]'))) return;
   return event.key;
 }
