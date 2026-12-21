@@ -658,21 +658,25 @@ export class TransferDrafts {
     return replaced;
   }
 
-  release(id: string, submitted = false, sentBody?: string) {
+  submitted(id: string) {
     const held = this.held.get(id);
     this.held.delete(id);
+    held?.draft.forgetRejection(held.post);
+  }
+
+  release({ id, body: reviewed }: Pick<QueuedDrop, 'id' | 'body'>) {
+    const held = this.held.get(id);
     if (!held) return;
     const { draft, post } = held;
     const corrected = draft.corrects(post);
-    draft.forgetRejection(post);
-    if (submitted) return;
+    this.submitted(id);
     const value = draft.value;
-    if (corrected && sentBody !== undefined && value.body.trim() !== sentBody) return;
+    if (corrected && value.body.trim() !== reviewed) return;
     const files = value.files.filter(file => !post.files.includes(file));
     if (post.files.length && files.length === value.files.length) return;
     let body = value.body;
     if (!post.files.length || post.files.includes(value.files[0])) {
-      if (body.trim() === (sentBody ?? post.body)) {
+      if (body.trim() === reviewed) {
         body = value.split && files.length ? planPosts(body, value.files, true)[1]?.body ?? '' : '';
       } else if (body.startsWith(post.body + '\n')) body = body.slice(post.body.length + 1);
     }

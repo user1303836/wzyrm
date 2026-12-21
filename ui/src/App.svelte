@@ -2951,7 +2951,7 @@
         const next = remaining.get(old.id);
         if (old.libraryId === library && (next?.channelId !== old.channelId ||
             (old.state === 'editing') !== (next?.state === 'editing'))) {
-          transferDrafts.release(old.id);
+          transferDrafts.release(old);
           draftFor.discard(old.id);
         }
       }
@@ -4064,7 +4064,7 @@
             continue;
           }
           const saved = await duringUpload([drop.id], () => sendDrop(drop, { isCurrent }));
-          transferDrafts.release(drop.id, false, drop.body);
+          transferDrafts.release(drop);
           if (saved && isCurrent()) {
             confirmedCapture(wasEmpty, saved);
             upsertLocalItem(saved);
@@ -4106,15 +4106,20 @@
     }
 
     async function edit() {
+      await transferDrafts.flush([id]);
       await draftFor.flush(id);
       const drop = (await readOutbox(library)).find(d => d.id === id);
       if (!drop || drop.uploading || revision !== connectionRevision) return;
+      const correction = transferDrafts.retryBody(id);
+      if (correction !== undefined && correction !== drop.body) {
+        return showToast('The draft changed. Review it before updating this transfer.');
+      }
       const channel = currentChannels.resolve(target ?? drop.channelId);
       if (action === 'change') {
         if (drop.sentItemId) return;
         if (!channel || channel.id !== target) return showToast('Choose an available channel in Transfers.');
         const moved = await updateOfflineDrop(changeDestination(drop, channel));
-        transferDrafts.release(id);
+        transferDrafts.release(drop);
         draftFor.discard(id);
         draftFor.recover(moved);
         return;
@@ -4123,7 +4128,7 @@
         if (drop.sentItemId) return;
         if (!channel) return showToast('Choose an available channel in Transfers.');
         const editing = await editOfflineDrop(drop);
-        transferDrafts.release(id);
+        transferDrafts.release(drop);
         const draft = draftFor.recover(editing);
         if (!draft || revision !== connectionRevision) return;
         const threadId = editing.threadId ?? null;
@@ -4138,7 +4143,7 @@
         return;
       }
       await removeOfflineDrop(id);
-      transferDrafts.release(id);
+      transferDrafts.release(drop);
       draftFor.discard(id);
       if (revision !== connectionRevision) return;
       offerUndo('Discarded queued item', async () => {
@@ -4495,7 +4500,7 @@
         onThread: id => { if (isCurrent() && reply && activeReplyParent?.id === reply.id) activeReplyThreadId = id; },
         onProgress: p => { if (isCurrent()) uploadProgress = p; },
         onStaged: drops => {
-          for (const id of replaced) transferDrafts.release(id, true);
+          for (const id of replaced) transferDrafts.submitted(id);
           const warning = drops.find(d => d.memoryOnly)?.memoryOnly;
           if (!warning) draft?.staged(posts);
           if (!isCurrent()) return;
@@ -4513,12 +4518,12 @@
             draft.storedInTransfers(post, result);
           } else {
             saved++;
-            transferDrafts.release(result.id, true);
+            transferDrafts.submitted(result.id);
           }
           if (isCurrent() && result.state === 'queued') isOffline = true;
         } else {
           saved++;
-          if (post.transferId) transferDrafts.release(post.transferId, true);
+          if (post.transferId) transferDrafts.submitted(post.transferId);
           if (isCurrent()) {
             confirmedCapture(wasEmpty, result);
             upsertLocalItem(result);
