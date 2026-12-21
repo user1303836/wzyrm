@@ -138,10 +138,10 @@ export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal'
   const coversWorkspace = () => mode === 'modal' || getComputedStyle(node).position === 'absolute';
   const drag = mode === 'modal' ? overlayDrag(node) : undefined;
   const restore = restoreFocus(node);
-  function tabStops() {
+  function tabStops(include?: Element | null) {
     return Array.from(node.querySelectorAll<HTMLElement>(
       'button, a[href], input, textarea, select, video[controls], audio[controls], [tabindex], [contenteditable="true"]'
-    )).filter((el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
+    )).filter((el) => (el === include || el.tabIndex >= 0) && !el.matches(':disabled') && el.getClientRects().length);
   }
   function enter() {
     if (node.contains(document.activeElement)) return;
@@ -168,7 +168,10 @@ export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal'
       e.preventDefault();
       const group = active && active !== node && !controls.includes(active as HTMLElement)
         ? controls.filter(control => active.contains(control)) : [];
-      (e.shiftKey ? group.at(-1) ?? last : group[0] ?? first)?.focus();
+      const ordered = active && active !== node && !controls.includes(active as HTMLElement) ? tabStops(active) : [];
+      const index = ordered.indexOf(active as HTMLElement);
+      const adjacent = index < 0 ? undefined : ordered[index + (e.shiftKey ? -1 : 1)];
+      (e.shiftKey ? group.at(-1) ?? adjacent ?? last : group[0] ?? adjacent ?? first)?.focus();
     }
   }
   function focusout(e: FocusEvent) {

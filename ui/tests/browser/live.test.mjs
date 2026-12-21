@@ -5047,6 +5047,8 @@ test('backup review keeps keyboard focus through failure, success and recalculat
   await input.press('Enter');
   await page.getByText('Review your backup', { exact: true }).and(page.locator(':focus')).waitFor();
   const linked = page.getByRole('checkbox', { name: /Include linked originals/ });
+  await page.keyboard.press('Tab');
+  assert.ok(await linked.evaluate(el => el === document.activeElement));
   await linked.press('Space');
   await linked.and(page.locator(':focus')).waitFor();
   assert.equal(reviews, 3);
