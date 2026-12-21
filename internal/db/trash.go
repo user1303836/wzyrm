@@ -155,6 +155,10 @@ func (d *DB) ListTrash(ctx context.Context, scopes []string, countOnly bool) ([]
 }
 
 func (d *DB) Restore(ctx context.Context, kind, id, actorID string, scopes ...string) (*model.Item, *model.Event, error) {
+	return d.RestoreVersion(ctx, kind, id, actorID, "", scopes...)
+}
+
+func (d *DB) RestoreVersion(ctx context.Context, kind, id, actorID, expected string, scopes ...string) (*model.Item, *model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 	tx, err := d.sql.BeginTx(ctx, nil)
@@ -163,11 +167,11 @@ func (d *DB) Restore(ctx context.Context, kind, id, actorID string, scopes ...st
 	}
 	defer tx.Rollback()
 
-	var itemID, slug string
+	var itemID, slug, deleted string
 	var parentDeleted bool
-	err = tx.QueryRowContext(ctx, `SELECT t.item_id, c.slug, i.deleted_at IS NOT NULL
+	err = tx.QueryRowContext(ctx, `SELECT t.item_id, c.slug, i.deleted_at IS NOT NULL, t.deleted_at
 		FROM (`+trashTargets+`) t JOIN channels c ON c.id=t.channel_id JOIN items i ON i.id=t.item_id
-		WHERE t.kind=? AND t.id=?`, kind, id).Scan(&itemID, &slug, &parentDeleted)
+		WHERE t.kind=? AND t.id=?`, kind, id).Scan(&itemID, &slug, &parentDeleted, &deleted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}
@@ -180,6 +184,9 @@ func (d *DB) Restore(ctx context.Context, kind, id, actorID string, scopes ...st
 	}
 	if err := checkItemWrite(scopes, slug); err != nil {
 		return nil, nil, err
+	}
+	if expected != "" && parseTime(deleted).Format(time.RFC3339Nano) != expected {
+		return nil, nil, fmt.Errorf("%w: This deletion changed. Check Recently Deleted.", ErrConflict)
 	}
 	eventType := "item.updated"
 	if kind == "item" {
@@ -202,7 +209,7 @@ func (d *DB) Restore(ctx context.Context, kind, id, actorID string, scopes ...st
 	if err != nil {
 		return nil, nil, err
 	}
-	ev, err := d.recordItemChangeTx(ctx, tx, item, actorID, eventType)
+	ev, err := d.recordItemChangeTx(ctx, tx, item, actorID, eventType, time.Now().UTC())
 	if err != nil {
 		return nil, nil, err
 	}

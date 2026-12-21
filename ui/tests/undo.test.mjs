@@ -1,7 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { UndoStack, isUndoShortcut, priorLocation, priorRoute } from '../src/lib/undo.ts';
-import { purgeTrash } from '../src/lib/api.ts';
+import { deleteAttachment, deleteItem, purgeTrash, restoreDeleted } from '../src/lib/api.ts';
+
+test('post and attachment undo carry the exact deletion timestamp returned by the hub', async t => {
+  const deleted_at = '2026-12-21T17:00:01.123456789Z';
+  const restored = [];
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    const url = new URL(path, 'http://localhost');
+    if (options.method === 'DELETE') return Response.json({ deleted_at });
+    restored.push([url.pathname, url.searchParams.get('version')]);
+    return Response.json({});
+  });
+  await restoreDeleted('item', 'post', (await deleteItem('post')).deleted_at);
+  await restoreDeleted('attachment', 'file', (await deleteAttachment('file')).deleted_at);
+  assert.deepEqual(restored, [['/api/v1/items/post/restore', deleted_at], ['/api/v1/attachments/file/restore', deleted_at]]);
+});
 
 test('permanent deletion sends the exact confirmed version and refuses unguarded requests', async t => {
   const requests = [];

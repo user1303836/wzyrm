@@ -38,7 +38,12 @@ func (s *Server) handleRestore(kind string) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		item, ev, err := s.db.Restore(r.Context(), kind, r.PathValue("id"), auth.ActorID, auth.Scopes...)
+		query := r.URL.Query()
+		if query.Has("version") && query.Get("version") == "" {
+			writeError(w, http.StatusBadRequest, "Missing Trash version")
+			return
+		}
+		item, ev, err := s.db.RestoreVersion(r.Context(), kind, r.PathValue("id"), auth.ActorID, query.Get("version"), auth.Scopes...)
 		if err != nil {
 			mapDBError(w, err)
 			return

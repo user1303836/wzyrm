@@ -549,6 +549,7 @@
   let newThreadTitle = $state('');
 
   type ToastOptions = {
+    undoKey?: string;
     actionLabel?: string;
     onAction?: () => void;
     secondary?: { label: string; run: () => void };
@@ -1106,7 +1107,7 @@
   function offerUndo(message: string, run: UndoAction['run'], key?: string, label = 'Undo') {
     const action = { run, key };
     undo.push(action);
-    showToast(message, { actionLabel: label, onAction: () => void performUndo(action), durationMs: 7000 });
+    showToast(message, { undoKey: key, actionLabel: label, onAction: () => void performUndo(action), durationMs: 7000 });
   }
 
   async function performUndo(action = undo.current) {
@@ -1161,11 +1162,24 @@
     toast = null;
   }
 
-  async function restoreFromTrash({ kind, id }: Pick<TrashEntry, 'kind' | 'id'>) {
+  function forgetTrashUndo(kind: TrashKind, id: string) {
+    const key = `trash:${kind}:${id}`;
+    undo.forget(key);
+    if (toast?.undoKey === key) toast = null;
+  }
+
+  async function restoreFromTrash({ kind, id, deleted_at }: Pick<TrashEntry, 'kind' | 'id' | 'deleted_at'>) {
     const revision = connectionRevision;
-    const restored = await restoreDeleted(kind, id);
+    const restored = await restoreDeleted(kind, id, deleted_at).catch(err => {
+      if (revision === connectionRevision && err instanceof HttpError && (err.status === 404 || err.status === 409)) {
+        forgetTrashUndo(kind, id);
+        void refreshTrash();
+        throw new Error('This deletion changed. Check Recently Deleted.');
+      }
+      throw err;
+    });
     if (revision !== connectionRevision) return;
-    undo.forget(`trash:${kind}:${id}`);
+    forgetTrashUndo(kind, id);
     upsertLocalItem(restored);
     scheduleTabDumpRefresh();
     arenaViewRef?.refresh();
@@ -1193,8 +1207,9 @@
     if (result.cleanup_pending) trashError = 'Deleted from Trash. Some storage files could not be cleaned up.';
   }
 
-  function deleted(message: string, kind: TrashKind, id: string) {
-    offerUndo(message, () => restoreFromTrash({ kind, id }), `trash:${kind}:${id}`);
+  function deleted(message: string, kind: TrashKind, id: string, version?: string) {
+    if (version) offerUndo(message, () => restoreFromTrash({ kind, id, deleted_at: version }), `trash:${kind}:${id}`);
+    else showToast(message + '. Restore it in Recently Deleted.');
     scheduleTrashRefresh();
     void refreshOfflinePins();
     void refreshBootstrap();
@@ -1203,10 +1218,10 @@
   async function deletePost(item: Item) {
     const revision = connectionRevision;
     try {
-      await deleteItem(item.id);
+      const result = await deleteItem(item.id);
       if (revision !== connectionRevision) return;
       handleItemRemoved(item.id);
-      deleted('Deleted post', 'item', item.id);
+      deleted('Deleted post', 'item', item.id, result.deleted_at);
     } catch { showToast('Could not delete post'); }
   }
 
@@ -1817,8 +1832,8 @@
       else if (result.item) upsertLocalItem(result.item);
       else refreshLive(result.item_id);
       if (inspectedTarget?.itemId === result.item_id) inspectedTarget = null;
-      if (result.item_deleted) deleted('Deleted post', 'item', result.item_id);
-      else deleted(`Removed ${att.filename}`, 'attachment', att.id);
+      if (result.item_deleted) deleted('Deleted post', 'item', result.item_id, result.deleted_at);
+      else deleted(`Removed ${att.filename}`, 'attachment', att.id, result.deleted_at);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not remove file');
     }
@@ -4899,6 +4914,10 @@
 
   async function handleWSEvent(ev: WSEvent) {
     if (ev.seq > latestSeq) latestSeq = ev.seq;
+    if (ev.restored && ev.item_id) {
+      forgetTrashUndo('item', ev.item_id);
+      for (const file of ev.payload?.attachments ?? []) forgetTrashUndo('attachment', file.id);
+    }
     if (ev.type === 'trash.updated' || ev.type === 'item.deleted' || ev.type === 'item.updated' ||
         (ev.type === 'item.created' && trashCount)) scheduleTrashRefresh();
 

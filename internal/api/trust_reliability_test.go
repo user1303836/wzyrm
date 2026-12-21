@@ -80,6 +80,38 @@ func TestTrustSingleAssetShareAndRecovery(t *testing.T) {
 	}
 }
 
+func TestUndoRestoresOnlyTheOriginalDeletion(t *testing.T) {
+	s, _ := newTestServer(t)
+	h := s.Handler()
+	item := selectionFixture(t, h, "versioned", "one.txt", "two.txt")
+	for _, path := range []string{"items/" + item.ID, "attachments/" + item.Attachments[0].ID} {
+		remove := func() string {
+			t.Helper()
+			res := doReq(h, "DELETE", "/api/v1/"+path, nil, nil)
+			var result struct {
+				DeletedAt string `json:"deleted_at"`
+			}
+			if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &result) != nil || result.DeletedAt == "" {
+				t.Fatalf("missing deletion version: %s", res.Body.String())
+			}
+			return result.DeletedAt
+		}
+		restore := func(version string, want int) {
+			t.Helper()
+			res := doReq(h, "POST", "/api/v1/"+path+"/restore?version="+version, nil, nil)
+			if res.Code != want {
+				t.Fatalf("%s restore got %d, want %d: %s", path, res.Code, want, res.Body.String())
+			}
+		}
+		first := remove()
+		restore(first, 200)
+		second := remove()
+		restore("", 400)
+		restore(first, 409)
+		restore(second, 200)
+	}
+}
+
 func TestPurgeRequiresConfirmedTrashVersions(t *testing.T) {
 	s, _ := newTestServer(t)
 	h := s.Handler()

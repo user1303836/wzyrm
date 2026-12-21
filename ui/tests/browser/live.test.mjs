@@ -4685,6 +4685,28 @@ test('Trash distinguishes single-file posts sharing a caption in the list and co
   }
 });
 
+test('a delayed Undo cannot restore a later deletion of a revised post', { timeout: 12000 }, async t => {
+  const page = await openPage(t);
+  const note = await save(page, 'Original deletion');
+  const path = '/api/v1/items/' + note.id;
+  const card = page.locator(`main article[data-item-id="${note.id}"]`);
+  const undo = page.locator('[data-wzyrm-part="action-toast"]').getByRole('button', { name: 'Undo' });
+  await card.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete entire post', exact: true }).click();
+  const pending = Promise.withResolvers();
+  await page.route('**' + path + '/restore*', route => pending.resolve(route), { times: 1 });
+  await undo.click();
+  const held = await pending.promise;
+  assert.ok((await page.request.post(path + '/restore')).ok());
+  assert.ok((await page.request.patch(path, { data: { body: 'Revised deletion' } })).ok());
+  assert.ok((await page.request.delete(path)).ok());
+  await held.continue();
+  assert.equal((await held.request().response()).status(), 409);
+  const trash = await (await page.request.get('/api/v1/trash')).json();
+  assert.equal(trash.items.find(item => item.id === note.id)?.body, 'Revised deletion');
+  await page.getByText(/This deletion changed/).waitFor();
+});
+
 test('Trash dismisses a permanent deletion when a second window restores its target', async t => {
   const owner = await openPage(t);
   const peer = await openPage(t);
