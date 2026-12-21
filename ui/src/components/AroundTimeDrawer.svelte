@@ -46,6 +46,10 @@
   const current = $derived(page?.anchor ?? pivot);
   const clipped = $derived(page && (page.has_earlier || page.has_later));
 
+  export function itemById(id: string) {
+    return rows.find(row => row.item.id === id)?.item;
+  }
+
   onMount(() => {
     return () => {
       disposed = true;

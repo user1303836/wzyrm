@@ -289,6 +289,17 @@ export function isEditing(e: Event): boolean {
   return typeof document !== 'undefined' && document.activeElement !== e.target && isEditableTarget(document.activeElement);
 }
 
+export function focusedDrawerRow(target: EventTarget | null) {
+  const el = target as Element | null;
+  if (!el?.closest?.('[data-wzyrm-part="pinned-drawer"], [data-wzyrm-part="around-time"]')) return;
+  const row = el.closest<HTMLElement>('[data-pinned-id], [data-around-id]');
+  return {
+    pinned: row?.dataset.pinnedId,
+    around: row?.dataset.aroundId,
+    attachment: el.closest<HTMLElement>('[data-pinned-file]')?.dataset.pinnedFile
+  };
+}
+
 export function focusedThreadItem(target: EventTarget | null, parent: Item | null, replies: Item[]) {
   if (!parent) return;
   const id = (target as Element | null)?.closest?.<HTMLElement>('[data-wzyrm-part="thread-drawer"] article[data-item-id]')?.dataset.itemId;

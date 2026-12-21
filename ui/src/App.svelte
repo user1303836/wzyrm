@@ -189,7 +189,7 @@
     type ThemeMode
   } from './lib/theme';
   import {
-    focusedThreadItem,
+    focusedDrawerRow, focusedThreadItem,
     formatComboDisplay,
     hasAssignedShortcut,
     historyDirection,
@@ -197,6 +197,7 @@
     isCompositionKey,
     isEditableTarget,
     isEditing,
+    isPlainKey,
     loadSavedHotkeys,
     matchesHotkey,
     mergeHotkeys,
@@ -602,6 +603,7 @@
   let uiZoom = $state<number>(1.0);
 
   let aroundAnchor = $state.raw<Item | null>(null);
+  let aroundDrawerRef = $state<ReturnType<typeof AroundTimeDrawer>>();
   let highlightedItemId = $state<string | null>(null);
   let highlightTimer: ReturnType<typeof setTimeout> | undefined;
   let focusedItemId = $state<string | null>(null);
@@ -5676,6 +5678,23 @@
       }
     }
 
+    const drawerRow = focusedDrawerRow(e.target);
+    if (drawerRow && !editing && !modalActive) {
+      const keep = matchesHotkey(e, hotkeys.add_to_shelf);
+      const inspect = !assigned && isPlainKey(e) && e.key.toLowerCase() === 'i';
+      if (keep || inspect) {
+        e.preventDefault();
+        if (e.repeat) return;
+        const item = drawerRow.around ? aroundDrawerRef?.itemById(drawerRow.around)
+          : pinnedItems.find(row => row.id === drawerRow.pinned);
+        if (!item) return;
+        const file = item.attachments?.find(att => att.id === drawerRow.attachment);
+        if (keep) void keepOnShelf(item, file);
+        else openInspector(item, file?.id);
+        return;
+      }
+    }
+
     const threadItem = focusedThreadItem(e.target, activeReplyParent, threadReplies);
     const threadFile = threadItem && e.target instanceof HTMLElement
       ? threadItem.attachments?.find(file => file.id === (e.target as HTMLElement).dataset.previewId) : undefined;
@@ -5712,7 +5731,7 @@
       return;
     }
 
-    const previewKey = !assigned && e.key === ' ' && !e.shiftKey && canPreviewWithSpace(e.target) && canPreviewWithSpace(document.activeElement);
+    const previewKey = !drawerRow && !assigned && e.key === ' ' && !e.shiftKey && canPreviewWithSpace(e.target) && canPreviewWithSpace(document.activeElement);
     const tile = previewKey && !threadItem && feedViewportEl
       ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus') ||
         (pointToPreview ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover') : null)
@@ -5787,7 +5806,7 @@
 
     // Inspector shortcut (`i` toggles right-side Metadata Inspector Drawer)
     if (
-      !assigned && e.key.toLowerCase() === 'i' &&
+      !assigned && !drawerRow && e.key.toLowerCase() === 'i' &&
       !e.metaKey &&
       !e.ctrlKey &&
       !e.altKey &&
@@ -7318,7 +7337,7 @@
       {/if}
       {#if aroundAnchor}
         {#key aroundAnchor.id}
-          <AroundTimeDrawer inline anchor={aroundAnchor} {device} {shelf} {currentChannels} {recentRevision}
+          <AroundTimeDrawer bind:this={aroundDrawerRef} inline anchor={aroundAnchor} {device} {shelf} {currentChannels} {recentRevision}
             onClose={() => aroundAnchor = null} onJump={jumpToResult} />
         {/key}
       {/if}

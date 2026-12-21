@@ -156,7 +156,7 @@
         </div>
       {:else}
         {#each sortedItems as it (it.id)}
-          <article oncontextmenu={(e) => onItemContextMenu(e, it)} class="group/pin rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] p-2.5 transition space-y-2">
+          <article data-pinned-id={it.id} oncontextmenu={(e) => onItemContextMenu(e, it)} class="group/pin rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] p-2.5 transition space-y-2">
             <div class="flex items-center justify-between gap-2">
               <time class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]"
                 datetime={it.pinned_at || it.created_at} title={formatTimeExact(it.pinned_at || it.created_at)}>
@@ -214,6 +214,7 @@
                   {@const isSel = selectedIds.has(att.id)}
                   <!-- svelte-ignore a11y_no_static_element_interactions -->
                   <div
+                    data-pinned-file={att.id}
                     draggable={!inTauri && !att.source_offline}
                     onpointerenter={() => inTauri && prewarmDragAttachments([att], { eager: true })}
                     onpointerdown={(e) => handleAttachmentPointerDown(e, att)}

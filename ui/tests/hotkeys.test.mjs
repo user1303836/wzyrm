@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, focusedThreadItem, formatComboDisplay, normalizeComboString, hasAssignedShortcut, historyDirection, isEditableTarget,
+  altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, focusedDrawerRow, focusedThreadItem, formatComboDisplay, normalizeComboString, hasAssignedShortcut, historyDirection, isEditableTarget,
   isEditing, isPlainEnter, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, consumeCaptureEnter
 } from '../src/lib/hotkeys.ts';
 import { isUndoShortcut } from '../src/lib/undo.ts';
@@ -227,4 +227,18 @@ test('Shift+Space remains distinct from unmodified Space in the recorder and dis
   assert.ok(matchesHotkey(event, combo));
   assert.ok(!matchesHotkey(event, 'Space'));
   assert.ok(!matchesHotkey({ ...event, shiftKey: false }, combo));
+});
+
+test('drawer shortcuts identify the focused pinned file, timeline item or empty toolbar', () => {
+  const control = (row, file) => ({ closest: selector => {
+    if (selector.includes('pinned-drawer')) return {};
+    if (selector.includes('data-pinned-file')) return file && { dataset: { pinnedFile: file } };
+    return row && { dataset: row };
+  } });
+  assert.equal(focusedDrawerRow(button), undefined);
+  const pin = focusedDrawerRow(control({ pinnedId: 'wildlife' }, 'photo'));
+  assert.equal(pin.pinned, 'wildlife');
+  assert.equal(pin.attachment, 'photo');
+  assert.equal(focusedDrawerRow(control({ aroundId: 'studio' })).around, 'studio');
+  assert.deepEqual(focusedDrawerRow(control()), { pinned: undefined, around: undefined, attachment: undefined });
 });
