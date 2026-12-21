@@ -7,6 +7,26 @@ import type { Attachment, Channel, Item, QueuedDrop } from './types';
 
 export const unavailableDestination = 'This channel or thread is unavailable. Choose another channel and try again.';
 
+export interface QuickCaptureDraft {
+  library: string | null;
+  channel: string;
+  body: string;
+  files: File[];
+  id?: string;
+  memoryOnly?: boolean;
+}
+
+export function quickCaptureRecovery(failed: QuickCaptureDraft, current: QuickCaptureDraft, choosing: boolean) {
+  if (!choosing && !current.body && !current.files.length && current.channel === failed.channel &&
+      current.library === failed.library) return 'restore';
+  return failed.id && !failed.memoryOnly ? 'transfers' : 'keep';
+}
+
+export function quickCapturePost(draft: QuickCaptureDraft, library: string): CapturePost {
+  if (draft.library && draft.library !== library) throw new Error('Reconnect to the original library.');
+  return { body: draft.body.trim(), files: draft.files, transferId: draft.id };
+}
+
 interface Destination {
   libraryId: string | null;
   channel: Pick<Channel, 'id' | 'slug'>;

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { acceptsHandoffs, addArrival, fromOtherDevice, handoffSetting, liveArrival, transfer } from '../src/lib/transfers.ts';
 import { createDrafts, TransferDrafts } from '../src/lib/drafts.ts';
+import { newCapture, quickCapturePost, quickCaptureRecovery } from '../src/lib/capture.ts';
 import { permanentDestination } from '../src/lib/channels.ts';
 import { changeDestination, enqueueOfflineDrop, listOfflineDrops, queuedDropToOptimisticItem, removeOfflineDrop,
   stageOfflineDrops, transferFiles, transferSummary, updateOfflineDrop } from '../src/lib/offline.ts';
@@ -202,4 +203,36 @@ test('ordinary capture destinations never fall back to a temporary channel', () 
   const temporary = { slug: 'prune', default_ttl_sec: 86400 };
   assert.equal(permanentDestination([scratch, temporary]), undefined);
   assert.equal(permanentDestination([scratch, temporary, { slug: 'safe' }, { slug: 'general' }]).slug, 'general');
+});
+
+test('a late rejection cannot attach a Quick Capture to another channel or to a newer draft', () => {
+  const original = new File(['first'], 'general.txt');
+  const failed = { library: 'L', channel: 'general', body: 'general copy', files: [original], id: 'pending' };
+  const blank = { library: 'L', channel: 'general', body: '', files: [] };
+  assert.equal(quickCaptureRecovery(failed, blank, false), 'restore');
+  assert.equal(quickCaptureRecovery(failed, blank, true), 'transfers');
+  for (const next of [
+    { channel: 'notes' }, { library: 'other' }, { body: 'new in notes' }, { files: [new File(['second'], 'notes.txt')] }
+  ]) {
+    const draft = { ...blank, ...next };
+    assert.equal(quickCaptureRecovery(failed, draft, false), 'transfers');
+    assert.equal(quickCaptureRecovery({ ...failed, memoryOnly: true }, draft, false), 'keep');
+    assert.equal(quickCaptureRecovery({ ...failed, id: undefined }, draft, false), 'keep');
+    assert.equal(draft.files.includes(original), false);
+    assert.equal(quickCapturePost(draft, draft.library).transferId, undefined);
+  }
+});
+
+test('correcting a rejected Quick Capture updates one transfer and retries the same capture ID', async () => {
+  const destination = { libraryId: 'test', channel: { id: 'one', slug: 'general' }, threadId: null };
+  const draft = { library: 'test', channel: 'one', body: 'typo', files: [], id: 'quick-retry' };
+  try {
+    await enqueueOfflineDrop(newCapture(destination, quickCapturePost(draft, 'test')));
+    const post = quickCapturePost({ ...draft, body: ' corrected ' }, 'test');
+    await enqueueOfflineDrop(newCapture(destination, post));
+    assert.deepEqual((await listOfflineDrops('test')).map(row => [row.id, row.body]), [['quick-retry', 'corrected']]);
+    assert.throws(() => quickCapturePost(draft, 'other'), /original library/);
+  } finally {
+    await removeOfflineDrop(draft.id);
+  }
 });
