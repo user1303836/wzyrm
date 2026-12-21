@@ -1222,6 +1222,31 @@ async function find(page, query) {
   return input;
 }
 
+test('Quick Find keeps Pin view typing out of a delayed reply jump', { timeout: 12000 }, async t => {
+  const page = await openPage(t);
+  const parent = await save(page, 'A conversation about invoices');
+  const response = await page.request.post('/api/v1/channels/general/threads', { data: { parent_item_id: parent.id } });
+  const thread_id = (await response.json()).id;
+  const reply = await save(page, 'invoicejumpcheck', { thread_id });
+  const input = await find(page, reply.body);
+  const held = Promise.withResolvers();
+  await page.route(url => url.pathname.endsWith('/threads') && url.searchParams.has('archived'), r => held.resolve(r), { times: 1 });
+  await input.press('Enter');
+  const route = await held.promise;
+  const snapshot = await route.fetch();
+  await page.getByRole('button', { name: 'Pin view', exact: true }).click();
+  const name = page.getByLabel('View name', { exact: true });
+  await name.fill('Invoices');
+  await route.fulfill({ response: snapshot });
+  await page.locator('form.pin button[type=submit]:enabled').waitFor();
+  await page.keyboard.type(' for review', { delay: 20 });
+  assert.equal(await name.inputValue(), 'Invoices for review');
+  assert.equal(await name.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press('Enter');
+  await page.getByText('Saved view "Invoices for review"', { exact: true }).waitFor();
+  assert.equal(await page.locator('[data-drawer-thread]').count(), 0);
+});
+
 test('Quick Find opens direct and nested replies with their parent and keeps channel saves separate', async t => {
   const page = await openPage(t);
   let parent = await save(page, 'Review the recordings');

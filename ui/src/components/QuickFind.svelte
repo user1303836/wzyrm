@@ -607,7 +607,8 @@
     } else e.dataTransfer.dropEffect = dropActive ? 'copy' : 'none';
   }
 
-  function outsideMenu(e: Event) {
+  function trackInteraction(e: Event) {
+    if (e.type === 'pointerdown' || e.target !== input) pendingJump.cancel();
     if (panel && e.target instanceof Element && !e.target.closest('[data-filter-menu],[data-filter-trigger]')) panel = null;
   }
 
@@ -866,6 +867,7 @@
   }
 
   function keydown(e: KeyboardEvent) {
+    if (!['Enter', 'Meta', 'Control', 'Shift', 'Alt'].includes(e.key)) pendingJump.cancel();
     if (sharing || aroundAnchor || isCompositionKey(e) || e.defaultPrevented || document.querySelector('[data-wzyrm-context-menu], dialog[open]')) return;
     dragging = false;
     const command = e.metaKey || e.ctrlKey;
@@ -964,8 +966,8 @@
     window.addEventListener('focus', refreshMemory);
     window.addEventListener('online', refreshMemory);
     window.addEventListener('dragend', refreshMemory);
-    window.addEventListener('pointerdown', outsideMenu, true);
-    window.addEventListener('focusin', outsideMenu, true);
+    window.addEventListener('pointerdown', trackInteraction, true);
+    window.addEventListener('focusin', trackInteraction, true);
     const dragEvents = ['dragenter', 'dragover', 'dragleave', 'drop'] as const;
     for (const name of dragEvents) window.addEventListener(name, handleDrop, true);
     return () => {
@@ -981,8 +983,8 @@
       window.removeEventListener('focus', refreshMemory);
       window.removeEventListener('online', refreshMemory);
       window.removeEventListener('dragend', refreshMemory);
-      window.removeEventListener('pointerdown', outsideMenu, true);
-      window.removeEventListener('focusin', outsideMenu, true);
+      window.removeEventListener('pointerdown', trackInteraction, true);
+      window.removeEventListener('focusin', trackInteraction, true);
       for (const name of dragEvents) window.removeEventListener(name, handleDrop, true);
     };
   });
