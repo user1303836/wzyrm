@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { newCapture, saveCaptures, sendDrop } from '../src/lib/capture.ts';
-import { createDrafts } from '../src/lib/drafts.ts';
+import { createDrafts, TransferDrafts } from '../src/lib/drafts.ts';
 import * as offline from '../src/lib/offline.ts';
 const { canRetryDrop, editOfflineDrop, listOfflineDrops, removeOfflineDrop } = offline;
 
@@ -77,6 +77,33 @@ test('a fresh session sees every split file and capture ID before the first requ
   assert.deepEqual(second.drops.map(drop => drop.id), [second.id]);
   assert.deepEqual(await reload(), []);
   assert.deepEqual(await listOfflineDrops('home'), []);
+});
+
+test('a corrected refusal reloads as one captioned transfer and a late edit cannot recreate it', async () => {
+  const drafts = createDrafts(), held = new TransferDrafts();
+  const draft = drafts('home', 'channel:ch');
+  draft.set({ body: 'original', files: [screenshot()], split: false });
+  await draft.submit(async posts => {
+    const [drop] = await offline.stageOfflineDrops([{
+      ...newCapture(destination, posts[0]), state: 'needs_attention'
+    }]);
+    draft.staged(posts);
+    held.hold(drop.id, draft, posts[0]);
+    draft.storedInTransfers(posts[0], drop);
+    return 0;
+  });
+  draft.set({ ...draft.value, body: 'revised' });
+  assert.equal(drafts.unsafeToClose(), true);
+  await held.flush();
+  assert.equal(drafts.unsafeToClose(), false);
+  const recovered = await reload();
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0].body, 'revised');
+  assert.equal(await recovered[0].files[0].blob.text(), 'pixels');
+  assert.equal(createDrafts()('home', 'channel:ch').hasContent, false);
+  await removeOfflineDrop(recovered[0].id);
+  assert.equal(await offline.reviseRejectedDrop(recovered[0], 'late'), undefined);
+  assert.deepEqual(await reload(), []);
 });
 
 test('combining two refused transfers preserves both on rollback and replaces both before upload', async t => {

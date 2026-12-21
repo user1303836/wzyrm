@@ -1,7 +1,7 @@
 import { get, writable, type Writable } from 'svelte/store';
 import { captureFiles, newCapture } from './capture.ts';
 import type { ChannelIndex } from './channels';
-import { removeOfflineDrop, stageOfflineDrops, transferFiles } from './offline.ts';
+import { removeOfflineDrop, reviseRejectedDrop, stageOfflineDrops, transferFiles } from './offline.ts';
 import { planPosts, type CapturePost, type SavePosts } from './stagedFiles.ts';
 import type { Channel, QueuedDrop } from './types';
 
@@ -113,6 +113,7 @@ export class Draft {
   private onTransfer?: TransferChanged;
   private queuedPost?: CapturePost;
   private rejected?: CapturePost;
+  private rejectedDrop?: QueuedDrop;
   private timer?: ReturnType<typeof setTimeout>;
   private stored: string;
   private subscribers = 0;
@@ -209,6 +210,7 @@ export class Draft {
     if (this.rejected && ((!value.body.trim() && !value.files.length) ||
         this.rejected.files.length !== value.files.length ||
         this.rejected.files.some((file, i) => value.files[i] !== file))) this.rejected = undefined;
+    if (!this.rejected) this.rejectedDrop = undefined;
     this.queuedPost = undefined;
     this.changed = !!this.editing;
     if (value.files.length < 2) value.split = false;
@@ -222,11 +224,20 @@ export class Draft {
   }
 
   forgetRejection(post: CapturePost) {
-    if (this.rejected === post) this.rejected = undefined;
+    if (this.rejected === post) {
+      this.rejected = undefined;
+      this.rejectedDrop = undefined;
+    }
   }
 
-  storedInTransfers(post: CapturePost) {
-    if (this.pending.length) this.queuedPost ??= post;
+  storedInTransfers(post: CapturePost, drop: QueuedDrop) {
+    if (this.pending.length && !drop.memoryOnly) this.queuedPost ??= post;
+    if (this.pending.length === 1 && this.pending[0].posts.length === 1 && !this.hasContent) this.rejectedDrop = drop;
+  }
+
+  get unsafeToClose() {
+    return !!(get(this.warning) && this.value.body) ||
+      !!(this.rejected && this.rejectedDrop && this.value.body.trim() !== this.rejectedDrop.body);
   }
 
   staged(posts: CapturePost[]) {
@@ -240,6 +251,7 @@ export class Draft {
   private persistedBody() {
     const { body } = this.value;
     // A second text-only copy after reload could be sent without its queued files.
+    if (this.rejected && this.rejectedDrop && !this.rejectedDrop.memoryOnly && !this.pending.length) return '';
     if (!this.pending.length && this.queuedPost && body.trim() === this.queuedPost.body) return '';
     const storedWithFiles = this.editing?.draftKey && !this.editing.memoryOnly;
     return [...this.pending.filter(entry => !entry.staged).map(entry => entry.value.body), storedWithFiles ? '' : body]
@@ -288,6 +300,22 @@ export class Draft {
         const memo = this.flushKeptMemo;
         this.flushKeptMemo = false;
         this.saveText();
+        const drop = this.rejectedDrop;
+        const body = this.value.body.trim();
+        if (drop && this.rejected && drop.body !== body) {
+          try {
+            const next = await reviseRejectedDrop(drop, body);
+            if (this.rejectedDrop !== drop) continue;
+            if (!next) {
+              this.warning.set('conflict');
+              continue;
+            }
+            this.rejectedDrop = next;
+            this.onTransfer?.(next, false);
+          } catch {
+            if (this.rejectedDrop === drop) this.warning.set('storage');
+          }
+        }
         if (!this.editing || (!this.changed && !this.editing.memoryOnly) || !this.hasContent) continue;
         this.changed = false;
         const value = this.value;
@@ -408,6 +436,7 @@ export class Draft {
     if (!posts.length) return false;
     if (this.rejected?.transferId && posts.length === 1) posts[0].transferId = this.rejected.transferId;
     this.rejected = undefined;
+    this.rejectedDrop = undefined;
     this.queuedPost = undefined;
     const editing = this.editing;
     const allowedChannels = [...this.editingAllowedChannels];
@@ -490,7 +519,7 @@ export function createDrafts(onTransfer?: TransferChanged) {
       for (const draft of session.values()) draft.storageChanged(key, rows);
     },
     unsafeToClose() {
-      for (const draft of session.values()) if (get(draft.warning) && draft.value.body) return true;
+      for (const draft of session.values()) if (draft.unsafeToClose) return true;
       return false;
     },
     recover(drop: QueuedDrop) {
@@ -583,6 +612,14 @@ export class TransferDrafts {
     const held = this.held.get(id);
     if (!held || !held.draft.corrects(held.post)) return;
     return held.draft.value.body.trim();
+  }
+
+  async flush(ids?: string[]) {
+    const drafts = new Set<Draft>();
+    for (const [id, held] of this.held) {
+      if ((!ids || ids.includes(id)) && held.draft.corrects(held.post)) drafts.add(held.draft);
+    }
+    await Promise.all(Array.from(drafts, draft => draft.flush()));
   }
 
   remapDraft(from: Draft, to: Draft) {

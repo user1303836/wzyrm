@@ -333,6 +333,36 @@ test('a rejected save keeps the draft and staged file until a successful retry',
   await page.locator('article').getByText('keep.txt', { exact: true }).first().waitFor();
 });
 
+test('Transfers previews and reloads the edited caption with its original file', async t => {
+  const page = await openPage(t);
+  const input = page.locator('main textarea');
+  const transfers = page.locator('[data-outbox-trigger]');
+  const row = page.locator('[data-outbox-item]').filter({ hasText: 'needed.txt' });
+  await input.fill('Original caption');
+  await page.locator('main input[type=file]').setInputFiles({
+    name: 'needed.txt', mimeType: 'text/plain', buffer: Buffer.from('file')
+  });
+  await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 1 });
+  await input.press('Enter');
+  await page.getByText(/Couldn't save/).waitFor();
+  await input.fill('Edited caption');
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await transfers.click();
+  await row.getByText('Edited caption', { exact: true }).waitFor();
+  await page.reload();
+  await page.locator('[data-channel-drop-slug="general"]').click();
+  await page.getByRole('button', { name: 'Destination #general' }).waitFor();
+  assert.equal(await input.inputValue(), '');
+  await transfers.click();
+  await row.getByText('Edited caption', { exact: true }).waitFor();
+  const sent = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await row.getByRole('button', { name: 'Retry' }).click();
+  const post = await (await sent).json();
+  assert.equal(post.body, 'Edited caption');
+  assert.equal(post.attachments[0].filename, 'needed.txt');
+  await transfers.waitFor({ state: 'detached' });
+});
+
 test('corrected retries keep the caption with its file and leave no stale text transfer', async t => {
   const page = await openPage(t);
   const input = page.locator('main textarea');

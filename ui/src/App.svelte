@@ -4018,7 +4018,7 @@
     return channelHub === getEffectiveHubUrl() && (getStoredLibraryId() ?? activeLibraryId) === activeLibraryId;
   }
 
-  async function flushOfflineQueue(opts?: { includeFailed?: boolean; targetIds?: string[] }) {
+  async function flushOfflineQueue(opts?: { includeFailed?: boolean; targetIds?: string[]; reviewed?: QueuedDrop[] }) {
     const library = activeLibraryId;
     if (flushingQueue || changingDrop || !library) return;
     if (!channels.length || !channelsAreCurrent()) {
@@ -4034,6 +4034,7 @@
     }
 
     async function flush() {
+      if (opts?.includeFailed) await transferDrafts.flush(opts.targetIds);
       const queued = await readOutbox(library);
       if (revision !== connectionRevision || library !== activeLibraryId) return;
       offlineDrops = queued;
@@ -4049,13 +4050,20 @@
       for (const drop of candidates) {
         if (!isCurrent()) return;
         try {
+          if (opts?.reviewed && !opts.reviewed.some(row => row.id === drop.id && row.body === drop.body &&
+              row.channelId === drop.channelId && row.threadId === drop.threadId)) {
+            showToast('Transfer changed. Review it before retrying.');
+            continue;
+          }
           const target = currentChannels.resolve(drop.channelId);
           if (!target && !drop.sentItemId) throw new HttpError(404, unavailableDestination);
           offlineDrops = offlineDrops.map(row => row.id === drop.id ? { ...row, uploading: true } : row);
-          const saved = await duringUpload([drop.id], () => {
-            drop.body = transferDrafts.retryBody(drop.id) ?? drop.body;
-            return sendDrop(drop, { isCurrent });
-          });
+          const correction = transferDrafts.retryBody(drop.id);
+          if (correction !== undefined && correction !== drop.body) {
+            showToast('The draft changed. Save it from the composer.');
+            continue;
+          }
+          const saved = await duringUpload([drop.id], () => sendDrop(drop, { isCurrent }));
           transferDrafts.release(drop.id, false, drop.body);
           if (saved && isCurrent()) {
             confirmedCapture(wasEmpty, saved);
@@ -4500,7 +4508,7 @@
           // A redirected draft can share the home editor. Leave its rejection in Transfers.
           if (draft && !redirected && result.state === 'needs_attention') {
             transferDrafts.hold(result.id, draft, post);
-            if (!result.memoryOnly) draft.storedInTransfers(post);
+            draft.storedInTransfers(post, result);
           } else {
             saved++;
             transferDrafts.release(result.id, true);
@@ -7231,8 +7239,8 @@
       }}
       onOpenHotkeys={() => openSettings('hotkeys')}
       onReconnectStorage={handleReconnectStorage}
-      onRetryAllOutbox={() => flushOfflineQueue({ includeFailed: true })}
-      onRetryOutboxItem={(id) => flushOfflineQueue({ includeFailed: true, targetIds: [id] })}
+      onRetryAllOutbox={() => flushOfflineQueue({ includeFailed: true, reviewed: offlineDrops })}
+      onRetryOutboxItem={(id) => flushOfflineQueue({ includeFailed: true, targetIds: [id], reviewed: offlineDrops })}
       onDiscardOutboxItem={id => editTransfer(id, 'discard')}
       onRestoreOutboxItem={id => editTransfer(id, 'restore')}
       onChangeOutboxDestination={(id, target) => editTransfer(id, 'change', target)}
