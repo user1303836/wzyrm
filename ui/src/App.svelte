@@ -1689,6 +1689,7 @@
     const exists = selectedAttachments.some((a) => a.id === att.id);
     if (exists) {
       selectedAttachments = selectedAttachments.filter((a) => a.id !== att.id);
+      if (lastSelectedAttId === att.id) lastSelectedAttId = selectedAttachments.at(-1)?.id ?? null;
     } else {
       selectedAttachments = [...selectedAttachments, att];
       lastSelectedAttId = att.id;
@@ -7159,6 +7160,7 @@
         onUnpin={handleTogglePin}
         onOpenLightbox={openLightbox}
         onToggleSelectAttachment={toggleSelectAttachment}
+        onRangeSelectAttachment={rangeSelectAttachment}
         onDownloadAttachment={handleDownloadSingleAttachment}
         onDragError={(msg) => showToast(msg)}
       />
@@ -7207,6 +7209,7 @@
         onRemoveTag={(target, tag) => changeTags(target, [], [tag])}
         onRemoveAttachmentTag={removeAttachmentTag}
         onToggleSelectAttachment={toggleSelectAttachment}
+        onRangeSelectAttachment={rangeSelectAttachment}
         onDownloadAttachment={handleDownloadSingleAttachment}
         onMoveItem={moveItemIdToChannel}
         onItemContextMenu={openItemContextMenu}

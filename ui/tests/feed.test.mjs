@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { continuesCapture, streamGroups } from '../src/lib/feed.ts';
+import { continuesCapture, selectAttachmentClick, streamGroups } from '../src/lib/feed.ts';
 import { formatTimeExact } from '../src/lib/format.ts';
 import { fromOtherDevice } from '../src/lib/transfers.ts';
 
@@ -62,4 +62,22 @@ test('mixed galleries keep their original order while uploads retain the existin
   assert.deepEqual(display(files.filter(f => f.id % 2)), [[1], [3], [5]]);
   assert.deepEqual(display(files.map(({ id, kind }) => ({ id, kind }))), [[1, 2, 4], [3], [6], [5]]);
   assert.deepEqual(display([]), []);
+});
+
+test('Shift-click and Shift-check select the displayed attachment range without a preview', () => {
+  const files = ['document', 'image', 'audio', 'video'].map(kind => ({ id: kind, kind }));
+  const scope = streamGroups(files).flatMap(group => group.files);
+  const clicks = [];
+  const toggle = file => clicks.push(file.id);
+  const range = (file, rows) => clicks.push(rows.slice(0, rows.indexOf(file) + 1).map(row => row.id));
+  const event = { preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  for (const checkbox of [false, true]) {
+    const shift = { ...event, shiftKey: true };
+    assert.equal(selectAttachmentClick(shift, files[0], scope, toggle, range, checkbox), true);
+    assert.ok(shift.prevented && shift.stopped);
+    assert.deepEqual(clicks.pop(), ['image', 'video', 'audio', 'document']);
+  }
+  assert.equal(selectAttachmentClick(event, files[1], scope, toggle, range), false);
+  assert.equal(selectAttachmentClick({ ...event, metaKey: true }, files[1], scope, toggle, range), true);
+  assert.deepEqual(clicks, ['image']);
 });

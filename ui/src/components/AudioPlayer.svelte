@@ -55,7 +55,7 @@
     auditionActive?: boolean;
     auditionNonce?: number;
     auditionToggleNonce?: number;
-    onToggleSelect?: (att: Attachment) => void;
+    onToggleSelect?: (att: Attachment, event: MouseEvent) => void;
     onDownload?: (att: Attachment) => void;
     onDragError?: (msg: string) => void;
   } = $props();
@@ -398,11 +398,8 @@
   }
 
   function handleCardClick(e: MouseEvent) {
-    if ((e.metaKey || e.ctrlKey) && onToggleSelect) {
-      e.preventDefault();
-      e.stopPropagation();
-      onToggleSelect(attachment);
-    }
+    if (e.target instanceof Element && e.target.closest('canvas, button, input, a')) return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey) onToggleSelect?.(attachment, e);
   }
 </script>
 
@@ -424,10 +421,7 @@
       {#if onToggleSelect}
         <button
           type="button"
-          onclick={(e) => {
-            e.stopPropagation();
-            onToggleSelect(attachment);
-          }}
+          onclick={(e) => onToggleSelect(attachment, e)}
           class={`w-[18px] h-[18px] rounded-[5px] border flex items-center justify-center shrink-0 transition cursor-pointer ${
             selected
               ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'

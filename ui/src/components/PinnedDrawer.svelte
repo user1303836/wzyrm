@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { selectAttachmentClick } from '../lib/feed';
   import { channelLabel } from '../lib/channels';
   import { formatTimeExact } from '../lib/format';
   import { autofocus, focusPanel, rovingList } from '../lib/focus';
@@ -35,6 +36,7 @@
     onUnpin,
     onOpenLightbox,
     onToggleSelectAttachment,
+    onRangeSelectAttachment,
     onDownloadAttachment,
     onDragError
   }: {
@@ -57,6 +59,7 @@
     onUnpin: (item: Item) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
+    onRangeSelectAttachment?: (att: Attachment, scope: Attachment[]) => void;
     onDownloadAttachment?: (att: Attachment) => void;
     onDragError?: (msg: string) => void;
   } = $props();
@@ -227,10 +230,7 @@
                       <button
                         type="button"
                         onpointerdown={(e) => e.stopPropagation()}
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          onToggleSelectAttachment(att);
-                        }}
+                        onclick={(e) => selectAttachmentClick(e, att, it.attachments ?? [], onToggleSelectAttachment, onRangeSelectAttachment, true)}
                         class={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 transition cursor-pointer ${
                           isSel
                             ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
@@ -248,8 +248,9 @@
                       <button
                         type="button"
                         onclick={(e) => {
-                          if (e.metaKey || e.ctrlKey) onToggleSelectAttachment?.(att);
-                          else onOpenLightbox(att, it);
+                          if (!selectAttachmentClick(e, att, it.attachments ?? [], onToggleSelectAttachment, onRangeSelectAttachment)) {
+                            onOpenLightbox(att, it);
+                          }
                         }}
                         aria-label={`Preview ${att.filename}`}
                         class="w-9 h-9 rounded-sm overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-canvas)] shrink-0 cursor-zoom-in"

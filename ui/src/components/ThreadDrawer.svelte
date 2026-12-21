@@ -53,6 +53,7 @@
     onRemoveAttachmentTag,
     onRetryMedia,
     onToggleSelectAttachment,
+    onRangeSelectAttachment,
     onDownloadAttachment,
     onMoveItem,
     onItemContextMenu,
@@ -97,6 +98,7 @@
     onRemoveAttachmentTag: (item: Item, file: Attachment, tag: string) => void;
     onRetryMedia?: (item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
+    onRangeSelectAttachment?: (att: Attachment, scope: Attachment[]) => void;
     onDownloadAttachment?: (att: Attachment) => void;
     onMoveItem?: (itemId: string, targetChannelSlug: string) => void | Promise<void>;
     onItemContextMenu?: (e: MouseEvent, item: Item, triggerEditTags?: () => void) => void;
@@ -205,6 +207,7 @@
             {onRemoveAttachmentTag}
             {onRetryMedia}
             {onToggleSelectAttachment}
+            {onRangeSelectAttachment}
             {onDownloadAttachment}
             {onMoveItem}
             {onItemContextMenu}
@@ -274,6 +277,7 @@
               {onRemoveAttachmentTag}
               {onRetryMedia}
               {onToggleSelectAttachment}
+              {onRangeSelectAttachment}
               {onDownloadAttachment}
               {onMoveItem}
               {onItemContextMenu}

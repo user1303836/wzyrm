@@ -76,6 +76,13 @@
     if (expanded && !preview) expanded = '';
   });
 
+  $effect.pre(() => {
+    if (!selectedIds.size) {
+      anchor = '';
+      rangeBase = undefined;
+    }
+  });
+
   function sortBy(column: FileColumn) {
     onSort(nextFileSort(sort, column));
     focused = anchor = '';
