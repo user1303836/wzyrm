@@ -5,9 +5,9 @@ import { release } from './release.mjs';
 
 const keys = ['silicon', 'intel', 'windows', 'msi', 'linux', 'deb', 'android', 'extension', 'checksums'];
 
-test('the static v0.4.18 links match the release file names', () => {
-  assert.equal(fallback.tag, 'v0.4.18');
-  const { assets } = release('0.4.18');
+test('the static v0.4.19 links match the release file names', () => {
+  assert.equal(fallback.tag, 'v0.4.19');
+  const { assets } = release('0.4.19');
   for (const [i, id] of keys.entries()) {
     assert.equal(fallback.assets[id].url, assets[i].browser_download_url);
     assert.equal(fallback.assets[id].size, assets[i].size);
@@ -19,7 +19,7 @@ test('the resolver picks the nine public assets by name, regardless of upload or
   const published = [...data.assets];
   data.assets.reverse();
   const resolved = resolveRelease(data);
-  assert.equal(resolved.tag, 'v0.4.18');
+  assert.equal(resolved.tag, 'v0.4.19');
   assert.equal(Object.keys(resolved.assets).length, keys.length);
   for (const [i, id] of keys.entries()) {
     const { name, size, browser_download_url: url, digest } = published[i];
@@ -49,7 +49,7 @@ test('a live response cannot replace a pinned Mac checksum or reuse it for a new
   same.assets[0].digest = 'sha256:' + '0'.repeat(64);
   assert.equal(resolveRelease(same).assets.silicon.sha256, fallback.assets.silicon.sha256);
   for (const digest of [undefined, null, 'sha256:bad', 'md5:' + '0'.repeat(64)]) {
-    const newer = release('0.4.19');
+    const newer = release('0.4.20');
     newer.assets[0].digest = digest;
     const resolved = resolveRelease(newer);
     assert.equal(resolved.assets.silicon.sha256, undefined);
@@ -57,10 +57,10 @@ test('a live response cannot replace a pinned Mac checksum or reuse it for a new
 });
 
 test('only stable, valid versions at or above the fallback qualify', () => {
-  for (const version of ['0.4.18', '0.4.19', '0.10.1', '1.0.0']) {
+  for (const version of ['0.4.19', '0.4.20', '0.10.1', '1.0.0']) {
     assert.equal(resolveRelease(release(version)).tag, 'v' + version);
   }
-  for (const version of ['0.3.99', '0.4.17', '0.4', '0.4.18-beta.2', '0.04.18', '1.0.0/other', '1.1.9007199254740992']) {
+  for (const version of ['0.3.99', '0.4.18', '0.4', '0.4.19-beta.2', '0.04.19', '1.0.0/other', '1.1.9007199254740992']) {
     assert.equal(resolveRelease(release(version)), fallback, version);
   }
   for (const data of [null, {}, { ...release(), draft: true }, { ...release(), prerelease: true }]) {
@@ -77,7 +77,7 @@ test('partial uploads, duplicates and mismatched URLs fall back as a whole', () 
     for (const patch of [
       { state: 'new' }, { size: 0 }, { size: '100' },
       { browser_download_url: asset.browser_download_url.replace('github.com', 'example.org') },
-      { browser_download_url: asset.browser_download_url.replace('/v0.4.18/', '/v0.4.17/') }
+      { browser_download_url: asset.browser_download_url.replace('/v0.4.19/', '/v0.4.18/') }
     ]) {
       list.push({ ...asset, ...patch });
       assert.equal(resolveRelease(data), fallback, key);
@@ -89,8 +89,8 @@ test('partial uploads, duplicates and mismatched URLs fall back as a whole', () 
 });
 
 test('the public lookup omits credentials and tolerates offline, limited and malformed responses', async t => {
-  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(release('0.4.19')));
-  assert.equal((await latestRelease()).tag, 'v0.4.19');
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(release('0.4.20')));
+  assert.equal((await latestRelease()).tag, 'v0.4.20');
   const [url, options] = fetch.mock.calls[0].arguments;
   assert.equal(url, endpoint);
   assert.equal(options.credentials, 'omit');
