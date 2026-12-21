@@ -275,6 +275,7 @@
     }
   }}
   onkeydown={(e) => {
+    if (e.target !== e.currentTarget || e.defaultPrevented) return;
     if (e.key === 'Enter' || e.key === 'j' || e.key === 'J') {
       e.preventDefault();
       e.stopPropagation();

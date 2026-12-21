@@ -736,7 +736,7 @@
 
     if ((e.key === 'Enter' || e.key === 'j' || e.key === 'J') && selectedCell) {
       const target = e.target as Element | null;
-      if (target?.closest('button, a[href]') && !target.closest('[data-semantic-cell]')) {
+      if (target?.closest('button, a[href]')) {
         return false;
       }
       e.preventDefault();
@@ -746,7 +746,7 @@
 
     if (e.key === ' ' && selectedCell) {
       const target = e.target as Element | null;
-      if (target?.closest('button, a[href]') && !target.closest('[data-semantic-cell]')) {
+      if (target?.closest('button, a[href]')) {
         return false;
       }
       e.preventDefault();

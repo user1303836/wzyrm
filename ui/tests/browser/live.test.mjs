@@ -942,6 +942,20 @@ async function uploadImages(page, names) {
   return { card, post };
 }
 
+test('Space activates the focused Semantic Grid Jump button without opening a preview', async t => {
+  const page = await openPage(t);
+  const { post, card } = await uploadImages(page, ['semantic-space.png']);
+  await page.locator('[data-view-mode="semantic"]').click();
+  const cell = page.locator('[data-semantic-cell="' + post.id + '"]');
+  await cell.click();
+  const jump = cell.getByRole('button', { name: 'Jump to post' });
+  await jump.focus();
+  await jump.press('Space');
+  await card.waitFor();
+  assert.equal(await page.locator('[data-wzyrm-part="lightbox"]').count(), 0);
+  assert.equal(await page.locator('[data-view-mode="stream"]').getAttribute('aria-pressed'), 'true');
+});
+
 test('a clipped preview keeps the extension and the full filename through a resize', async t => {
   const page = await openPage(t);
   const name = 'winter-edition-'.repeat(7) + 'proof.png';
