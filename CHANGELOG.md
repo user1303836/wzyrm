@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.15] - 2026-12-20
+
+macOS packaging, inside-out sidecar signing, hardened Terminal installer, and clearer Mac download & first-launch experience.
+
+### Fixed
+
+- **macOS Minimum OS & Inside-Out Bundle Sealing:** Aligns `wzyrm.app`'s `LSMinimumSystemVersion` to `13.0` to match the bundled Go `wzyrmd` hub (eliminating the macOS 12/13 metadata mismatch), signs the bundled `wzyrmd` sidecar separately with its own stable identifier (`io.wzyrm.desktop.wzyrmd`) and zero stray microphone entitlement before sealing the outer `wzyrm.app` bundle, pins `@tauri-apps/cli` `2.13.1`, and upgrades CI macOS release verification (`scripts/verify_macos_release.py`) to validate quarantined DMG copies, updater payloads, bundle integrity, and altered-resource negative controls.
+- **Hardened Zero-Quarantine macOS Terminal Installer (`https://wzyrm.com/install.sh`):** Verifies downloads against both pinned per-architecture SHA-256 digests and `SHA256SUMS.txt` over HTTPS, supports modern `diskutil image attach` (with quiet `hdiutil` fallback across macOS 13–27), refuses to overwrite running executables or symlinks, prevents silent downgrades, supports non-admin `~/Applications` installs, and rolls back cleanly on any failure.
+
+### Improved
+
+- **Clearer macOS Download & First-Launch Flow (`wzyrm.com`, `README.md`, `docs/GETTING_STARTED.md`):** Leads the `wzyrm.com` Download modal and Mac docs with the 1-click inspectable Terminal installer (`curl -fsSL https://wzyrm.com/install.sh | sh`), keeps direct Apple Silicon / Intel `.dmg` links and local browser SHA-256 verification right alongside it, clearly explains what to do when macOS shows no **Open Anyway** button in Privacy & Security, and adds strict CSP / security headers (`site/public/_headers`) across `wzyrm.com`.
+
 ## [0.4.14] - 2026-12-20
 
 Zero-link Tailscale pairing for second computers — automatic tailnet hub discovery, automatic Wi-Fi → Tailscale upgrades, and short hub address + 6-digit code fallback with mandatory owner approval.
@@ -259,7 +272,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.14...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.15...HEAD
+[0.4.15]: https://github.com/user1303836/wzyrm/compare/v0.4.14...v0.4.15
 [0.4.14]: https://github.com/user1303836/wzyrm/compare/v0.4.13...v0.4.14
 [0.4.13]: https://github.com/user1303836/wzyrm/compare/v0.4.12...v0.4.13
 [0.4.12]: https://github.com/user1303836/wzyrm/compare/v0.4.11...v0.4.12
