@@ -5580,10 +5580,10 @@
       const item = fileId
         ? (semanticView ? semanticItems : filteredItems).find(row => row.attachments?.some(att => att.id === fileId))
         : (semanticView ? semanticItems : filteredItems).find(row => row.id === (browseFile?.item_id ?? focusedItemId));
-      if (selectedAttachments.length || item) {
+      if (selectedEntries.length || item) {
         e.preventDefault();
         if (e.repeat) return;
-        if (selectedAttachments.length) void keepSelectionOnShelf();
+        if (selectedEntries.length) void keepSelectionOnShelf();
         else if (item) void keepOnShelf(item, fileId ? item.attachments?.find(att => att.id === fileId) : browseFile);
         return;
       }

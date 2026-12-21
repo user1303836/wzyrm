@@ -4,6 +4,13 @@ import {
   atWindowEdge, dropAction, dropLabel, hitTarget, selectionEntries, selectionFiles
 } from '../src/lib/dragTargets.ts';
 
+test('a notes-only selection supplies all Shelf targets without attachment IDs', () => {
+  const notes = ['first', 'second', 'third'].map(id => ({ id, body: id }));
+  assert.deepEqual(selectionEntries([], notes), [
+    { item_id: 'first' }, { item_id: 'second' }, { item_id: 'third' }
+  ]);
+});
+
 test('mixed selections keep note and attachment identity separate from native text exports', () => {
   const files = [{ id: 'one', item_id: 'album' }, { id: 'two', item_id: 'album' }];
   const note = { id: 'idea', body: 'Website redesign', updated_at: 'now' };
