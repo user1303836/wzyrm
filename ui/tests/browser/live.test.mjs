@@ -172,6 +172,28 @@ test('mobile channel sidebar shields composer shortcuts and paste at touch and d
   }
 });
 
+test('New channel Add and Enter both select the new mobile posting destination', async t => {
+  for (const width of [390, 715]) {
+    const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: width === 390 });
+    t.after(() => context.close());
+    const page = await openPage(t, context);
+    await page.setViewportSize({ width, height: 800 });
+    const button = name => page.getByRole('button', { name, exact: true });
+    for (const method of ['add', 'enter']) {
+      const slug = 'test-' + width + '-' + method;
+      await button('Open channels').click();
+      await button('New channel').click();
+      const name = page.getByPlaceholder('channel-name');
+      await name.fill(slug);
+      if (method === 'enter') await name.press('Enter');
+      else if (width === 390) await button('Add').tap();
+      else await button('Add').click();
+      await page.waitForURL('**/#channel/' + slug);
+      await page.getByRole('button', { name: 'Destination #' + slug }).waitFor();
+    }
+  }
+});
+
 test('keyboard-opened Settings shows focus on its controls and restores the opener on Escape', async t => {
   const page = await openPage(t);
   const opener = page.getByRole('button', { name: 'Settings', exact: true });
@@ -971,6 +993,50 @@ async function uploadImages(page, names) {
   return { card, post };
 }
 
+test('Inspector opened from Pinned keeps the file through a repeated I and Space', async t => {
+  const page = await openPage(t);
+  const { post } = await uploadImages(page, ['wildlife.png']);
+  await page.request.patch('/api/v1/items/' + post.id, { data: { pinned: true } });
+  const { card } = await uploadImages(page, ['studio.png']);
+  await card.focus();
+  await page.keyboard.press('Control+Shift+p');
+  const preview = page.locator('[data-pinned-id="' + post.id + '"]').getByRole('button', { name: 'Preview wildlife.png' });
+  await preview.focus();
+  await page.keyboard.down('i');
+  const inspector = page.locator('[data-wzyrm-part="inspector-drawer"]');
+  await inspector.and(page.locator(':focus')).waitFor();
+  await page.keyboard.down('i');
+  await page.keyboard.up('i');
+  await page.keyboard.press('Space');
+  await page.locator('[data-wzyrm-part="lightbox"][aria-label="wildlife.png"]').waitFor();
+});
+
+test('touch users can see Stream and Pinned file selectors before selecting anything', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: true });
+  t.after(() => context.close());
+  const page = await openPage(t, context);
+  const { renderWav } = await import('../../src/lib/sampler/dsp/renderWav.ts');
+  const { defaultPatch } = await import('../../src/lib/sampler/types.ts');
+  const wav = renderWav({ left: new Float32Array(2400), sampleRate: 24000 }, defaultPatch(0.1), 16);
+  const form = new FormData();
+  form.append('files', new Blob(['Text'], { type: 'text/plain' }), 'touch.txt');
+  form.append('files', new Blob([wav], { type: 'audio/wav' }), 'touch.wav');
+  form.append('files', await (await fetch(baseURL + '/icon-512.png')).blob(), 'touch.png');
+  const item = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form })).json();
+  await page.request.patch('/api/v1/items/' + item.id, { data: { pinned: true } });
+  await page.setViewportSize({ width: 390, height: 835 });
+  const check = async root => {
+    for (const file of item.attachments) {
+      const button = root.getByRole('button', { name: 'Select ' + file.filename, exact: true });
+      await button.waitFor();
+      assert.ok(await button.evaluate(el => el.checkVisibility({ opacityProperty: true })), file.filename);
+    }
+  };
+  await check(page.locator('article[data-item-id="' + item.id + '"]'));
+  await page.keyboard.press('Control+Shift+p');
+  await check(page.locator('[data-pinned-id="' + item.id + '"]'));
+});
+
 test('one Semantic Grid drag adds a grouped post once to a populated Shelf', async t => {
   const page = await openPage(t);
   const seed = await save(page, 'Existing reference');
@@ -1096,6 +1162,31 @@ test('selection tags stay on three of nine images in Stream, Grid and Quick Find
   await page.getByRole('button', { name: 'Grid view' }).click();
   assert.deepEqual(await page.locator('#qf-results [data-attachment-id]').evaluateAll(rows =>
     rows.map(row => row.dataset.attachmentId)), ids);
+});
+
+test('Pin and tag failures can retry the exact action without clearing newer input', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'Filing retry #category');
+  const card = page.locator('article[data-item-id="' + post.id + '"]');
+  const retry = page.locator('[data-wzyrm-part="action-toast"]').getByRole('button', { name: 'Retry' });
+  const endpoint = '/api/v1/items/' + post.id;
+  const fail = route => route.fulfill({ status: 503, json: { error: 'No connection' } });
+  await card.waitFor();
+  await page.route(endpoint, fail, { times: 1 });
+  await cardAction(page, card, 'Pin');
+  await retry.click();
+  await card.getByRole('button', { name: 'Unpin', exact: true }).waitFor({ state: 'attached' });
+  await page.route(endpoint + '/tags', fail, { times: 1 });
+  await cardAction(page, card, 'Edit tags');
+  const input = card.getByRole('textbox', { name: 'Tag name' });
+  await input.fill('atlas,journey');
+  await input.press('Enter');
+  await retry.waitFor();
+  await input.fill('new draft');
+  await retry.click();
+  await card.getByRole('button', { name: 'Tag atlas', exact: true }).waitFor();
+  await card.getByRole('button', { name: 'Tag journey', exact: true }).waitFor();
+  assert.equal(await input.inputValue(), 'new draft');
 });
 
 test('Inspector edits one file, post tags cover siblings and a saved search follows changes', async t => {
@@ -1281,6 +1372,30 @@ async function find(page, query) {
   await page.locator('#qf-results[aria-busy="false"]').waitFor();
   return input;
 }
+
+test('Quick Find retries the same first page and its menu owns plain Home and End', async t => {
+  const page = await openPage(t);
+  await save(page, 'porcelainstudy');
+  await page.route('**/api/v1/search?*', r => r.fulfill({ status: 503 }), { times: 1 });
+  await page.keyboard.press('Control+k');
+  const input = page.getByRole('combobox', { name: 'Quick Find' });
+  await input.fill('in:#general porcelainstudy');
+  await page.getByRole('button', { name: 'Retry', exact: true }).waitFor();
+  const query = await input.inputValue();
+  await input.press('Enter');
+  await page.getByRole('option').filter({ hasText: 'porcelainstudy' }).first().waitFor();
+  assert.equal(await input.inputValue(), query);
+  await input.press('Meta+j');
+  const actions = page.locator('[data-action][role=menuitem]');
+  await actions.first().waitFor();
+  await input.press('End');
+  assert.equal(await input.getAttribute('aria-activedescendant'), await actions.last().getAttribute('id'));
+  await input.press('Home');
+  assert.equal(await input.getAttribute('aria-activedescendant'), 'qf-action-0');
+  await input.press('Escape');
+  await input.press('Home');
+  assert.equal(await input.evaluate(el => el.selectionStart), 0);
+});
 
 test('Quick Find keeps Pin view typing out of a delayed reply jump', { timeout: 12000 }, async t => {
   const page = await openPage(t);
@@ -4477,6 +4592,48 @@ test('an inherited hub pin has an explicit channel action and an independent dev
   assert.equal(await hasPin(), false);
 });
 
+test('routing rule writes outrun stale lists, preserve new drafts and report failed removal', async t => {
+  const page = await openPage(t);
+  const past = Promise.withResolvers(), send = Promise.withResolvers();
+  let creates = 0;
+  await page.route('**/api/v1/rules', async route => {
+    if (route.request().method() === 'GET') {
+      const response = await route.fetch();
+      past.resolve(() => route.fulfill({ response }));
+    } else {
+      creates++;
+      await send.promise;
+      await route.continue();
+    }
+  });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await settings.getByRole('button', { name: 'Rules', exact: true }).click();
+  const name = settings.getByPlaceholder(/^Rule name/);
+  const text = settings.getByPlaceholder(/^Text contains/);
+  const tags = settings.getByPlaceholder(/^Add tags/);
+  await name.fill('Keep quotes');
+  await text.fill('lake');
+  await tags.fill('atlas');
+  await tags.press('Enter');
+  await tags.press('Enter');
+  await name.fill('Next rule');
+  await text.fill('mountain');
+  await tags.fill('journey');
+  send.resolve();
+  const remove = settings.getByRole('button', { name: 'Delete rule Keep quotes' });
+  await remove.waitFor();
+  await (await past.promise)();
+  await settings.getByRole('button', { name: 'Create Rule' }).waitFor();
+  assert.equal(creates, 1);
+  assert.deepEqual(await Promise.all([name, text, tags].map(el => el.inputValue())), ['Next rule', 'mountain', 'journey']);
+  await page.route('**/api/v1/rules/*', route => route.fulfill({ status: 503 }), { times: 1 });
+  await remove.click();
+  await settings.getByRole('alert').filter({ hasText: 'Routing may still be active' }).waitFor();
+  await remove.click();
+  await remove.waitFor({ state: 'detached' });
+});
+
 test('Settings refuses to save a routing rule that would never match', async t => {
   const page = await openPage(t);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -4843,6 +5000,58 @@ test('Undo stays with Settings until it closes and preserves the deleted post fo
   assert.equal(await card.count(), 0);
   await page.keyboard.press('Control+z');
   await card.waitFor();
+});
+
+test('Trash cancel and Escape restore the original row action', async t => {
+  const page = await openPage(t);
+  const item = await save(page, 'Trash focus target');
+  await page.request.delete('/api/v1/items/' + item.id);
+  await page.getByRole('button', { name: /Recently Deleted/ }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Recently Deleted' });
+  const remove = dialog.getByRole('listitem').filter({ hasText: item.body }).getByRole('button', { name: 'Delete permanently' });
+  for (const key of ['Escape', 'Enter']) {
+    await remove.press('Enter');
+    await dialog.getByRole('button', { name: 'Cancel' }).press(key);
+    await remove.and(page.locator(':focus')).waitFor();
+  }
+});
+
+test('a date range survives moving the utility rail into More', async t => {
+  const page = await openPage(t);
+  await page.locator('[data-date-filter-trigger]').click();
+  const picker = page.getByRole('dialog', { name: 'Date filter' });
+  await picker.getByRole('button', { name: 'Range' }).click();
+  const from = picker.getByLabel('From');
+  await from.fill('2026-11-23');
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.locator('[data-utility-overflow]').waitFor();
+  assert.equal(await from.inputValue(), '2026-11-23');
+  assert.ok(await from.evaluate(el => el === document.activeElement));
+});
+
+test('backup review keeps keyboard focus through failure, success and recalculation', async t => {
+  const page = await openPage(t);
+  let reviews = 0;
+  await page.route('**/api/v1/backups/review', route => ++reviews === 1
+    ? route.fulfill({ status: 503 })
+    : route.fulfill({ json: { library_name: 'Test', items: 1, managed: 0, managed_bytes: 0, estimated_bytes: 1,
+        linked: 0, linked_bytes: 0, linked_unavailable: 0 } }));
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Backups', exact: true }).click();
+  await page.getByRole('button', { name: /Choose a folder/ }).click();
+  const input = page.locator('[data-backup-dest-input]');
+  await input.fill('/tmp/test');
+  await input.press('Enter');
+  await page.locator('.backups [role=alert]').waitFor();
+  await input.and(page.locator(':focus')).waitFor();
+  await input.press('Enter');
+  await page.getByText('Review your backup', { exact: true }).and(page.locator(':focus')).waitFor();
+  const linked = page.getByRole('checkbox', { name: /Include linked originals/ });
+  await page.keyboard.press('Tab');
+  assert.ok(await linked.evaluate(el => el === document.activeElement));
+  await linked.press('Space');
+  await linked.and(page.locator(':focus')).waitFor();
+  assert.equal(reviews, 3);
 });
 
 test('Trash distinguishes single-file posts sharing a caption in the list and confirmation', async t => {
@@ -5746,4 +5955,104 @@ test('a windowed stream holds the reading line across history, preserves drafts 
   assert.ok(Math.abs(offset) <= 2, String(offset));
   await page.getByRole('button', { name: 'Jump to latest' }).click();
   assert.ok((await scrollState(feed)).gap <= 1);
+});
+
+test('mixed Grid retries only the rejected post batch after the files save', async t => {
+  const page = await openPage(t);
+  const note = await save(page, 'Shore note');
+  const { post } = await uploadImages(page, ['bay.png', 'pier.png']);
+  await page.getByRole('button', { name: 'Grid', exact: true }).click();
+  await page.locator('[data-sheet-cell] [data-browse-target]').first().press('Control+a');
+  const calls = [];
+  await page.route('/api/v1/items/batch', route => {
+    calls.push(route.request().postDataJSON());
+    return calls.length === 2 ? route.fulfill({ status: 503, json: { error: 'Offline' } }) : route.continue();
+  });
+  await page.getByRole('button', { name: 'Tag selected files' }).click();
+  const input = page.getByLabel('Tags for selected files');
+  await input.fill('shore,award');
+  await input.press('Enter');
+  await page.getByText(/Tagged [0-9]+ files\. Could not tag posts\./).waitFor();
+  await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
+  const done = page.waitForResponse('/api/v1/items/batch');
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  assert.ok((await done).ok());
+  assert.equal(calls.length, 3);
+  assert.ok(post.attachments.every(file => calls[0].attachment_ids.includes(file.id)));
+  assert.ok(calls[1].item_ids.includes(note.id));
+  assert.deepEqual(calls[2], calls[1]);
+});
+
+test('Tab Dump retries rejected tags on the original tabs', async t => {
+  const page = await openPage(t);
+  const tabs = ['Dunes', 'Waves'].map((title, i) => ({ title, url: baseURL + '/waves/' + i }));
+  const result = await page.request.post('/api/v1/channels/general/tab-dumps', { data: { title: 'Coast', tabs } });
+  const { item } = await result.json();
+  await page.locator('article[data-item-id="' + item.id + '"]').press('Enter');
+  const action = name => page.getByRole('button', { name, exact: true });
+  const fail = route => route.fulfill({ status: 503, json: { error: 'Offline' } });
+  await page.route('/api/v1/items/batch', fail, { times: 1 });
+  await action('Select all').click();
+  await action('Tag').click();
+  await page.getByLabel('Tags for selected tabs').fill('shore,award');
+  await action('Apply').click();
+  await action('Retry').waitFor();
+  await action('Deselect all').click();
+  await action('Retry').click();
+  await page.getByText('Tagged 2 tabs').waitFor();
+  await page.route('**/api/v1/items/*/tags', fail, { times: 1 });
+  await action('Add tag').first().press('Enter');
+  const input = page.getByLabel('Tag name', { exact: true });
+  await input.fill('tidal');
+  await input.press('Enter');
+  await action('Retry').click();
+  await action('Remove tag tidal').waitFor({ state: 'attached' });
+});
+
+test('selecting a Tab Dump title keeps the selection and Enter still opens it', async t => {
+  const page = await openPage(t);
+  const tabs = [{ title: 'Archive', url: baseURL + '/archive/1' }];
+  const result = await page.request.post('/api/v1/channels/general/tab-dumps', { data: { title: 'Research archive', tabs } });
+  const { item } = await result.json();
+  const card = page.locator('article[data-item-id="' + item.id + '"]');
+  await card.getByText('Research archive', { exact: true }).evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    el.click();
+  });
+  assert.equal(await page.evaluate(() => getSelection().toString()), 'Research archive');
+  assert.equal(await page.locator('.dump').count(), 0);
+  await card.press('Enter');
+  await page.getByLabel('Filter tabs').waitFor();
+});
+
+test('channel sidebar restores each stream reading position until returning to latest', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  for (const slug of ['general', 'notes']) {
+    for (let i = 0; i < 32; i++) {
+      const response = await context.request.post('/api/v1/channels/' + slug + '/items', { data: { body: slug + ' page ' + i } });
+      assert.ok(response.ok());
+    }
+  }
+  const page = await openPage(t, context);
+  const feed = page.locator('[data-wzyrm-part="feed"]');
+  const visit = async slug => {
+    await page.locator('[data-channel-drop-slug="' + slug + '"]').first().click();
+    await feed.getByText(slug + ' page 31', { exact: true }).waitFor();
+    return scrollState(feed);
+  };
+  await visit('general');
+  await feed.evaluate(el => el.scrollTop = 320);
+  await scrollState(feed);
+  await visit('notes');
+  await feed.evaluate(el => el.scrollTop = 510);
+  await scrollState(feed);
+  assert.equal((await visit('general')).top, 320);
+  await feed.evaluate(el => el.scrollTop = el.scrollHeight);
+  await scrollState(feed);
+  assert.equal((await visit('notes')).top, 510);
+  assert.ok((await visit('general')).gap <= 1);
 });

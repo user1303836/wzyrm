@@ -858,7 +858,16 @@ func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	ev, view, err := s.db.DeleteAttachment(r.Context(), r.PathValue("id"), auth.ActorID, auth.Scopes...)
+	var seq int64
+	if raw := r.PathValue("seq"); raw != "" {
+		var err error
+		seq, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || seq <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid parent revision")
+			return
+		}
+	}
+	ev, view, err := s.db.DeleteAttachmentAt(r.Context(), r.PathValue("id"), auth.ActorID, seq, auth.Scopes...)
 	if err != nil {
 		mapDBError(w, err)
 		return

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -309,6 +310,10 @@ func (d *DB) UpdateSavedView(ctx context.Context, id string, in UpdateSavedViewI
 }
 
 func (d *DB) DeleteSavedView(ctx context.Context, id, actorID string) (*model.Event, error) {
+	return d.DeleteSavedViewIfCurrent(ctx, id, actorID, nil)
+}
+
+func (d *DB) DeleteSavedViewIfCurrent(ctx context.Context, id, actorID string, expected *model.SavedView) (*model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
@@ -317,6 +322,22 @@ func (d *DB) DeleteSavedView(ctx context.Context, id, actorID string) (*model.Ev
 		return nil, err
 	}
 	defer tx.Rollback()
+
+	if expected != nil {
+		views, err := listSavedViews(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		idx := slices.IndexFunc(views, func(v model.SavedView) bool { return v.ID == id })
+		if idx == -1 {
+			return nil, ErrNotFound
+		}
+		current := views[idx]
+		if current.Name != expected.Name || current.Query != expected.Query || current.Icon != expected.Icon ||
+			current.Position != expected.Position || !reflect.DeepEqual(current.ViewState, expected.ViewState) {
+			return nil, fmt.Errorf("%w: saved view changed", ErrConflict)
+		}
+	}
 
 	res, err := tx.ExecContext(ctx, `DELETE FROM saved_views WHERE id = ?`, id)
 	if err != nil {

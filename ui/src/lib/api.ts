@@ -1249,9 +1249,10 @@ export function renameAttachment(attachmentId: string, filename: string): Promis
   });
 }
 
-export function deleteAttachment(id: string) {
+export function deleteAttachment(id: string, seq: number) {
+  if (!Number.isSafeInteger(seq) || seq <= 0) throw new Error('Refresh this post before removing files.');
   return reqJSON<{ item_id: string; item?: Item; item_deleted: boolean; deleted_at?: string; cleanup_pending: boolean }>(
-    `/api/v1/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }
+    `/api/v1/attachments/${encodeURIComponent(id)}/at/${seq}`, { method: 'DELETE' }
   );
 }
 
@@ -1324,8 +1325,10 @@ export function updateSavedView(id: string, patch: Partial<Pick<SavedView, 'name
   });
 }
 
-export async function deleteSavedView(id: string): Promise<void> {
-  await reqJSON(`/api/v1/views/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export async function deleteSavedView(view: SavedView): Promise<void> {
+  await reqJSON(`/api/v1/views/${encodeURIComponent(view.id)}/if-current`, {
+    method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(view)
+  });
 }
 
 export async function listRoutingRules(): Promise<RoutingRule[]> {

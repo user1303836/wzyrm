@@ -170,6 +170,10 @@ func (d *DB) RenameAttachment(ctx context.Context, id, filename, actorID string,
 }
 
 func (d *DB) DeleteAttachment(ctx context.Context, id, actorID string, scopes ...string) (*model.Event, ViewAttachmentInfo, error) {
+	return d.DeleteAttachmentAt(ctx, id, actorID, 0, scopes...)
+}
+
+func (d *DB) DeleteAttachmentAt(ctx context.Context, id, actorID string, expectedSeq int64, scopes ...string) (*model.Event, ViewAttachmentInfo, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 	tx, err := d.sql.BeginTx(ctx, nil)
@@ -180,6 +184,9 @@ func (d *DB) DeleteAttachment(ctx context.Context, id, actorID string, scopes ..
 	item, i, err := d.writableAttachmentTx(ctx, tx, id, scopes)
 	if err != nil {
 		return nil, ViewAttachmentInfo{}, err
+	}
+	if expectedSeq != 0 && expectedSeq != item.Seq {
+		return nil, ViewAttachmentInfo{}, ErrConflict
 	}
 	view := attachmentView(item, item.Attachments[i])
 	item.Attachments = append(item.Attachments[:i], item.Attachments[i+1:]...)

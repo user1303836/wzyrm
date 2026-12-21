@@ -78,7 +78,6 @@
     deleteAttachment,
     renameAttachment,
     deleteChannel,
-    deleteItem,
     deleteSavedView,
     denyPairingSession,
     discoverNearbyHubs,
@@ -190,7 +189,7 @@
     type ThemeMode
   } from './lib/theme';
   import {
-    focusedDrawerRow, focusedThreadItem,
+    createHotkeySync, focusedDrawerRow, focusedThreadItem,
     formatComboDisplay,
     hasAssignedShortcut,
     historyDirection,
@@ -203,6 +202,7 @@
     matchesHotkey,
     mergeHotkeys,
     saveHotkeysLocal,
+    selectsCollection,
     type HotkeyMap
   } from './lib/hotkeys';
   import {
@@ -364,7 +364,15 @@
   const initialTheme = loadSavedTheme();
   let themeMode = $state<ThemeMode>(initialTheme);
   let resolvedTheme = $state<BuiltinThemeId>(auxiliaryWindow ? paintTheme(initialTheme) : applyTheme(initialTheme));
-  let hotkeys = $state<HotkeyMap>(loadSavedHotkeys());
+  const localHotkeys = loadSavedHotkeys();
+  let hotkeys = $state<HotkeyMap>(localHotkeys);
+  let hotkeyError = $state('');
+  const hotkeySync = createHotkeySync(localHotkeys, (map, failed) => {
+    hotkeys = map;
+    saveHotkeysLocal(map);
+    hotkeyError = failed ? 'Could not save shortcuts. Previous shortcuts restored. Try again.' : '';
+    if (failed && !settingsOpen) showToast(hotkeyError);
+  });
   let mediaPrefsReady = $state(false);
   let autoDownloadMedia = $state<boolean>(true);
   let autoDownloadDirectFiles = $state(true);
@@ -385,6 +393,7 @@
     visibleMedia?: () => { att: Attachment; item: Item }[];
     count: () => number;
     libraryHistory?: () => LibraryHistory;
+    selectAll: () => void;
   }>();
   let semanticRef = $state<{
     escapeLayer: () => (() => void) | undefined;
@@ -440,6 +449,7 @@
   let feedCount = $state<number | null>(null);
   let archiveCount = $state<number | null>(null);
   let awayFromLatest = $state(false);
+  const readingPositions = new Map<string, Pick<NavSnapshot, 'scrollTop' | 'anchor'>>();
   const recentFeeds = new Map<string, Item[] | null>();
   let activeLibraryId = $state<string | null>(initialLibraryId);
   let feedHub = initialHub;
@@ -1167,6 +1177,8 @@
   }
 
   function resetRecovery() {
+    readingPositions.clear();
+    hotkeySync.reset();
     cancelPendingSaves();
     libraryRestore = undefined;
     pendingMoves = [];
@@ -1268,11 +1280,14 @@
   async function deletePost(item: Item) {
     const revision = connectionRevision;
     try {
-      const result = await deleteItem(item.id);
+      const result = await batchItems(conditionalDelete([item]));
       if (revision !== connectionRevision) return;
       handleItemRemoved(item.id);
-      deleted('Deleted post', 'item', item.id, result.deleted_at);
-    } catch { showToast('Could not delete post'); }
+      deleted('Deleted post', 'item', item.id, result.deletion_versions?.[item.id]);
+    } catch (err) {
+      if (revision !== connectionRevision) return;
+      showToast(err instanceof HttpError && err.status === 409 ? 'This post changed. Review it before deleting.' : 'Could not delete post');
+    }
   }
 
   async function patchAndRefresh(id: string, patch: Parameters<typeof updateItem>[1], atSeq?: number) {
@@ -1504,7 +1519,16 @@
     if (themeMode === mode) resolvedTheme = applyTheme(mode, { customAppearance: meta?.appearance, customCss });
   }
 
-  function applyPrefsObject(prefs?: UserPrefs | null, mediaAtStart = mediaRevision) {
+  function refreshPrefs() {
+    const since = hotkeySync.revision;
+    const revision = connectionRevision;
+    const mediaAtStart = mediaRevision;
+    return fetchPrefs().then(prefs => {
+      if (revision === connectionRevision) applyPrefsObject(prefs, mediaAtStart, since);
+    }).catch(() => {});
+  }
+
+  function applyPrefsObject(prefs?: UserPrefs | null, mediaAtStart = mediaRevision, keysAtStart = hotkeySync.revision) {
     if (!prefs || typeof prefs !== 'object') return;
     if (isValidThemeMode(prefs.theme)) {
       themeMode = prefs.theme;
@@ -1515,8 +1539,7 @@
       }
     }
     if (prefs.hotkeys && typeof prefs.hotkeys === 'object') {
-      hotkeys = mergeHotkeys(prefs.hotkeys);
-      saveHotkeysLocal(hotkeys);
+      hotkeySync.receive(mergeHotkeys(prefs.hotkeys), keysAtStart);
     }
     if (!pendingMediaWrites && mediaAtStart === mediaRevision) {
       if (typeof prefs.auto_download_media === 'boolean') autoDownloadMedia = prefs.auto_download_media;
@@ -1707,9 +1730,7 @@
   }
 
   function handleUpdateHotkeys(next: HotkeyMap) {
-    hotkeys = next;
-    saveHotkeysLocal(next);
-    persistPrefs({ hotkeys: next });
+    void hotkeySync.save(next, hotkeys => updatePrefs({ hotkeys }));
   }
 
   function toggleSidebar() {
@@ -1874,10 +1895,10 @@
     else sharing = [{ item_id: item.id }];
   }
 
-  async function removeAttachment(att: Attachment) {
+  async function removeAttachment(att: Attachment, item: Item) {
     const library = activeLibraryId;
     try {
-      const result = await deleteAttachment(att.id);
+      const result = await deleteAttachment(att.id, item.seq);
       if (library !== activeLibraryId) return;
       if (result.item_deleted) handleItemRemoved(result.item_id);
       else if (result.item) upsertLocalItem(result.item);
@@ -1886,7 +1907,10 @@
       if (result.item_deleted) deleted('Deleted post', 'item', result.item_id, result.deleted_at);
       else deleted(`Removed ${att.filename}`, 'attachment', att.id, result.deleted_at);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not remove file');
+      if (library !== activeLibraryId) return;
+      showToast(err instanceof HttpError && err.status === 409
+        ? 'This post changed. Review it before removing files.'
+        : err instanceof Error ? err.message : 'Could not remove file');
     }
   }
 
@@ -1988,15 +2012,19 @@
     const revision = connectionRevision;
     const { name, query, icon, view_state, position } = view;
     try {
-      await deleteSavedView(view.id);
+      await deleteSavedView(view);
       if (revision !== connectionRevision) return;
       replaceSavedViews(savedViews.filter((v) => v.id !== view.id));
       offerUndo(`Deleted view “${name}”`, async () => {
         const restored = await createSavedView({ name, query, icon, view_state, position });
         if (revision === connectionRevision) replaceSavedViews([...savedViews, restored].sort((a, b) => a.position - b.position));
       });
-    } catch {
-      showToast('Failed to remove view');
+    } catch (err) {
+      if (revision !== connectionRevision) return;
+      if (err instanceof HttpError && err.status === 409) {
+        showToast('This view changed. Review it before deleting.');
+        void refreshBootstrap();
+      } else showToast('Could not remove this view. Check your hub version.');
     }
   }
 
@@ -2295,7 +2323,7 @@
     entries.push({ kind: 'divider' });
     if (att) entries.push({
       kind: 'action', id: 'remove-file', label: fileActionLabels(att.kind, inTauri).remove,
-      icon: 'trash', danger: true, onSelect: () => removeAttachment(att)
+      icon: 'trash', danger: true, onSelect: () => removeAttachment(att, item)
     }, { kind: 'divider' });
     entries.push({
       kind: 'action', id: 'delete', label: labels.delete, icon: 'trash', danger: true,
@@ -3314,6 +3342,8 @@
     try {
       // Only live changes supersede a pending snapshot. The offline cache can arrive first.
       const viewsAtStart = viewRevision;
+      const rulesAtStart = routingRules;
+      const keysAtStart = hotkeySync.revision;
       const boot = retryDelays?.length
         ? await retryTransient(() => fetchBootstrap(signal), {
             delaysMs: retryDelays,
@@ -3337,7 +3367,7 @@
       replaceChannels(boot.channels, { syncCaches: initial });
       if (initial && activeLibraryId) void shelf.syncChannels(currentChannels).catch(() => {});
       if (viewRevision === viewsAtStart) replaceSavedViews(boot.saved_views ?? boot.views ?? []);
-      routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
+      if (initial || routingRules === rulesAtStart) routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
       serverInfo = boot.server_info;
       if (boot.custom_themes) {
         await reconcileCustomThemes(boot.custom_themes, false);
@@ -3357,7 +3387,7 @@
         autoTagVocabularyOnly = boot.status.hub.auto_tag_vocabulary_only;
       }
 
-      if (boot.prefs) applyPrefsObject(boot.prefs, mediaAtStart);
+      if (boot.prefs) applyPrefsObject(boot.prefs, mediaAtStart, keysAtStart);
       latestSeq = Math.max(latestSeq, boot.latest_seq);
       isOffline = false;
       browserNeedsPairing = false;
@@ -3383,7 +3413,7 @@
   async function refreshMissingBootstrapData(boot: BootstrapResponse) {
     await Promise.all([
       boot.status ? null : refreshStatus(),
-      boot.prefs ? null : fetchPrefs().then(applyPrefsObject).catch(() => {}),
+      boot.prefs ? null : refreshPrefs(),
       boot.custom_themes && !isCustomThemeMode(themeMode) ? null : refreshCustomThemesList(),
       refreshOfflinePins(),
       refreshStorageMigration(),
@@ -3787,6 +3817,7 @@
     if (feedHub !== hub || feedToken !== token || feedLibraryId !== lib) {
       cancelLiveRefresh();
       recentFeeds.clear();
+      readingPositions.clear();
       savedAfterReconnect = new Set();
       feedHub = hub;
       feedToken = token;
@@ -4352,6 +4383,13 @@
     const workspace = restore ?? workspaceState(nav, !jump && channel ? channel.default_view : 'stream', activeLibraryId, !jump);
     if (before && !jump && !before.quickFind && !activeArena && !activeTabDumpId && !readerLink && !lightboxEntry &&
         sameWorkspace(before, { ...before, ...workspace, activeNav: nav })) return;
+    if (before?.activeNav.kind === 'channel' && !before.activeNav.threadId && activeChannel && feedReady && feedViewportEl &&
+        !activeArena && !activeTabDumpId && before.viewMode === 'stream' && before.typeFilter === 'all' && !before.dateFilter && before.sort === 'newest') {
+      if (!hasNewer && nearBottom(feedViewportEl)) readingPositions.delete(activeChannel.id);
+      else readingPositions.set(activeChannel.id, { scrollTop: before.scrollTop, anchor: before.anchor });
+    }
+    const position = !restore && !jump && !initial && channel && nav.kind === 'channel' && !nav.threadId && workspace.viewMode === 'stream'
+      ? readingPositions.get(channel.id) : undefined;
     overlayRequest?.abort();
     restoreLoop = null;
     quickFind = undefined;
@@ -4383,7 +4421,9 @@
     }
 
     if (channel) rememberChannel(activeLibraryId, channel.id);
-    const loading = loadFeed(nav, { jump, restore });
+    const loading = loadFeed(nav, { jump, restore: position
+      ? { ...workspace, ...position, activeNav: nav, focusedItemId: null }
+      : restore });
     if (before) navigation.push(before);
     else if (initial) navigation.reset();
     await loading;
@@ -4934,37 +4974,60 @@
         });
       }
       refreshLive(null);
-    }).catch(() => showToast('Could not update tags'));
+    }).catch(() => {
+      if (revision === connectionRevision) offerFilingRetry('Could not update tags', () => changeTags(target, add, remove, file));
+    });
   }
 
   function removeAttachmentTag(item: Item, file: Attachment, tag: string) {
     changeTags(item, [], [tag], file);
   }
 
-  async function tagSelectedItems(tags: string[]) {
-    const files = selectedAttachments, posts = selectedPosts;
+  async function tagSelectedItems(tags: string[], files = selectedAttachments, posts = selectedPosts) {
     if (!files.length && !posts.length) return;
     const revision = connectionRevision;
+    let filesSaved = false;
+    let affected = 0;
     try {
-      let affected = 0;
       if (files.length) affected += (await batchItems({ action: 'tag', attachment_ids: files.map(file => file.id), add_tags: tags })).affected;
       if (revision !== connectionRevision) return;
+      filesSaved = files.length > 0;
+      for (const id of new Set(files.map(file => file.item_id))) refreshLive(id);
       if (posts.length) affected += (await batchItems({ action: 'tag', item_ids: posts.map(post => post.id), add_tags: tags })).affected;
       if (revision !== connectionRevision) return;
-      for (const id of new Set([...files.map(file => file.item_id), ...posts.map(post => post.id)])) refreshLive(id);
+      for (const post of posts) refreshLive(post.id);
       refreshLive(null);
       showToast(`Tagged ${affected} ${posts.length ? (affected === 1 ? 'item' : 'items') : (affected === 1 ? 'file' : 'files')}`);
     } catch {
-      showToast('Could not tag selected files');
+      if (revision !== connectionRevision) return;
+      const message = filesSaved
+        ? `Tagged ${affected} ${affected === 1 ? 'file' : 'files'}. Could not tag posts.`
+        : 'Could not tag selected items';
+      offerFilingRetry(message, () => void tagSelectedItems(tags, filesSaved ? [] : files, posts));
     }
   }
 
+  function offerFilingRetry(message: string, retry: () => void) {
+    const revision = connectionRevision;
+    showToast(message, {
+      actionLabel: 'Retry', durationMs: 10000,
+      onAction: () => { if (revision === connectionRevision) retry(); }
+    });
+  }
+
   async function handleTogglePin(target: Item) {
-    const updated = await updateItem(target.id, { pinned: !target.pinned });
-    upsertLocalItem(updated);
-    refreshBootstrap();
-    if (pinnedDrawerOpen) {
-      loadPinnedForActiveChannel({ silent: true });
+    const revision = connectionRevision;
+    const pinned = !target.pinned;
+    try {
+      const updated = await updateItem(target.id, { pinned });
+      if (revision !== connectionRevision) return;
+      upsertLocalItem(updated);
+      void refreshBootstrap();
+      if (pinnedDrawerOpen) void loadPinnedForActiveChannel({ silent: true });
+    } catch {
+      if (revision === connectionRevision) {
+        offerFilingRetry(pinned ? 'Could not pin post' : 'Could not unpin post', () => void handleTogglePin(target));
+      }
     }
   }
 
@@ -5201,7 +5264,7 @@
       if (ev.payload && typeof ev.payload === 'object') {
         applyPrefsObject(ev.payload as UserPrefs);
       } else {
-        fetchPrefs().then(applyPrefsObject).catch(() => {});
+        refreshPrefs();
       }
       return;
     }
@@ -5685,6 +5748,12 @@
       Boolean(lightboxEntry) ||
       Boolean(readerLink);
 
+    if (!assigned && !modalActive && browseRef && selectsCollection(e)) {
+      e.preventDefault();
+      if (!e.repeat) browseRef.selectAll();
+      return;
+    }
+
     if (!modalActive && isUndoShortcut(e, editing)) {
       const latest = $shelf.history.at(-1);
       if (latest && e.target instanceof Element && e.target.closest('[data-wzyrm-part="shelf"]')) {
@@ -5711,7 +5780,15 @@
         if (!item) return;
         const file = item.attachments?.find(att => att.id === drawerRow.attachment);
         if (keep) void keepOnShelf(item, file);
-        else openInspector(item, file?.id);
+        else {
+          openInspector(item, file?.id);
+          const target = inspectedTarget;
+          void tick().then(() => {
+            if (target !== inspectedTarget) return;
+            document.querySelector<HTMLElement>('[data-wzyrm-part="inspector-drawer"]')?.focus({ preventScroll: true });
+            focusedItemId = item.id;
+          });
+        }
         return;
       }
     }
@@ -5752,8 +5829,9 @@
       return;
     }
 
+    const inInspector = e.target instanceof Element && e.target.closest('[data-wzyrm-part="inspector-drawer"]');
     const previewKey = !drawerRow && !assigned && e.key === ' ' && !e.shiftKey && canPreviewWithSpace(e.target) && canPreviewWithSpace(document.activeElement);
-    const tile = previewKey && !threadItem && feedViewportEl
+    const tile = previewKey && !inInspector && !threadItem && feedViewportEl
       ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus') ||
         (pointToPreview ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover') : null)
       : null;
@@ -5790,8 +5868,8 @@
         goBack();
         return;
       }
-      const id = threadFile?.id ?? tile?.dataset.previewId;
-      const focused = threadItem || (id && streamItems.find(it => it.attachments?.some(file => file.id === id))) || toolbarItem;
+      const id = inInspector ? inspectedTarget?.attachmentId : threadFile?.id ?? tile?.dataset.previewId;
+      const focused = inInspector ? inspectedItem : threadItem || (id && streamItems.find(it => it.attachments?.some(file => file.id === id))) || toolbarItem;
       if (focused) {
         const files = matchedAttachments(focused);
         const audio = files.find((a) => a.kind === 'audio');
@@ -5801,7 +5879,7 @@
           files.find(a => a.kind === 'file' || a.kind === 'document');
         const readable = focused.links?.find(articleSource);
 
-        if (!threadItem && isAudioAuditionContext && audio) {
+        if (!threadItem && !inInspector && isAudioAuditionContext && audio) {
           e.preventDefault();
           auditionToggleNonce += 1;
           return;
@@ -5836,7 +5914,8 @@
       (!activeArena || inspectedTarget) &&
       !activeTabDumpId
     ) {
-      if (inspectedTarget && (!focusedItemId || inspectedTarget.itemId === focusedItemId)) {
+      if (e.repeat) { e.preventDefault(); return; }
+      if (inspectedTarget && (inInspector || !focusedItemId || inspectedTarget.itemId === focusedItemId)) {
         e.preventDefault();
         inspectedTarget = null;
         return;
@@ -5928,7 +6007,7 @@
               if (boot) {
                 void flushOfflineQueue();
                 loadFeed(activeNav, { silent: items.length > 0 });
-                if (!boot.prefs) fetchPrefs().then(applyPrefsObject).catch(() => {});
+                if (!boot.prefs) refreshPrefs();
               }
             });
           } else {
@@ -6528,6 +6607,7 @@
             onMoveItemsToChannel={moveItemIdsToChannel}
             onSaved={acceptSaved}
             onDeleteTabs={deleteTabs}
+            onTagRetry={offerFilingRetry}
             onMutated={() => {
               refreshBootstrap();
               loadFeed(activeNav, { silent: true });
@@ -7502,6 +7582,7 @@
       {autoTagMax}
       {autoTagVocabularyOnly}
       {hotkeys}
+      {hotkeyError}
       {channels}
       {routingRules}
       {serverInfo}

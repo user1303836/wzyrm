@@ -392,6 +392,7 @@ func (s *Server) registerRoutes() {
 	// Attachments & Blobs (HTTP Range streaming + derived thumbnails/sprites + audio slice + metadata + OCR text)
 	s.mux.HandleFunc("PATCH /api/v1/attachments/{id}", s.handleRenameAttachment)
 	s.mux.HandleFunc("DELETE /api/v1/attachments/{id}", s.handleDeleteAttachment)
+	s.mux.HandleFunc("DELETE /api/v1/attachments/{id}/at/{seq}", s.handleDeleteAttachment)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/content", s.handleServeAttachmentContent)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/thumb", s.handleServeAttachmentThumb)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/preview", s.handleServeAttachmentPreview)
@@ -413,6 +414,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/views", s.handleCreateView)
 	s.mux.HandleFunc("PATCH /api/v1/views/{id}", s.handleUpdateView)
 	s.mux.HandleFunc("DELETE /api/v1/views/{id}", s.handleDeleteView)
+	s.mux.HandleFunc("DELETE /api/v1/views/{id}/if-current", s.handleDeleteCurrentView)
 
 	s.mux.HandleFunc("GET /api/v1/rules", s.handleListRules)
 	s.mux.HandleFunc("POST /api/v1/rules", s.handleCreateRule)

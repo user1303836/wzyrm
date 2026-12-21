@@ -3,6 +3,7 @@
   import { autofocus, escape, focusNearest, focusPanel, navigationKey, overlayDrag, restoreFocus, rovingList, showDialog } from '../lib/focus';
   import { openContextMenu, type ContextMenuEntry, type ContextMenuAction } from '../lib/contextMenu';
   import { nameForm, submitName, unchangedForm } from '../lib/nameForm';
+  import { navHash } from '../lib/navHistory';
   import { channelLabel } from '../lib/channels';
   import { isMergeableChannel, pruneChannelSelection, updateChannelSelection } from '../lib/channelMerge';
   import { dropChannel, stepChannel, type ChannelGroup, type ChannelMove } from '../lib/channelOrder';
@@ -480,11 +481,15 @@
     if (!form) return;
     const library = libraryId;
     const element = e.currentTarget as HTMLFormElement;
+    const origin = navHash(activeNav);
     const created = await submitName(form, name => onCreateChannel(name, '', newChanCategory || null));
     if (!created || form !== channelForm || library !== libraryId) return;
-    const focused = element.contains(document.activeElement) || document.activeElement === document.body;
+    const focused = element.contains(document.activeElement) || document.activeElement === document.body || document.activeElement === rail;
     cancelChannel();
-    if (focused) onSelect({ kind: 'channel', slug: created.result });
+    if (focused && origin === navHash(activeNav) && (!mobile || mobileOpen)) {
+      onSelect({ kind: 'channel', slug: created.result });
+      onCloseMobile();
+    }
   }
 
   async function submitCategory(e: SubmitEvent) {
@@ -923,7 +928,8 @@
             </button>
             <button
               type="submit"
-              disabled={channelForm.busy || !channelForm.name.trim()}
+              disabled={!channelForm.name.trim()}
+              aria-disabled={channelForm.busy}
               class="text-[11px] px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
             >
               Add

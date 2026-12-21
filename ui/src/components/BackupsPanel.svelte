@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import {
     cancelBackup, disconnectBackup, forgetBackupSignIn, getBackupProviders, getBackupSignIn,
     getBackupStatus, getEffectiveHubUrl, inspectBackup, issueBackupKey, restoreBackup, reviewBackup,
@@ -63,8 +63,13 @@
     return err instanceof Error ? err.message : 'Couldn’t reach the hub. Try again.';
   }
 
+  let controls = $state<HTMLFieldSetElement>();
+  let reviewTitle = $state<HTMLElement>();
   async function perform(task: () => Promise<void>) {
     if (busy) return;
+    const previous = document.activeElement;
+    const restoreControl = previous instanceof HTMLElement && controls?.contains(previous);
+    const previousStep = step;
     busy = true;
     error = '';
     try {
@@ -74,6 +79,14 @@
     } finally {
       busy = false;
       stopping = false;
+      if (restoreControl) void tick().then(() => {
+        if (disposed || running || !controls?.isConnected) return;
+        const active = document.activeElement;
+        if (active !== document.body && active !== controls.closest('[data-wzyrm-part="modal"]')) return;
+        if (step === 'folder' && error) controls.querySelector<HTMLInputElement>('[data-backup-dest-input]')?.focus();
+        else if (step === 'review' && previousStep !== step) reviewTitle?.focus();
+        else if (previous.isConnected) previous.focus({ preventScroll: true });
+      });
       if (disposed) endSignIn();
       else if (st?.running) void getBackupStatus().then(s => st = s).catch(() => {});
     }
@@ -331,7 +344,7 @@
     {/if}
     {#if error}<p role="alert">{backupError(error)}</p>{/if}
 
-    <fieldset disabled={running} aria-busy={running}>
+    <fieldset bind:this={controls} disabled={running} aria-busy={running}>
       {#if step !== 'home'}
         <button type="button" class="plain" onclick={back}><Icon name="arrow-left" size={14} />Back</button>
       {/if}
@@ -513,7 +526,7 @@
           </div>
         </form>
       {:else if step === 'review' && review}
-        <h3>Review your backup</h3>
+        <h3 bind:this={reviewTitle} tabindex="-1">Review your backup</h3>
         {#if review.legacy_available && mode === 'setup'}
           <p class="caution">There are unencrypted backups in this folder. They will stay in place. Keep them until you’ve restored an encrypted copy.</p>
         {/if}

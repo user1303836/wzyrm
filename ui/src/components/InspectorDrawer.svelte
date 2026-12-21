@@ -83,7 +83,7 @@
     onOpenTabDump?: (item: Item) => void;
     onDownloadAttachment: (att: Attachment) => void;
     onRevealAttachment: (att: Attachment) => void;
-    onRemoveFile: (att: Attachment) => void;
+    onRemoveFile: (att: Attachment, item: Item) => void;
     onRenameAttachment: (id: string, name: string) => Promise<void>;
     onDeletePost: (item: Item) => void;
     onShareFile: (att: Attachment) => void;
@@ -677,7 +677,7 @@
           {#if effectiveAtt}
             <button type="button" title={`Remove ${effectiveAtt.filename}`}
               class="py-1 hover:text-[var(--status-danger-ink)] cursor-pointer"
-              onclick={() => onRemoveFile(effectiveAtt)}>Remove this file</button>
+              onclick={() => onRemoveFile(effectiveAtt, item)}>Remove this file</button>
           {/if}
           <button type="button" class="py-1 hover:text-[var(--status-danger-ink)] cursor-pointer"
             onclick={() => onDeletePost(item)}>{postActionLabels(attachments.length, item.pinned).delete}</button>

@@ -239,6 +239,7 @@
                               ? 'border-[var(--ink-muted)] bg-[var(--bg-canvas)] text-transparent opacity-100'
                               : 'border-[var(--ink-muted)] bg-[var(--bg-canvas)] text-transparent opacity-0 group-hover/patt:opacity-100 focus:opacity-100'
                         }`}
+                        data-attachment-select
                         aria-label={isSel ? `Deselect ${att.filename}` : `Select ${att.filename}`}
                       >
                         <Icon name="check" size={10} strokeWidth={2.4} />

@@ -85,6 +85,12 @@ func TestSavedViewStateRoundTrip(t *testing.T) {
 	var renamed model.SavedView
 	request("PATCH", path, `{"name":"Renamed","query":"tag:study"}`, 200, &renamed)
 	check(renamed)
+	old, err := json.Marshal(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request("DELETE", path+"/if-current", string(old), 409, nil)
+	request("DELETE", path+"/if-current", "{}", 400, nil)
 	var boot model.WorkspaceBootstrap
 	request("GET", "bootstrap", "", 200, &boot)
 	if len(boot.Views) != 1 || boot.Views[0].Name != "Renamed" || boot.Views[0].Query != "tag:study" {
@@ -102,6 +108,8 @@ func TestSavedViewStateRoundTrip(t *testing.T) {
 		GroupByDate: new(true), StackDuplicates: new(false), FilesSort: &model.ViewFileSort{Key: "size", Dir: "desc"},
 	}
 	check(list)
+	stale, _ := json.Marshal(renamed)
+	request("DELETE", path+"/if-current", string(stale), 409, nil)
 	var noExt model.SavedView
 	request("PATCH", path, `{"view_state":{"view_mode":"list","files_filter":{"extension":""}}}`, 200, &noExt)
 	want = &model.SavedViewState{ViewMode: "list", FilesFilter: &model.ViewFileFilter{Extension: new("")}}

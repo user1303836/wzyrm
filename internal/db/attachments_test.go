@@ -29,6 +29,12 @@ func TestAttachmentForServing(t *testing.T) {
 	if _, _, err := d.DeleteAttachment(ctx, first.ID, "test"); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := d.DeleteAttachmentAt(ctx, second.ID, "test", item.Seq); err != ErrConflict {
+		t.Fatalf("stale file removal must not delete the last attachment: %v", err)
+	}
+	if _, err := d.AttachmentForServing(ctx, second.ID); err != nil {
+		t.Fatalf("remaining file: %v", err)
+	}
 	if _, err := d.AttachmentForServing(ctx, first.ID); err != ErrNotFound {
 		t.Fatalf("deleted file: %v", err)
 	}

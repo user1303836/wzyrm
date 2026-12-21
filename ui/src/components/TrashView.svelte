@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { showDialog } from '../lib/focus';
+  import { tick } from 'svelte';
+  import { autofocus, showDialog } from '../lib/focus';
   import { preventRepeatedEnter } from '../lib/hotkeys';
   import { channelLabel } from '../lib/channels';
   import { preserveSuffix } from '../lib/filename';
@@ -17,7 +18,7 @@
     onClose: () => void;
   } = $props();
 
-  let confirm = $state.raw<{ version: string; entry?: TrashEntry } | null>(null);
+  let confirm = $state.raw<{ version: string; entry?: TrashEntry; trigger: HTMLButtonElement } | null>(null);
   let busy = $state(false);
   let notice = $state('');
   const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -27,13 +28,27 @@
     return entry.body?.trim() || entry.filename || 'Untitled post';
   }
 
-  function ask(entry?: TrashEntry) {
+  let closeButton: HTMLButtonElement;
+  let emptyButton = $state<HTMLButtonElement>();
+
+  function cancelConfirmation() {
+    if (!confirm || busy) return;
+    const { trigger, entry } = confirm;
+    confirm = null;
+    void tick().then(() => {
+      if (confirm || busy) return;
+      const target = entry ? trigger : emptyButton;
+      (target?.isConnected ? target : closeButton)?.focus({ preventScroll: true });
+    });
+  }
+
+  function ask(trigger: HTMLButtonElement, entry?: TrashEntry) {
     if (!version) {
       notice = 'Update your hub to delete items permanently.';
       return;
     }
     notice = '';
-    confirm = { version: entry?.deleted_at ?? version, entry };
+    confirm = { trigger, version: entry?.deleted_at ?? version, entry };
   }
 
   $effect(() => {
@@ -42,7 +57,7 @@
     if (!target ? confirm.version !== version || !entries?.length : !entries?.some(entry =>
       entry.kind === target.kind && entry.id === target.id && entry.deleted_at === target.deleted_at
     )) {
-      confirm = null;
+      cancelConfirmation();
       notice = 'Trash changed. Review it before deleting again.';
     }
   });
@@ -64,7 +79,7 @@
 
 <dialog use:showDialog={() => { if (!busy && !confirm) onClose(); }} data-wzyrm-part="trash" aria-label="Recently Deleted"
   oncancel={(event) => {
-    if (busy || confirm) { event.preventDefault(); confirm = null; }
+    if (busy || confirm) { event.preventDefault(); cancelConfirmation(); }
     else onClose();
   }}>
   <div class="contents">
@@ -72,7 +87,7 @@
       <Icon name="trash" size={16} />
       <h2>Recently Deleted</h2>
       {#if entries?.length}<span class="font-mono-meta">{entries.length}</span>{/if}
-      <button class="close" aria-label="Close Recently Deleted" disabled={busy} onclick={onClose}><Icon name="x" size={15} /></button>
+      <button bind:this={closeButton} class="close" aria-label="Close Recently Deleted" disabled={busy} onclick={onClose}><Icon name="x" size={15} /></button>
     </header>
     {#if error || notice}
       <p role="alert">{error || notice} <button disabled={busy} onclick={() => { notice = ''; onRefresh(); }}>Refresh</button></p>
@@ -101,7 +116,7 @@
             <button class="restore" disabled={busy || !!confirm || entry.parent_deleted}
               onclick={() => act(() => onRestore(entry))}>{entry.parent_deleted ? 'Restore post first' : 'Restore'}</button>
             <button class="danger" disabled={busy || !!confirm} title="Delete permanently"
-              aria-label="Delete permanently" onclick={() => ask(entry)}><Icon name="trash" size={14} /></button>
+              aria-label="Delete permanently" onclick={e => ask(e.currentTarget, entry)}><Icon name="trash" size={14} /></button>
           </li>
         {/each}
       </ul>
@@ -109,11 +124,11 @@
         {#if confirm}
           {@const choice = confirm}
           <span>{choice.entry ? `Permanently delete “${label(choice.entry)}”?` : 'Permanently delete everything in Trash?'}</span>
-          <button disabled={busy} onclick={() => confirm = null}>Cancel</button>
+          <button use:autofocus disabled={busy} onclick={cancelConfirmation}>Cancel</button>
           <button class="danger" disabled={busy} onkeydown={preventRepeatedEnter}
             onclick={() => act(() => onPurge(choice.version, choice.entry))}>Delete permanently</button>
         {:else}
-          <button class="danger" disabled={busy} onclick={() => ask()}>Empty Trash</button>
+          <button bind:this={emptyButton} class="danger" disabled={busy} onclick={e => ask(e.currentTarget)}>Empty Trash</button>
         {/if}
       </footer>
     {/if}

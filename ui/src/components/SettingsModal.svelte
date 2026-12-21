@@ -2,6 +2,7 @@
   import { channelLabel } from '../lib/channels';
   import { autofocus, escape, focusNearest, focusPanel, overlayDrag, restoreFocus } from '../lib/focus';
   import { onMount, tick, untrack } from 'svelte';
+  import { unchangedForm } from '../lib/nameForm';
   import { parseTags } from '../lib/tags';
   import { formatShareExpiry, shareLinkUrl, shareReachability } from '../lib/shareReachability';
   import type {
@@ -109,6 +110,7 @@
     autoTagMax = 2,
     autoTagVocabularyOnly = false,
     hotkeys,
+    hotkeyError = '',
     channels = [],
     routingRules = [],
     serverInfo,
@@ -168,6 +170,7 @@
     autoTagMax?: number;
     autoTagVocabularyOnly?: boolean;
     hotkeys: HotkeyMap;
+    hotkeyError?: string;
     channels?: Channel[];
     routingRules?: RoutingRule[];
     serverInfo: ServerInfo | null;
@@ -249,7 +252,7 @@
   let shareRefresh = $state(0);
   let revokeFailed = $state('');
   let revokingShare = $state('');
-  let rules = $state<RoutingRule[]>([]);
+  let rules = $derived(routingRules);
   let devices = $state<PairedDevice[]>([]);
   let requireDevicePairing = $state(false);
   let loadingDevices = $state(false);
@@ -302,6 +305,9 @@
   let ruleActionChannel = $state('');
   let ruleActionTags = $state('');
   let ruleError = $state<string | null>(null);
+  let creatingRule = $state(false);
+  let changingRule = $state('');
+  let ruleActionError = $state('');
 
   let recordingAction = $state<HotkeyActionId | null>(null);
   let pendingConflict = $state<{
@@ -373,10 +379,6 @@
     return () => { disposed = true; unlisten?.(); };
   });
 
-  $effect(() => {
-    rules = routingRules;
-  });
-
   async function refreshDevicesList() {
     loadingDevices = true;
     try {
@@ -409,18 +411,21 @@
       listTokens()
         .then((t) => (tokens = t))
         .catch(() => {});
-      listRoutingRules()
-        .then((r) => {
-          rules = r;
-          onRulesChanged(r);
-        })
-        .catch(() => {});
+      let current = true;
+      const initialRules = untrack(() => routingRules);
+      ruleActionError = '';
+      listRoutingRules().then(list => {
+        if (current && initialRules === routingRules) onRulesChanged(list);
+      }).catch(() => {
+        if (current && initialRules === routingRules) ruleActionError = 'Could not refresh rules. Reopen Settings to try again.';
+      });
 
       if (inTauri) {
         doubleCopyError = '';
         getDoubleCopyEnabled().then((v) => (doubleCopyEnabled = v));
         getHostSettings().then((hs) => (hostSettings = hs));
       }
+      return () => { current = false; };
     }
   });
 
@@ -634,6 +639,7 @@
 
   async function handleCreateRule(e: SubmitEvent) {
     e.preventDefault();
+    if (creatingRule) return;
     ruleError = null;
     const addTags = parseTags(ruleActionTags);
 
@@ -647,6 +653,11 @@
       return;
     }
 
+    const unchanged = unchangedForm(e, () => [
+      ruleName, ruleMatchChannel, ruleMatchKind, ruleMatchDomain, ruleMatchExt,
+      ruleMatchContains, ruleActionChannel, ruleActionTags
+    ]);
+    creatingRule = true;
     try {
       const created = await createRoutingRule({
         name: ruleName.trim() || 'Auto-route rule',
@@ -659,10 +670,8 @@
         action_channel_slug: ruleActionChannel || undefined,
         action_add_tags: addTags
       });
-      rules = rules.some((r) => r.id === created.id)
-        ? rules.map((r) => (r.id === created.id ? created : r))
-        : [...rules, created];
-      onRulesChanged(rules);
+      if (!rules.some(rule => rule.id === created.id)) onRulesChanged([...rules, created]);
+      if (!unchanged()) return;
       ruleName = '';
       ruleMatchChannel = '';
       ruleMatchKind = '';
@@ -673,26 +682,30 @@
       ruleActionTags = '';
     } catch (err) {
       ruleError = err instanceof Error ? err.message : 'Failed to create rule';
+    } finally {
+      creatingRule = false;
     }
   }
 
-  async function handleToggleRule(rule: RoutingRule) {
+  async function changeRule(rule: RoutingRule, remove = false) {
+    if (changingRule) return;
+    changingRule = rule.id;
+    ruleActionError = '';
     try {
-      const updated = await updateRoutingRule(rule.id, { enabled: !rule.enabled });
-      rules = rules.map((r) => (r.id === rule.id ? updated : r));
-      onRulesChanged(rules);
-      ruleError = null;
-    } catch (err) {
-      ruleError = err instanceof Error ? err.message : 'Could not update this rule.';
+      if (remove) {
+        await deleteRoutingRule(rule.id);
+        onRulesChanged(rules.filter(row => row.id !== rule.id));
+      } else {
+        const updated = await updateRoutingRule(rule.id, { enabled: !rule.enabled });
+        onRulesChanged(rules.map(row => row.id === rule.id ? updated : row));
+      }
+    } catch {
+      ruleActionError = remove
+        ? `Could not delete “${rule.name}”.${rule.enabled ? ' Routing may still be active.' : ''} Try again.`
+        : 'Could not update this rule. Try again.';
+    } finally {
+      changingRule = '';
     }
-  }
-
-  async function handleDeleteRule(id: string) {
-    try {
-      await deleteRoutingRule(id);
-      rules = rules.filter((r) => r.id !== id);
-      onRulesChanged(rules);
-    } catch {}
   }
 
   function ruleSummary(r: RoutingRule): string {
@@ -1335,6 +1348,9 @@
               <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Auto-Routing Rules</div>
             </div>
 
+            {#if ruleActionError}
+              <div role="alert" class="text-xs text-[var(--status-danger-ink)]">{ruleActionError}</div>
+            {/if}
             {#if rules.length > 0}
               <div class="space-y-1.5">
                 {#each rules as rule (rule.id)}
@@ -1351,14 +1367,16 @@
                         role="switch"
                         aria-checked={rule.enabled}
                         aria-label={`Toggle rule ${rule.name}`}
-                        onclick={() => handleToggleRule(rule)}
+                        disabled={!!changingRule}
+                        onclick={() => changeRule(rule)}
                         class="switch-track compact cursor-pointer"
                       >
                         <span></span>
                       </button>
                       <button
                         type="button"
-                        onclick={() => handleDeleteRule(rule.id)}
+                        disabled={!!changingRule}
+                        onclick={() => changeRule(rule, true)}
                         class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-soft)] cursor-pointer"
                         aria-label={`Delete rule ${rule.name}`}
                       >
@@ -1455,10 +1473,10 @@
 
               <div class="flex justify-end">
                 <button
-                  type="submit"
+                  type="submit" disabled={creatingRule}
                   class="px-3 py-1.5 rounded-lg bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] font-medium transition cursor-pointer"
                 >
-                  Create Rule
+                  {creatingRule ? 'Creating…' : 'Create Rule'}
                 </button>
               </div>
             </form>
@@ -1849,6 +1867,9 @@
             {onToast}
           />
         {:else if activeTab === 'hotkeys'}
+          {#if hotkeyError}
+            <div role="alert" class="text-xs text-[var(--status-danger-ink)]">{hotkeyError}</div>
+          {/if}
           {#if inTauri}
             <div class="pb-3 border-b border-[var(--border-hairline)]">
               <p class="text-[11.5px] text-[var(--ink-muted)] mb-1">System shortcuts</p>

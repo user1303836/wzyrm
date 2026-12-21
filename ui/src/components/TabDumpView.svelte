@@ -61,6 +61,7 @@
     onDeleteTabs,
     onMutated,
     onSaved,
+    onTagRetry,
     onToast
   }: {
     itemId: string;
@@ -81,6 +82,7 @@
     onDeleteTabs: (tabs: Item[]) => Promise<void>;
     onMutated: () => void;
     onSaved: (item: Item) => void;
+    onTagRetry: (message: string, retry: () => void) => void;
     onToast: (msg: string) => void;
   } = $props();
 
@@ -568,20 +570,20 @@
     }
   }
 
-  async function tagSelection(tags: string[]) {
-    if (!selectedIds.size) return;
+  async function tagSelection(tags: string[], ids = [...selectedIds]) {
+    if (!ids.length) return;
     taggingCount++;
     try {
       const res = await batchItems({
-        item_ids: [...selectedIds],
+        item_ids: ids,
         action: 'tag',
         add_tags: tags
       });
       await loadDump(true);
       onMutated();
       onToast(`Tagged ${res.affected} ${res.affected === 1 ? 'tab' : 'tabs'}`);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Batch tag failed');
+    } catch {
+      onTagRetry('Could not tag selected tabs', () => void tagSelection(tags, ids));
     } finally {
       taggingCount--;
     }
@@ -633,7 +635,7 @@
       await loadDump(true);
       onMutated();
     } catch {
-      onToast('Failed to add tag');
+      onTagRetry('Could not add tags', () => void handleAddSingleTag(it, tags));
     }
   }
 
@@ -642,7 +644,9 @@
       await modifyItemTags(it.id, [], [tagName]);
       await loadDump(true);
       onMutated();
-    } catch {}
+    } catch {
+      onTagRetry('Could not remove tag', () => void handleRemoveSingleTag(it, tagName));
+    }
   }
 
   const groupOptions: { id: GroupMode; label: string }[] = [

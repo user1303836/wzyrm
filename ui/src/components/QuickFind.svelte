@@ -98,6 +98,7 @@
   let moreError = $state(false);
   let wanted = untrack(() => Math.max(initialState?.resultCount ?? 0, quickFindPageSize));
   let loadMore: () => void = () => {};
+  let retrySearch: () => void = () => {};
   let loading = $state(false);
   let indexing = $state(false);
   let recentError = $state(false);
@@ -318,6 +319,16 @@
       }
     }
     let timer = setTimeout(refresh, initialDelay);
+    retrySearch = () => {
+      if (running || signal.aborted || !searchError) return;
+      clearTimeout(timer);
+      held = undefined;
+      pendingJump.cancel();
+      searchError = '';
+      loading = true;
+      input.focus({ preventScroll: true });
+      void refresh();
+    };
     loadMore = () => {
       if (running || loading || !hasMore || signal.aborted) return;
       clearTimeout(timer);
@@ -890,7 +901,7 @@
       return;
     }
     if (panel || (pinning && !menu) || e.target instanceof HTMLVideoElement) return;
-    if (e.target === input ? queryOwnsKey(e, isMacPlatform) : isEditing(e)) return;
+    if (e.target === input ? queryOwnsKey(e, isMacPlatform, menu && !!active) : isEditing(e)) return;
     if (command && key === 'c' && ((e.target === input && input.selectionStart !== input.selectionEnd) || window.getSelection()?.toString())) return;
     if (command && !e.altKey && e.shiftKey && key === 's' && active && !menu) {
       handled();
@@ -949,7 +960,8 @@
       loadMore();
     } else if (e.key === 'Enter' && (e.target === input || e.target === document.body)) {
       handled();
-      if (canWiden) searchEverywhere();
+      if (searchError && !keys.length) retrySearch();
+      else if (canWiden) searchEverywhere();
       else if (searching && waiting && !currentChannel && !results.length) pendingJump.queue();
       else void perform(() => jump(active, currentChannel));
     }
@@ -1238,8 +1250,13 @@
             {/each}
           </div>
         {/each}
-        {#if searchError || (!searching && recentError)}
-          <p class="empty" role="status">{searchError || 'Couldn’t reach the hub. Showing available items.'}</p>
+        {#if searchError}
+          <div class="empty">
+            <p role="status">{searchError}</p>
+            <button type="button" class="widen" onclick={() => retrySearch()}>Retry</button>
+          </div>
+        {:else if !searching && recentError}
+          <p class="empty" role="status">Couldn’t reach the hub. Showing available items.</p>
         {:else if canWiden}
           <div class="empty">
             <p role="status">No matches in this channel.</p>
