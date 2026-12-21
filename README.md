@@ -23,15 +23,13 @@
 
 ## Quick start
 
-**Mac (macOS 13 or later).** [Read the installer](https://wzyrm.com/install.sh). If you trust it, open **Terminal** from Spotlight, paste this line and press **Return**.
+**Mac (macOS 13 or later).** Open **Terminal**, paste this line and press **Return**.
 
 ```sh
-curl -fsSL https://wzyrm.com/install.sh | sh
+curl -fsSL https://github.com/user1303836/wzyrm/releases/latest/download/install.sh | sh
 ```
 
-The script downloads the official GitHub release for your Mac, checks its SHA-256 checksum and installs `/Applications/wzyrm.app` by default. Open **wzyrm** from the Applications folder shown in Terminal.
-
-[Apple silicon and Intel disk images](https://wzyrm.com/#download) are also available. Apple hasn’t notarized wzyrm. If macOS says **“wzyrm” is damaged** or there’s no **Open Anyway** button, [follow the Mac first launch guide](https://wzyrm.com/docs/#first-launch).
+Open **wzyrm** from the Applications folder shown in Terminal. [View the script](https://github.com/user1303836/wzyrm/blob/main/install.sh).
 
 1. Open wzyrm on macOS, Windows or Linux. You spawn in with a single channel `#general`.
 2. Start dumping stuff into `#general` or make new channels. Everything is chronological-- it's like you're using Discord except it's just you and your files.

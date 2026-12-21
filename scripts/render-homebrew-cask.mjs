@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { macDmgChecksums } from './macos-checksums.mjs';
 
 const endpoint = 'https://api.github.com/repos/user1303836/homebrew-tap/contents/Casks/wzyrm.rb';
 const stable = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
@@ -7,22 +8,14 @@ const stable = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
 export function renderCask(tag, checksums) {
   const version = tag.replace(/^v/, '');
   if (!stable.test(version)) throw new Error('Expected a stable version (vX.Y.Z)');
-  const rows = checksums.split(/\r?\n/).map(line => line.trim().split(/[ \t]+/));
-  function digest(arch) {
-    const name = 'wzyrm_' + version + '_' + arch + '.dmg';
-    const matches = rows.filter(([, file]) => file === name || file === '*' + name);
-    if (matches.length !== 1 || matches[0].length !== 2 || !/^[a-f0-9]{64}$/i.test(matches[0][0])) {
-      throw new Error('Missing, duplicate or invalid checksum for ' + name);
-    }
-    return matches[0][0].toLowerCase();
-  }
+  const { arm, intel } = macDmgChecksums(version, checksums);
 
   return `cask "wzyrm" do
   arch arm: "aarch64", intel: "x64"
 
   version "${version}"
-  sha256 arm:   "${digest('aarch64')}",
-         intel: "${digest('x64')}"
+  sha256 arm:   "${arm}",
+         intel: "${intel}"
 
   url "https://github.com/user1303836/wzyrm/releases/download/v#{version}/wzyrm_#{version}_#{arch}.dmg"
   name "wzyrm"

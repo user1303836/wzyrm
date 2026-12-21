@@ -8,20 +8,19 @@ import { Script } from 'node:vm';
 import { docs } from '../pages/docs.mjs';
 import { chapters } from '../pages/guide.mjs';
 import { origin, siteHeader } from '../pages/layout.mjs';
-import { endpoint, fallback, repository } from '../public/assets/releases.js';
+import { endpoint, fallback, fileSize, repository } from '../public/assets/releases.js';
 import { home } from '../scripts/home.mjs';
 
-const macCommand = 'curl -fsSL https://wzyrm.com/install.sh | sh';
+const macCommand = 'curl -fsSL https://github.com/user1303836/wzyrm/releases/latest/download/install.sh | sh';
+const macSource = 'https://github.com/user1303836/wzyrm/blob/main/install.sh';
 
 function checkMacInstaller(markup) {
-  const commands = [...markup.matchAll(/<code\b[^>]*>(curl[^<]*)<\/code>/g)];
+  const commands = [...markup.replaceAll('<wbr>', '').matchAll(/<code\b[^>]*>(curl[^<]*)<\/code>/g)];
   assert.deepEqual(commands.map(match => match[1]), [macCommand]);
-  assert.match(markup, /href="\/install\.sh" target="_blank" rel="noreferrer"/);
-  assert.match(markup, /<button[^>]*aria-label="Copy Mac install command"/);
-  for (const word of ['Terminal', 'Return', 'GitHub', 'SHA-256', '/Applications/wzyrm.app']) {
-    assert.ok(markup.includes(word), word);
-  }
-  assert.doesNotMatch(markup, /xattr -|spctl -|no gatekeeper warning|no pop-?ups/i);
+  assert.ok(markup.includes(`href="${macSource}" target="_blank" rel="noreferrer"`));
+  assert.equal(markup.match(/<button[^>]*aria-label="Copy Mac install command"/g)?.length, 1);
+  assert.match(markup, /terminal/i);
+  assert.doesNotMatch(markup, /type="file"|data-asset="(?:silicon|intel|checksums)"|gatekeeper|open anyway|sha-?256|xattr -|spctl -/i);
 }
 
 test('the site builds a complete homepage from the tracked sources', t => {
@@ -33,7 +32,7 @@ test('the site builds a complete homepage from the tracked sources', t => {
     html.match(/<script type="application\/json" id="payload">(.+)<\/script>/)[1]
   );
   assert.deepEqual(release, fallback);
-  assert.doesNotMatch(html, /<!--(?:styles|symbols|data|siteHeader|infoHead|mac-command|mac-summary|download-version|mac-downloads|other-downloads|anatomy|zone|engine|js)-->|data:video\/|data:audio\//);
+  assert.doesNotMatch(html, /<!--(?:styles|symbols|data|siteHeader|infoHead|mac-command|mac-source|download-version|other-downloads|anatomy|zone|engine|js)-->|data:video\/|data:audio\//);
   assert.ok(html.includes(siteHeader('home')));
   assert.ok(html.includes(siteHeader('info')));
   assert.doesNotMatch(html, /<a\b(?=[^>]*href="\/docs\/)[^>]*target="_blank"/);
@@ -43,17 +42,15 @@ test('the site builds a complete homepage from the tracked sources', t => {
   const downloads = html.match(/<dialog id="downloads"[\s\S]*?<\/dialog>/)[0];
   checkMacInstaller(downloads);
   assert.match(downloads, /id="macStep" role="status"/);
+  assert.doesNotMatch(downloads, /\.dmg|macInstall|#first-launch/i);
   assert.ok(downloads.includes(`direct downloads <span data-release>${fallback.tag}</span>`));
-  assert.match(downloads, /damaged[\s\S]*Open Anyway is missing/);
-  assert.match(downloads, /href="\/docs\/#first-launch"/);
-  assert.deepEqual([...downloads.matchAll(/data-asset="(\w+)"/g)].map(match => match[1]),
-    ['silicon', 'intel', 'windows', 'linux', 'deb', 'android', 'extension']);
-  for (const id of ['silicon', 'intel']) {
-    assert.ok(downloads.indexOf(macCommand) < downloads.indexOf(`data-asset="${id}"`));
-    assert.ok(downloads.includes(`data-asset="${id}" href="${fallback.assets[id].url}"`));
-    assert.ok(downloads.includes(`data-size="${id}"`));
+  const otherPlatforms = ['windows', 'linux', 'deb', 'android', 'extension'];
+  assert.deepEqual([...downloads.matchAll(/data-asset="(\w+)"/g)].map(match => match[1]), otherPlatforms);
+  for (const id of otherPlatforms) {
+    const { url, size } = fallback.assets[id];
+    assert.ok(downloads.includes(`data-asset="${id}" href="${url}" target="_blank" rel="noreferrer"`));
+    assert.ok(downloads.includes(`data-size="${id}">${fileSize(size)}</span>`));
   }
-  assert.equal(downloads.match(/aria-describedby="macInstall"/g).length, 2);
   for (const [, id] of html.matchAll(/href="\/docs\/#([\w-]+)"/g)) {
     assert.ok(guide.includes(`id="${id}"`), 'Missing docs destination ' + id);
   }
@@ -92,25 +89,20 @@ test('the Mac tab and the first-launch bookmark each offer a copyable installer'
   checkMacInstaller(mac);
   checkMacInstaller(launch);
   assert.match(mac, /macOS 13/);
-  assert.match(mac, /href="#first-launch"/);
-  for (const id of ['silicon', 'intel']) {
-    assert.ok(mac.includes(`data-asset="${id}" href="${fallback.assets[id].url}"`));
+  assert.doesNotMatch(mac, /\.dmg/);
+  assert.match(launch, /id="mac-installer"[\s\S]*data-copy[\s\S]*\.dmg/);
+  assert.ok(launch.includes(`href="${repository}/releases/latest"`));
+  for (const id of ['windows', 'msi', 'linux', 'deb', 'android', 'extension']) {
+    assert.ok(guide.includes(`data-asset="${id}" href="${fallback.assets[id].url}"`));
   }
-  assert.match(launch, /is damaged[\s\S]*Move to Trash[\s\S]*App Store/);
-  assert.match(launch, /No Open Anyway button[\s\S]*href="#mac-installer"[\s\S]*id="mac-installer"/);
-  assert.match(launch, /could not verify[\s\S]*Done[\s\S]*Privacy &amp; Security[\s\S]*Open Anyway/);
-  assert.match(launch, /will damage your computer[\s\S]*malware detected/i);
-  assert.match(launch, /type="file" id="mac-image" accept="\.dmg"/);
-  assert.ok(launch.includes(`data-asset="checksums" href="${fallback.assets.checksums.url}"`));
 });
 
-test('the README and setup guide use the same inspectable Mac installer', () => {
-  for (const path of ['README.md', 'docs/GETTING_STARTED.md']) {
+test('public instructions use the same GitHub installer and source link', () => {
+  for (const path of ['README.md', 'docs/GETTING_STARTED.md', 'docs/RELEASING.md', 'install.sh', '.github/workflows/release.yml']) {
     const text = readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
-    assert.ok(text.includes('\n' + macCommand + '\n'), path);
-    assert.ok(text.includes('](https://wzyrm.com/install.sh)'), path);
-    assert.ok(text.includes('https://wzyrm.com/docs/#first-launch'), path);
-    assert.match(text, /SHA-256.*\/Applications\/wzyrm\.app/);
+    assert.ok(text.includes(macCommand), path);
+    assert.ok(text.includes(macSource), path);
+    assert.doesNotMatch(text, /curl -fsSL https:\/\/wzyrm\.com\/install\.sh/);
   }
 });
 

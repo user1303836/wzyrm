@@ -29,22 +29,15 @@ Prefer building from source? Run `make build-desktop` or `make dev-desktop`. For
 
 ### Mac first launch
 
-The bundled hub needs macOS 13 or later. [Read the installer](https://wzyrm.com/install.sh). If you trust it, press **Command–Space**, type **Terminal** and press **Return**. Paste this line and press **Return** again.
+On macOS 13 or later, open **Terminal** from Spotlight, paste this line and press **Return**.
 
 ```sh
-curl -fsSL https://wzyrm.com/install.sh | sh
+curl -fsSL https://github.com/user1303836/wzyrm/releases/latest/download/install.sh | sh
 ```
 
-The script downloads the official GitHub release for your Mac, checks its SHA-256 checksum against `SHA256SUMS.txt` and installs `/Applications/wzyrm.app` by default. If needed, it uses your personal Applications folder (`~/Applications`). Open **wzyrm** from the Applications folder shown in Terminal.
+Open **wzyrm** from the Applications folder shown in Terminal. [View the script](https://github.com/user1303836/wzyrm/blob/main/install.sh).
 
-**Prefer a disk image?** Check **About This Mac**. [Download the disk image](https://wzyrm.com/#download) for Apple silicon (`aarch64`) or Intel (`x64`). Open the `.dmg`, drag **wzyrm** to **Applications** and open it there. The `.app.tar.gz` files are for the in-app updater.
-
-wzyrm has no Apple Developer ID or Apple notarization. If macOS blocks a browser download, read the message above the buttons.
-
-- **“wzyrm” is damaged and can’t be opened.** Choose **Move to Trash** for that copy. [Check your original disk image](https://wzyrm.com/docs/#first-launch). If it matches, [report the alert](https://github.com/user1303836/wzyrm/issues) with the filename, macOS version and chip.
-- **No Open Anyway button?** Leave the two App Store options unchanged. On a managed Mac, ask your administrator. For a fresh copy on your own Mac, [review the Terminal installer](https://wzyrm.com/docs/#mac-installer).
-- **Apple could not verify wzyrm.** Choose **Done**. If you trust the source and the disk image matches, find wzyrm under **System Settings → Privacy & Security**. Choose **Open** if shown, then **Open Anyway** if offered. [Apple allows about an hour](https://support.apple.com/guide/mac-help/mh40617/mac) after the launch attempt.
-- **“Will damage your computer” or malware detected.** Don’t install or open the app. See [Apple’s guide to Mac security alerts](https://support.apple.com/en-us/102445).
+Already downloaded a `.dmg` from [GitHub Releases](https://github.com/user1303836/wzyrm/releases/latest)? Open it and drag **wzyrm** to **Applications**. If macOS reports damage or malware, stop.
 
 ### Updates
 

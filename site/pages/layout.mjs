@@ -1,13 +1,17 @@
 import { icon, symbols } from './icons.mjs';
-import { endpoint, fallback, repository } from '../public/assets/releases.js';
+import { endpoint, fallback, latest, repository } from '../public/assets/releases.js';
 
 export const origin = 'https://wzyrm.com';
-export const macInstallCommand = `curl -fsSL ${origin}/install.sh | sh`;
-export const macInstallSummary = 'The script downloads the official GitHub release for your Mac, checks its SHA-256 checksum and installs <code>/Applications/wzyrm.app</code> by default.';
+export const macInstallCommand = `curl -fsSL ${latest}/download/install.sh | sh`;
+export const macScriptSource = `${repository}/blob/main/install.sh`;
 export const discord = 'https://discord.gg/DuWtv3BrwX';
 
 export function escapeHTML(value) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+}
+
+export function commandHTML(text) {
+  return escapeHTML(text).replace(/https:\/\/\S+/g, url => url.replaceAll(/(\w)\//g, '$1/<wbr>'));
 }
 
 export const enterLabel = '<span data-key="Return" data-ctrl="Enter">Enter</span>';

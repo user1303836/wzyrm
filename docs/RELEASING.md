@@ -29,20 +29,30 @@
    git push origin main v0.2.0
    ```
 5. **Verify the GitHub Actions release:**
-   Watch `.github/workflows/release.yml` in the **Actions** tab (or `gh run watch`). Once all matrix jobs finish, `publish` attaches `SHA256SUMS.txt` and promotes the draft release to public.
+   Watch `.github/workflows/release.yml` in the **Actions** tab (or `gh run watch`). Once all matrix jobs finish, `publish` stamps the [Mac Terminal installer](#mac-terminal-installer), attaches `install.sh` and `SHA256SUMS.txt` with the other assets and promotes the draft release to public.
 6. **Update the website (`site/`) release catalog and deploy:**
-   Once `vX.Y.Z` is public on GitHub Releases, fetch the exact uploaded asset sizes and update the website's static fallback catalog so offline/rate-limited visitors and initial HTML links point directly to the new release:
+   Once the stable release is public, run these commands from the repository root with the new tag. Verify that the latest installer matches the tagged asset before deploying.
    ```bash
-   gh api repos/user1303836/wzyrm/releases/tags/vX.Y.Z --jq '.assets[] | [.name, .size, .digest] | @tsv'
+   tag=vX.Y.Z
+   dir=$(mktemp -d)
+   gh api "repos/user1303836/wzyrm/releases/tags/$tag" --jq '.assets[] | [.name, .size, .digest] | @tsv'
+   gh release download "$tag" --pattern SHA256SUMS.txt --pattern install.sh --dir "$dir"
+   node scripts/stamp-macos-installer.mjs "$tag" "$dir/SHA256SUMS.txt" "$dir/expected.sh"
+   cmp "$dir/expected.sh" "$dir/install.sh"
+   curl -fsSL https://github.com/user1303836/wzyrm/releases/latest/download/install.sh -o "$dir/latest.sh"
+   cmp "$dir/latest.sh" "$dir/install.sh"
    ```
    - Update `site/public/assets/releases.js`: bump `fallback = catalog('X.Y.Z')` and update the 9 exact byte counts in `bytes` (`silicon`, `intel`, `windows`, `msi`, `linux`, `deb`, `android`, `extension`, `checksums`).
-   - Copy the two published DMG SHA-256 digests without the `sha256:` prefix into the matching `fallback.assets` entries. Check both against `SHA256SUMS.txt`. The Mac guide uses them for a local file check even when the GitHub API is unavailable.
-   - Set `release=X.Y.Z` (no leading `v`), `arm_sha` (aarch64) and `intel_sha` (x64) in `site/public/install.sh` to match. The site build rejects inconsistent pins.
+   - Check the two published DMG SHA-256 digests against `SHA256SUMS.txt`. Copy them without the `sha256:` prefix into the matching `fallback.assets` entries.
+   - Sync `release=X.Y.Z` (no `v`), `arm_sha` (aarch64) and `intel_sha` (x64) in root `install.sh` with the verified release copy. Review the diff and run `cmp install.sh "$dir/install.sh"`. The site build rejects any pin that differs from `site/public/assets/releases.js`.
    - Update `site/test/release.mjs` (version, asset sizes and both DMG digests) and `site/test/releases.test.mjs` (static fallback tag, floor checks, and mock release assertions).
    - Confirm `site/package.json` matches `X.Y.Z` (already bumped by `./scripts/bump-version.sh`).
    - Verify and rebuild the website, then commit and redeploy (`site/` on Cloudflare Workers):
      ```bash
+     sh -n install.sh
+     node --test scripts/test-macos-installer.mjs scripts/test-homebrew-cask.mjs scripts/test-updater-manifest.mjs
      npm --prefix site test && npm --prefix site run build
+     cmp install.sh site/dist/install.sh
      ```
 
 > **Manual re-run:** You can also trigger `.github/workflows/release.yml` from **Actions -> Release -> Run workflow** with an existing tag (`vX.Y.Z`).
@@ -53,6 +63,7 @@
 
 | Artifact | Platform |
 | :--- | :--- |
+| `install.sh` | macOS 13+ Terminal installer, pinned to both DMGs for this release |
 | `wzyrm_X.Y.Z_aarch64.dmg` / `wzyrm_X.Y.Z_x64.dmg` | macOS Desktop (Apple Silicon / Intel, bundles `wzyrmd`) |
 | `wzyrm_X.Y.Z_x64-setup.exe` / `wzyrm_X.Y.Z_x64_en-US.msi` | Windows x64 Desktop (bundles `wzyrmd.exe`) |
 | `wzyrm_X.Y.Z_amd64.deb` / `wzyrm_X.Y.Z_amd64.AppImage` | Linux x64 Desktop (bundles `wzyrmd`) |
@@ -62,7 +73,7 @@
 | `wzyrm-android-vX.Y.Z.apk` | Sideloadable Android APK (API 29–35 / Galaxy S25) |
 | `wzyrm-browser-extension-vX.Y.Z.zip` | Unpacked MV3 browser extension |
 | `ghcr.io/user1303836/wzyrm:vX.Y.Z` / `:latest` | Multi-arch Docker NAS image (`linux/amd64`, `linux/arm64`) |
-| `SHA256SUMS.txt` | SHA-256 checksums for every other release asset, including `latest.json` |
+| `SHA256SUMS.txt` | SHA-256 checksums for every other release asset, including `install.sh` and `latest.json` when present |
 
 ### macOS distribution
 
@@ -89,7 +100,17 @@ Test browser downloads separately on a clean Mac or VM with normal Gatekeeper se
 
 ### Mac Terminal installer
 
-`site/public/install.sh` installs the stable release pinned in the site catalog. It checks the published checksum list and the downloaded DMG against the pin, verifies the mounted app and staged copy, and stops on quarantine or a failed Gatekeeper scan. These checks depend on a trusted installer. Review the script from a trusted revision before running it. A checksum or an ad-hoc signature alone cannot identify the publisher.
+The public command installs the latest stable release.
+
+```sh
+curl -fsSL https://github.com/user1303836/wzyrm/releases/latest/download/install.sh | sh
+```
+
+The [root script](https://github.com/user1303836/wzyrm/blob/main/install.sh) is the single source. On every tag, the `publish` job in `.github/workflows/release.yml` checks both verified Mac builds and generates `SHA256SUMS.txt`. It runs `scripts/stamp-macos-installer.mjs` with the tag and that list to write `all-assets/install.sh`. Missing, duplicate or malformed DMG digests and a failed `sh -n` stop publication. The job appends the stamped script’s own checksum to the list, then uploads both files with the release assets. It leaves the checkout unchanged.
+
+After a stable release, sync the three root pins and the site catalog in step 6. The build copies the checked script to `site/dist/install.sh` so existing `wzyrm.com/install.sh` commands still work. Prereleases have their own tagged installer and stay off the stable site.
+
+Review the script from a trusted revision before running it. It checks the published checksum list and the downloaded DMG against the pin, verifies the mounted app and staged copy, and stops on quarantine or a failed Gatekeeper scan. A checksum or an ad-hoc signature alone cannot identify the publisher.
 
 The installer never launches an app, requests a password or changes security settings. It uses a writable system Applications folder or falls back to the user's Applications folder. Set `WZYRM_INSTALL_DIR` to an absolute path to choose a folder explicitly. Quit both the app and its bundled hub before updating. To select a different stable version, set both `WZYRM_VERSION` and its independently verified, architecture-specific `WZYRM_SHA256` (64 lowercase hex digits). An explicit version can downgrade an existing installation.
 

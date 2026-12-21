@@ -8,9 +8,10 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { stampInstaller } from '../../scripts/stamp-macos-installer.mjs';
 import { fallback } from '../public/assets/releases.js';
 
-const installer = readFileSync(new URL('../public/install.sh', import.meta.url), 'utf8');
+const installer = readFileSync(new URL('../../install.sh', import.meta.url), 'utf8');
 const command = readFileSync(new URL('./fixtures/install-command.sh', import.meta.url), 'utf8');
 const release = fallback.tag.slice(1);
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -59,10 +60,9 @@ function lab(t, version = release) {
   writeFileSync(manifest, [row, digest(intel).toUpperCase() + ' *' + intel, ''].join('\r\n'));
 
   // Substitute the system paths only in the test process. The public script never accepts a tool directory.
-  const script = installer.replace('export PATH=/', 'export PATH="$LAB/bin":/')
-    .replace('system_apps=/Applications', 'system_apps="$LAB/system"')
-    .replace(fallback.assets.silicon.sha256, digest(arm))
-    .replace(fallback.assets.intel.sha256, digest(intel));
+  const template = installer.replace('export PATH=/', 'export PATH="$LAB/bin":/')
+    .replace('system_apps=/Applications', 'system_apps="$LAB/system"');
+  const script = stampInstaller(template, version, read(manifest));
   assert.ok(script.includes('system_apps="$LAB/system"') && script.includes('export PATH="$LAB/bin":/'));
   function run(env = {}, input = script) {
     const result = spawnSync('/bin/sh', ['-s'], {
@@ -85,7 +85,7 @@ function lab(t, version = release) {
     assert.deepEqual(readdirSync(tmp), []);
     assert.deepEqual(readdirSync(dest).filter(file => file.startsWith('.wzyrm-install')), []);
   }
-  return { run, previous, clean, script, path, dest, target, bin, plist, source, manifest, arm, row };
+  return { run, previous, clean, template, script, path, dest, target, bin, plist, source, manifest, arm, row };
 }
 
 for (const [system, cpu, translated, modern, expected] of [
@@ -137,9 +137,24 @@ test('an explicit path stays literal, including quotes and shell metacharacters,
 
 test('an explicitly chosen version requires its own matching trusted pin', t => {
   const f = lab(t, '9.3.7');
-  const r = f.run({ WZYRM_VERSION: 'v9.3.7', WZYRM_SHA256: digest(f.arm) });
+  const r = f.run({ WZYRM_VERSION: 'v9.3.7', WZYRM_SHA256: digest(f.arm) }, f.template);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /Installed wzyrm v9\.3\.7/);
+  f.clean();
+});
+
+test('a stamped prerelease installs its own DMG but cannot silently replace the stable version', t => {
+  const version = '1.2.3-rc.1';
+  const f = lab(t, version);
+  f.previous();
+  writeFileSync(join(f.target, 'Contents/Info.plist'), f.plist.replace(version, '1.2.3'));
+  const blocked = f.run();
+  assert.equal(blocked.status, 1);
+  assert.doesNotMatch(blocked.calls, /curl /);
+  assert.equal(read(join(f.target, 'old')), 'previous');
+  const explicit = f.run({ WZYRM_VERSION: version });
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.ok(explicit.stdout.includes('Installed wzyrm v' + version));
   f.clean();
 });
 

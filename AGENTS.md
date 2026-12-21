@@ -95,7 +95,8 @@ Read [docs/UI_DESIGN_GUIDE.md](docs/UI_DESIGN_GUIDE.md) before editing anything 
 
 ### Release & Website Sync (`site/`)
 * **Keep `site/` in lockstep on every release:** Whenever deploying or publishing a new `wzyrm` release (`vX.Y.Z`), update `site/package.json` via `./scripts/bump-version.sh` and—**once the GitHub Release assets are published**—update the website's bundled release fallback catalog and exact asset byte sizes in `site/public/assets/releases.js` (`fallback = catalog('X.Y.Z')` and `bytes`), sync the test fixtures/assertions in `site/test/release.mjs` and `site/test/releases.test.mjs`, verify with `npm --prefix site test && npm --prefix site run build`, and redeploy `site/`. Never leave `site/` pointing at a stale fallback version after a release.
-* Check both Mac DMG digests against the published `SHA256SUMS.txt`. Keep `release`, `arm_sha` and `intel_sha` in `site/public/install.sh` in sync with the catalog before building the site.
+* Keep the canonical `install.sh` at the repository root. On every GitHub Release, `.github/workflows/release.yml` runs `scripts/stamp-macos-installer.mjs` to pin the tag and both verified Mac DMG digests in an upload copy, adds its checksum to `SHA256SUMS.txt` and attaches `install.sh` to the release.
+* After each stable release, verify both DMG digests against the published `SHA256SUMS.txt`. Sync `release`, `arm_sha` (aarch64) and `intel_sha` (x64) in root `install.sh` with the GitHub Release installer and `site/public/assets/releases.js`. Before deploying, verify the latest GitHub installer URL works. The build checks all three pins and copies the script to `site/dist/install.sh` for existing links.
 
 ### Go Backend (`internal/`, `cmd/`)
 * **Zero-CGO purity:** Keep `wzyrmd` and `wzyrm` pure Go (`modernc.org/sqlite`). Heavy optional tooling (ffmpeg, OCR, visual embeddings) runs out-of-process with graceful degradation.

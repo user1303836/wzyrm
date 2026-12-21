@@ -1,4 +1,4 @@
-import { assetLink, discord, enterKey, escapeHTML, macInstallCommand, macInstallSummary, shortcut } from './layout.mjs';
+import { assetLink, commandHTML, discord, enterKey, escapeHTML, macInstallCommand, macScriptSource, shortcut } from './layout.mjs';
 import { icon } from './icons.mjs';
 import { fallback, latest, repository } from '../public/assets/releases.js';
 
@@ -9,7 +9,7 @@ function copy(label) {
 }
 
 function command(text, label = 'command') {
-  return `<div class="command"><pre><code>${escapeHTML(text)}</code></pre>${copy(label)}</div>`;
+  return `<div class="command"><pre><code>${commandHTML(text)}</code></pre>${copy(label)}</div>`;
 }
 
 function queries(rows) {
@@ -23,9 +23,10 @@ function topic(id, title, body, keywords = '') {
   return { id, title, body, keywords };
 }
 
-const installMac = command(macInstallCommand, 'Mac install command');
-const macScript = '<a href="/install.sh" target="_blank" rel="noreferrer">install.sh</a>';
-const openMac = 'Open <strong>wzyrm</strong> from the Applications folder shown in Terminal.';
+const installMac = `<p>On macOS 13 or later, paste this into <strong>Terminal</strong> and press <strong>Return</strong>.</p>
+        ${command(macInstallCommand, 'Mac install command')}
+        <p>Open <strong>wzyrm</strong> from the Applications folder shown in Terminal.</p>
+        <p class="note"><a href="${macScriptSource}" target="_blank" rel="noreferrer">view script</a></p>`;
 
 const quickStart = {
   id: 'quick-start', title: 'Quick start', icon: 'download', keywords: 'getting started setup first time',
@@ -37,17 +38,7 @@ const quickStart = {
       </div>
       <div class="platform" id="mac" data-keywords="m1 m2 m3 m4 arm64 x64 curl install.sh">
         <h4>Mac</h4>
-        <p>On macOS 13 or later, press <kbd>Command–Space</kbd> and open <strong>Terminal</strong>.
-        Read ${macScript}. If you trust it, paste this line and press <strong>Return</strong>.</p>
         ${installMac}
-        <p>${macInstallSummary} If needed, it uses your personal Applications folder (<code>~/Applications</code>).
-        ${openMac}</p>
-        <p><strong>Prefer a disk image?</strong> Check <strong>About This Mac</strong> and choose
-        ${assetLink('silicon', 'Apple silicon')} for an Apple chip or ${assetLink('intel', 'Intel')} for an Intel processor.
-        Open the <code>.dmg</code>, drag <strong>wzyrm</strong> to <strong>Applications</strong> and open it there.
-        The <code>.app.tar.gz</code> files are for the in-app updater.</p>
-        <p class="note">Apple hasn’t notarized wzyrm. If macOS blocks a browser download, follow the
-        <a href="#first-launch">Mac first launch steps</a>.</p>
       </div>
       <div class="platform" id="windows" data-keywords="exe pc smartscreen">
         <h4>Windows</h4>
@@ -70,34 +61,10 @@ const quickStart = {
       <p>Switch apps. Press ${shortcut('Shift K')} for Quick Find.
       Type <strong>side&nbsp;B</strong> and drag the screenshot into place.</p>`, 'find it later global search finding saved files'),
     topic('first-launch', 'Mac first launch', `
-      <p>wzyrm has no Apple Developer ID or notarization. Check the exact message.
-      Different alerts can show the same buttons.</p>
-      <p><strong>“wzyrm” is damaged and can’t be opened.</strong> Choose <strong>Move to Trash</strong> for that copy.
-      Check the original disk image below. If it matches, <a href="${repository}/issues">report the alert</a>
-      with the filename, macOS version and chip.</p>
-      <p><strong>No Open Anyway button?</strong> Leave the two App Store options unchanged.
-      On a managed Mac, ask your administrator. For a fresh copy on your own Mac,
-      <a href="#mac-installer">review the Terminal installer</a>.</p>
-      <div id="mac-check" hidden>
-        <p><label for="mac-image"><strong>Check your <span data-release>${fallback.tag}</span> disk image</strong></label></p>
-        <p class="note" id="mac-check-help">Choose your <code>.dmg</code> to compare its SHA-256 checksum with the release.
-        The file stays on your Mac.</p>
-        <input type="file" id="mac-image" accept=".dmg" aria-describedby="mac-check-help">
-        <p class="note" role="status"></p>
-      </div>
-      <p class="note">See ${assetLink('checksums', 'SHA256SUMS.txt')} for the published checksums.</p>
-      <p><strong>Apple could not verify wzyrm.</strong> Click <strong>Done</strong>. If you trust the source and the
-      disk image matches, find wzyrm in <strong>System Settings → Privacy &amp; Security</strong>.
-      Click <strong>Open</strong> if shown, then <strong>Open Anyway</strong> if offered.
-      <a href="https://support.apple.com/guide/mac-help/mh40617/mac">Apple allows about an hour</a> after the launch attempt.</p>
-      <p><strong>“Will damage your computer” or malware detected.</strong> Don’t install or open the app.
-      See <a href="https://support.apple.com/en-us/102445">Apple’s guide to Mac security alerts</a>.</p>
-      <h4 id="mac-installer" tabindex="-1">Install from Terminal</h4>
-      <p>On macOS 13 or later, read ${macScript}. If you trust it, open <strong>Terminal</strong>
-      from Spotlight, paste this line and press <strong>Return</strong>.</p>
-      ${installMac}
-      <p class="note">${macInstallSummary} ${openMac}</p>`,
-    'mac version gatekeeper damaged you should move it to the trash unverified developer unsigned checksums notarization cannot opened open anyway missing quarantine allow applications downloaded from app store and identified developers')
+      <div id="mac-installer" tabindex="-1">${installMac}</div>
+      <p class="note">Downloaded a <code>.dmg</code> from <a href="${latest}">GitHub Releases</a>?
+      Open it and drag wzyrm to Applications. Stop if macOS reports damage or malware.</p>`,
+    'mac install terminal disk image apple silicon intel')
   ]
 };
 
