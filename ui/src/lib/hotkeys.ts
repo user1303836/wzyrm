@@ -170,7 +170,7 @@ export function mergeHotkeys(override?: Partial<Record<string, unknown>> | null)
   if (!override || typeof override !== 'object') return out;
   for (const def of HOTKEY_DEFS) {
     const val = override[def.id];
-    if (typeof val === 'string' && val.trim().length > 0) {
+    if (typeof val === 'string' && (val === '' || val.trim().length > 0)) {
       out[def.id] = normalizeComboString(val);
     }
   }

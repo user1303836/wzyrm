@@ -588,8 +588,8 @@
     {/if}
     {#if !att.source_offline && !cropping}{@render drag(att, 'Drag')}{/if}
     {#if browsing}
-      <button type="button" title={`Add to Shelf (${formatComboDisplay(shelfCombo)})`} aria-label="Add to Shelf"
-        aria-keyshortcuts={shelfCombo.replace('Mod+', isMacPlatform ? 'Meta+' : 'Control+')} onclick={() => onShelf(entry.item, att, tell)}>
+      <button type="button" title={shelfCombo ? `Add to Shelf (${formatComboDisplay(shelfCombo)})` : 'Add to Shelf'} aria-label="Add to Shelf"
+        aria-keyshortcuts={shelfCombo.replace('Mod+', isMacPlatform ? 'Meta+' : 'Control+') || undefined} onclick={() => onShelf(entry.item, att, tell)}>
         <Icon name="layers" size={16} />
       </button>
     {/if}

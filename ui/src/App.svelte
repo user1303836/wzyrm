@@ -6179,8 +6179,10 @@
     <Icon name="search" size={15} />
     <div role="status">
       <strong>{globalFind ? 'Find this again from any app' : 'Find this again in Quick Find'}</strong>
-      <p>Press <kbd>{globalFind || formatComboDisplay(hotkeys.quick_find)}</kbd>
-        {globalFind ? 'and drag it straight into your work.' : 'to find anything instantly.'}</p>
+      {#if globalFind || hotkeys.quick_find}
+        <p>Press <kbd>{globalFind || formatComboDisplay(hotkeys.quick_find)}</kbd>
+          {globalFind ? 'and drag it straight into your work.' : 'to find anything instantly.'}</p>
+      {/if}
     </div>
     <button type="button" aria-label="Dismiss Quick Find hint" onclick={() => recallId = undefined}>
       <Icon name="x" size={14} />

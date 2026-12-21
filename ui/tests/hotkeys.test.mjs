@@ -14,6 +14,18 @@ const key = (key, options = {}) => ({
   key, target: editor, altKey: false, shiftKey: false, metaKey: false, ctrlKey: false, ...options
 });
 
+test('reassignment survives preference round trips without restoring the old owner', () => {
+  const saved = { ...defaultHotkeyMap(), quick_find: '', channel_find: 'Cmd+K', quick_capture_channel: '' };
+  const keys = mergeHotkeys(JSON.parse(JSON.stringify(saved)));
+  const chord = key('k', { target: button, metaKey: true });
+  assert.equal(matchesHotkey(chord, keys.quick_find), false);
+  assert.equal(matchesHotkey(chord, keys.channel_find), true);
+  assert.equal(keys.quick_capture_channel, '');
+  assert.equal(mergeHotkeys({ quick_find: '   ' }).quick_find, 'Mod+K');
+  assert.equal(mergeHotkeys({ quick_find: null }).quick_find, 'Mod+K');
+  assert.equal(mergeHotkeys({}).quick_find, 'Mod+K');
+});
+
 test('IME confirmation and cancellation never submit, dismiss, record or navigate', () => {
   for (const stage of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
     const enter = key('Enter', stage);

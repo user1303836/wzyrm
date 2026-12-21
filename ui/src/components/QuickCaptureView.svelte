@@ -58,7 +58,7 @@
   let pickerInputEl: HTMLInputElement | undefined = $state();
 
   const inTauri = isTauri();
-  const channelHotkey = $derived(hotkeys.quick_capture_channel || 'Mod+J');
+  const channelHotkey = $derived(hotkeys.quick_capture_channel);
 
   function replaceChannels(next: Channel[], merged?: ChannelMergedEvent) {
     if (merged) channelRedirects = mergeChannelRedirects(channelRedirects, merged);
@@ -550,7 +550,7 @@
         aria-haspopup="listbox"
         aria-expanded={pickerOpen}
         aria-label="Switch target channel"
-        title={`Switch channel (${formatComboDisplay(channelHotkey)})`}
+        title={channelHotkey ? `Switch channel (${formatComboDisplay(channelHotkey)})` : 'Switch channel'}
         class={`inline-flex min-w-0 items-center gap-1 font-mono-meta text-[11.5px] font-medium px-2 py-0.5 rounded-md border transition cursor-pointer ${
           pickerOpen
             ? 'bg-[var(--bg-selected)] border-[var(--accent-border)] text-[var(--ink-primary)]'
@@ -719,7 +719,7 @@
         }}
       />
       <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
-        {formatComboDisplay(channelHotkey)} channel · ↵ Save · Esc Hide
+        {#if channelHotkey}{formatComboDisplay(channelHotkey)} channel · {/if}Enter Save · Esc Hide
       </span>
     </div>
 

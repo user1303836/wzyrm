@@ -764,9 +764,7 @@
         <Icon name="search" size={16} />
         <span class="truncate">Quick Find</span>
       </span>
-      <kbd>
-        {formatComboDisplay(quickFindCombo)}
-      </kbd>
+      {#if quickFindCombo}<kbd>{formatComboDisplay(quickFindCombo)}</kbd>{/if}
     </button>
   </div>
 
@@ -1082,9 +1080,7 @@
         <Icon name="settings" size={16} class="text-[var(--ink-muted)]" />
         <span>Settings</span>
       </span>
-      <kbd>
-        {formatComboDisplay(settingsCombo)}
-      </kbd>
+      {#if settingsCombo}<kbd>{formatComboDisplay(settingsCombo)}</kbd>{/if}
     </button>
   </div>
 </aside>
