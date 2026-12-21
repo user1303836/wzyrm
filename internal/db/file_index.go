@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/user1303836/wzyrm/internal/model"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
 )
@@ -31,15 +32,6 @@ func (d *DB) migrateFileIndex(ctx context.Context) error {
 		return err
 	}
 	return tx.Commit()
-}
-
-func fileExtension(filename string) string {
-	base := strings.TrimSpace(filename)
-	base = base[strings.LastIndexAny(base, `/\`)+1:]
-	if dot := strings.LastIndexByte(base, '.'); dot > 0 {
-		return strings.ToLower(base[dot+1:])
-	}
-	return ""
 }
 
 // Only index live files. The item index lifecycle also covers trash, tag changes and snapshot restore.
@@ -76,7 +68,7 @@ func indexFiles(ctx context.Context, tx *sql.Tx, condition string, args ...any) 
 			&body, &itemMeta, &extracted, &fileTags, &postTags); err != nil {
 			return err
 		}
-		ext := fileExtension(name)
+		ext := model.FileExtension(name)
 		var meta map[string]any
 		if (kind == "audio" || ext == "") && metadata != "{}" {
 			_ = json.Unmarshal([]byte(metadata), &meta)

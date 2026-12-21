@@ -46,6 +46,20 @@ export function moreLikeThisAction(onSelect: ContextMenuAction['onSelect']): Con
   return { kind: 'action', id: 'more-like-this', icon: 'image', label: 'More like this', onSelect };
 }
 
+export function renameFileAction(event: MouseEvent, open: () => void): ContextMenuAction {
+  const anchor = event.currentTarget;
+  const focusable = 'button:enabled, a[href], [tabindex]';
+  const trigger = (event.target instanceof Element && event.target.closest<HTMLElement>(focusable))
+    || (anchor instanceof HTMLElement && anchor.querySelector<HTMLElement>(focusable));
+  return {
+    kind: 'action', id: 'rename-file', label: 'Rename file…', icon: 'pencil',
+    onSelect: () => {
+      if (trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
+      open();
+    }
+  };
+}
+
 export interface ContextMenuState {
   open: boolean;
   anchor?: Element;

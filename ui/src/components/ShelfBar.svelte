@@ -4,6 +4,7 @@
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import { saveCaptures } from '../lib/capture';
   import { channelLabel, channelIndex, permanentDestination } from '../lib/channels';
+  import { subscribeContextMenu } from '../lib/contextMenu';
   import { copyFeedback } from '../lib/copyFeedback';
   import { cachedFileIconsOnly } from '../lib/fileIcons';
   import { rovingList } from '../lib/focus';
@@ -31,10 +32,11 @@
   import ShelfPopover from './ShelfPopover.svelte';
   import ShelfSend from './ShelfSend.svelte';
   import ShelfTrack from './ShelfTrack.svelte';
+  import RenameAttachment from './RenameAttachment.svelte';
   import WorkspaceExport from './WorkspaceExport.svelte';
 
   let { shelf, channels, channelRedirects, status, connected = false, detached = false, onNotify, onPosted, onRemoved,
-    onReveal, onClose, getItems, pending = $bindable(0), extraHeight = $bindable(0) }: {
+    onReveal, onClose, onRenameAttachment, getItems, pending = $bindable(0), extraHeight = $bindable(0) }: {
     shelf: ShelfStore;
     channels: Channel[];
     channelRedirects?: ChannelRedirects;
@@ -45,6 +47,7 @@
     onRemoved?: (message: string, restore: () => Promise<unknown>, id: string) => void;
     onPosted?: (item: Item, libraryId: string | null) => void;
     onReveal?: (item: Item) => void;
+    onRenameAttachment: (id: string, name: string) => Promise<void>;
     onClose?: () => void;
     extraHeight?: number;
     pending?: number;
@@ -57,6 +60,9 @@
   let prompt = $state<ReturnType<typeof MediaToolsPrompt>>();
   let root = $state<HTMLElement>();
   let track = $state<ReturnType<typeof ShelfTrack>>();
+  let renameTarget = $state.raw<Attachment | null>(null);
+  let contextOpen = $state(false);
+  $effect(() => subscribeContextMenu(menu => contextOpen = menu.open));
   let more = $state<HTMLButtonElement>();
   let browse = $state<HTMLButtonElement>();
   let send = $state<HTMLButtonElement>();
@@ -227,7 +233,7 @@
 
   $effect(() => {
     const el = root;
-    if (!el || !open) return;
+    if (!el || !open || contextOpen) return;
     const events = new AbortController();
     const options = { signal: events.signal, capture: true };
     window.addEventListener('pointerdown', e => {
@@ -537,6 +543,7 @@
         {#if results.length}
           <ShelfTrack bind:this={track} entries={results} layout={open ? layout : 'strip'} selected={selection} {manual} {small}
             onSelect={select} onPreview={entry => preview = entry} onReveal={reveal} onRemove={remove}
+            onRename={file => renameTarget = file}
             onMove={async (from, to) => { try { await shelf.move(from, to); } catch (err) { report(err); } }}
             onCarry={carry} onWarm={warm} onCancelWarm={cancelWarm} />
         {:else}
@@ -631,6 +638,9 @@
 {/if}
 {#if preview}
   <AssetQuickLook item={preview.item} {currentChannels} attachment={preview.attachment ?? preview.region} refresh onClose={() => preview = undefined} />
+{/if}
+{#if renameTarget}
+  <RenameAttachment file={renameTarget} onSave={onRenameAttachment} onClose={() => renameTarget = null} />
 {/if}
 {#if sharing}
   <ShareDialog targets={sharing} {status} onClose={() => sharing = undefined}

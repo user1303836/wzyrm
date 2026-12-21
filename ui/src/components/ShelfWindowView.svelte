@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { connectEventSocket, fetchBootstrap, fetchItem, HttpError, setAuthToken, setHubBaseUrl } from '../lib/api';
+  import { connectEventSocket, fetchBootstrap, fetchItem, HttpError, renameAttachment, setAuthToken, setHubBaseUrl } from '../lib/api';
   import { applyChannelMerge, channelIndex, channelLabel, mergeChannelRedirects, permanentDestination } from '../lib/channels';
   import { isCompositionKey, isEditing } from '../lib/hotkeys';
   import { closeShelfWindow, getHubConfig, isTauri, shelfEvents, subscribeNativeOutboundDragEvents } from '../lib/native';
@@ -10,6 +10,7 @@
   import { isUndoShortcut } from '../lib/undo';
   import type { Channel, ChannelMergedEvent, ChannelRedirects, StatusResponse } from '../lib/types';
   import DragPreview from './DragPreview.svelte';
+  import ContextMenu from './ContextMenu.svelte';
   import Icon from './Icon.svelte';
   import ShelfBar from './ShelfBar.svelte';
 
@@ -46,8 +47,14 @@
     if (invalidated && !pending) close();
   });
 
+  async function saveFilename(id: string, name: string) {
+    const store = shelf;
+    const updated = await renameAttachment(id, name);
+    if (store === shelf) await store.reconcile(updated.id, updated).catch(() => notify('Could not update shelf'));
+  }
+
   function keydown(e: KeyboardEvent) {
-    if (e.defaultPrevented || isCompositionKey(e) || document.querySelector('dialog[open]')) return;
+    if (e.defaultPrevented || isCompositionKey(e) || document.querySelector('dialog[open], [data-wzyrm-context-menu]')) return;
     if (e.key === 'Escape') return close();
     const latest = $shelf.history.at(-1);
     if (latest && isUndoShortcut(e, isEditing(e))) {
@@ -173,7 +180,8 @@
     </header>
   {/if}
   {#key libraryId}
-    <ShelfBar bind:this={bar} {shelf} {channels} {channelRedirects} {status} {connected} detached onNotify={notify} onClose={close} bind:pending />
+    <ShelfBar bind:this={bar} {shelf} {channels} {channelRedirects} {status} {connected} detached onNotify={notify}
+      onRenameAttachment={saveFilename} onClose={close} bind:pending />
   {/key}
   <footer role="status" data-tauri-drag-region>
     <span data-tauri-drag-region>{pending ? 'Saving files…' : notice ||
@@ -186,6 +194,7 @@
   </footer>
 </div>
 <DragPreview />
+<ContextMenu />
 
 <style>
   .window { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--bg-elevated); color: var(--ink-primary); font-size: 12px; border: 1px solid var(--border-subtle); user-select: none; }

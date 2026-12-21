@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"mime"
 	"os"
 	"path/filepath"
@@ -789,30 +790,69 @@ func (m *Manager) MergeChannelViews(sourceSlugs []string, targetSlug string, fil
 }
 
 func stageViewSymlink(stageDir, baseName, attID, relTarget string) error {
-	ext := filepath.Ext(baseName)
-	stem := strings.TrimSuffix(baseName, ext)
-	idSuffix := sanitizeName(attID)
-	if len(idSuffix) > 8 {
-		idSuffix = idSuffix[len(idSuffix)-8:]
+	path, exists, err := viewDestination(filepath.Join(stageDir, baseName), attID, relTarget)
+	if err != nil || exists {
+		return err
 	}
+	return os.Symlink(relTarget, path)
+}
 
-	candidate := baseName
-	for attempt := 0; attempt < 64; attempt++ {
-		dst := filepath.Join(stageDir, candidate)
-		if prev, err := os.Readlink(dst); err == nil {
-			if prev == relTarget {
-				return nil
-			}
-		} else if _, statErr := os.Lstat(dst); os.IsNotExist(statErr) {
-			return os.Symlink(relTarget, dst)
+func viewDestination(base, attID, target string) (path string, exists bool, err error) {
+	for candidate := range viewCandidates(base, attID) {
+		match, err := matchesView(candidate, target)
+		if os.IsNotExist(err) {
+			return candidate, false, nil
 		}
-		if attempt == 0 && idSuffix != "" {
-			candidate = fmt.Sprintf("%s_%s%s", stem, idSuffix, ext)
-		} else {
-			candidate = fmt.Sprintf("%s_%d%s", stem, attempt+2, ext)
+		if err != nil || match {
+			return candidate, match, err
 		}
 	}
-	return fmt.Errorf("could not stage symlink for %s", baseName)
+	return "", false, fmt.Errorf("could not stage symlink for %s", filepath.Base(base))
+}
+
+func viewCandidates(base, attID string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if !yield(base) {
+			return
+		}
+		ext := filepath.Ext(base)
+		stem := strings.TrimSuffix(base, ext)
+		idSuffix := sanitizeName(attID)
+		if len(idSuffix) > 8 {
+			idSuffix = idSuffix[len(idSuffix)-8:]
+		}
+		for n := 2; n <= 64; n++ {
+			if n == 2 && idSuffix != "" {
+				if !yield(stem + "_" + idSuffix + ext) {
+					return
+				}
+			} else if !yield(fmt.Sprintf("%s_%d%s", stem, n, ext)) {
+				return
+			}
+		}
+	}
+}
+
+func matchesView(path, target string) (bool, error) {
+	st, err := os.Lstat(path)
+	if err != nil || st.Mode()&os.ModeSymlink == 0 {
+		return false, err
+	}
+	prev, err := os.Readlink(path)
+	if err != nil {
+		return false, err
+	}
+	if target == "" || prev == target {
+		return true, nil
+	}
+	// Match an older absolute link without following it onto an offline volume.
+	resolve := func(dest string) string {
+		if filepath.IsAbs(dest) {
+			return filepath.Clean(dest)
+		}
+		return filepath.Join(filepath.Dir(path), dest)
+	}
+	return resolve(prev) == resolve(target), nil
 }
 
 func uniqueDestPath(dir, name string) string {
@@ -1177,25 +1217,14 @@ func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPa
 	if !m.EnableViewsMirror {
 		return nil
 	}
-	var target string
-	if storageMode == "linked" {
-		target = linkedPath
-	} else if lp, ok := m.OriginalLocalPath(blobHash); ok {
-		target = lp
-	}
-	if target == "" {
-		return nil
-	}
-
 	linkPath := m.ViewSymlinkPath(channelSlug, blobHash, linkedPath, filename, createdAt)
 	chDir := filepath.Dir(linkPath)
+	relTarget := m.viewTarget(chDir, storageMode, blobHash, linkedPath)
+	if relTarget == "" {
+		return nil
+	}
 	if err := os.MkdirAll(chDir, 0o755); err != nil {
 		return err
-	}
-
-	relTarget, err := filepath.Rel(chDir, target)
-	if err != nil {
-		relTarget = target
 	}
 	if previous, err := os.Readlink(linkPath); err == nil {
 		if previous == relTarget {

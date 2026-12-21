@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/media"
@@ -46,7 +48,7 @@ func setAttachmentSecurityHeaders(w http.ResponseWriter, mimeType, filename stri
 		disp = "attachment"
 	}
 	if filename != "" {
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename=%q`, disp, filepath.Base(filename)))
+		w.Header().Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": filepath.Base(filename)}))
 	} else if disp == "attachment" {
 		w.Header().Set("Content-Disposition", "attachment")
 	}
@@ -373,6 +375,10 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, att *model.At
 		w.Header().Set("ETag", `"`+tag+`"`)
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	}
+	if download {
+		// The bytes are immutable, but a later download can have a new name.
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	setAttachmentSecurityHeaders(w, mime, name, download)
 
 	// http.ServeContent handles HTTP Range (206 Partial Content), If-Range, Content-Length, and HEAD automatically!
@@ -465,13 +471,13 @@ func (s *Server) attachmentPath(ctx context.Context, att *model.Attachment, item
 			item, _ = s.db.GetItem(ctx, att.ItemID)
 		}
 		if item != nil {
-			for _, ts := range []time.Time{item.CreatedAt, att.CreatedAt} {
-				cand := s.store.ViewSymlinkPath(item.ChannelSlug, att.BlobHash, att.LinkedPath, att.Filename, ts)
-				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-					localPath = cand
-					kind = "view"
-					break
-				}
+			path := s.store.FindViewSymlink(storage.ViewAttachmentInfo{
+				ID: att.ID, ChannelSlug: item.ChannelSlug, StorageMode: att.StorageMode, BlobHash: att.BlobHash,
+				LinkedPath: att.LinkedPath, Filename: att.Filename, CreatedAt: item.CreatedAt, AttachedAt: att.CreatedAt,
+			})
+			if st, err := os.Stat(path); err == nil && !st.IsDir() {
+				localPath = path
+				kind = "view"
 			}
 		}
 	}
@@ -816,6 +822,35 @@ func (s *Server) handleServeBlob(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", `"`+hash+`"`)
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	http.ServeContent(w, r, hash, time.Unix(0, 0), rsc)
+}
+
+func (s *Server) handleRenameAttachment(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyItemWriteScope(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Filename string `json:"filename"`
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+	if err != nil || !utf8.Valid(body) || json.Unmarshal(body, &req) != nil {
+		writeError(w, http.StatusBadRequest, "Enter a valid file name.")
+		return
+	}
+	var renameView db.RenameAttachmentView
+	if s.store.EnableViewsMirror {
+		defer s.store.BeginRemoval()()
+		renameView = s.store.RenameViewSymlink
+	}
+	item, ev, err := s.db.RenameAttachment(r.Context(), r.PathValue("id"), req.Filename, auth.ActorID, renameView, auth.Scopes...)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	if ev != nil {
+		s.bus.Publish(ev)
+	}
+	writeJSON(w, http.StatusOK, item)
 }
 
 func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) {

@@ -1,3 +1,26 @@
+import { isCompositionKey } from './hotkeys.ts';
+
+export function filenameStemRange(name: string): [number, number] {
+  const dot = name.lastIndexOf('.');
+  return [0, dot > 0 && dot < name.length - 1 ? dot : name.length];
+}
+
+export function filenameError(value: string): string {
+  const name = value.trim();
+  if (!name) return 'Enter a file name.';
+  if (/^\.+$/.test(name)) return 'Use at least one character other than a period.';
+  if (/[/\\]/.test(name)) return 'File names cannot contain slashes or backslashes.';
+  if (/\p{Cc}/u.test(value)) return 'File names cannot contain control characters.';
+  if (new TextEncoder().encode(name).length > 240) return 'File names can be up to 240 bytes.';
+  return '';
+}
+
+export function filenameEditKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || isCompositionKey(event) || event.repeat) return;
+  if (event.key === 'Escape') return 'cancel';
+  if (event.key === 'Enter' && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) return 'save';
+}
+
 export function filenameSuffix(name: string): string {
   const dot = name.lastIndexOf('.');
   return dot > 0 && /^[a-z0-9]{1,8}$/i.test(name.slice(dot + 1)) ? name.slice(dot) : '';

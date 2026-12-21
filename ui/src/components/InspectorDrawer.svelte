@@ -28,6 +28,7 @@
   import { attachmentDragProps, fileManagerRevealLabel, isTauri, openExternalUrl } from '../lib/native';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
+  import RenameAttachment from './RenameAttachment.svelte';
   import TagLabel from './TagLabel.svelte';
   import { postActionLabels } from '../lib/actionLabels';
 
@@ -55,6 +56,7 @@
     onDownloadAttachment,
     onRevealAttachment,
     onRemoveFile,
+    onRenameAttachment,
     onDeletePost,
     onShareFile,
     onToast
@@ -82,6 +84,7 @@
     onDownloadAttachment: (att: Attachment) => void;
     onRevealAttachment: (att: Attachment) => void;
     onRemoveFile: (att: Attachment) => void;
+    onRenameAttachment: (id: string, name: string) => Promise<void>;
     onDeletePost: (item: Item) => void;
     onShareFile: (att: Attachment) => void;
     onToast?: (msg: string) => void;
@@ -119,7 +122,7 @@
 
   const effectiveAtt = $derived(
     hydratedAtt && activeAttachment && hydratedAtt.id === activeAttachment.id
-      ? { ...hydratedAtt, tags: activeAttachment.tags }
+      ? { ...hydratedAtt, filename: activeAttachment.filename, tags: activeAttachment.tags }
       : activeAttachment
   );
   const fileTarget = $derived(selectedAttId ? effectiveAtt : null);
@@ -145,8 +148,8 @@
   ].filter(([, value]) => !!value));
   const isTabDump = $derived(item?.metadata?.kind === 'tab_dump');
   const attExt = $derived(
-    effectiveAtt
-      ? extractNormalizedExt(effectiveMeta.extension || effectiveAtt.filename)
+    effectiveAtt?.filename.includes('.')
+      ? extractNormalizedExt(effectiveAtt.filename)
       : ''
   );
   const effectiveLocalPath = $derived(
@@ -183,11 +186,14 @@
   });
 
   let loadedMetaForAttId = '';
+  let loadedFilename = '';
   let loadedChannelSlug: string | undefined;
   $effect(() => {
     const attId = activeAttachment?.id ?? '';
     const slug = item?.channel_slug;
-    if (attId === loadedMetaForAttId && slug === loadedChannelSlug) return;
+    const filename = activeAttachment?.filename ?? '';
+    if (attId === loadedMetaForAttId && slug === loadedChannelSlug && filename === loadedFilename) return;
+    loadedFilename = filename;
     const changedAttachment = attId !== loadedMetaForAttId;
     loadedMetaForAttId = attId;
     loadedChannelSlug = slug;
@@ -332,6 +338,16 @@
   const tauriActive = $derived(isTauri());
 </script>
 
+{#snippet fileTitle(file: Attachment)}
+  {#if item?._queued}
+    <span class="text-[12.5px] font-medium break-all">{file.filename}</span>
+  {:else}
+    {#key file.id}
+      <RenameAttachment {file} inline onSave={onRenameAttachment} />
+    {/key}
+  {/if}
+{/snippet}
+
 {#if item}
   <aside
     tabindex="-1"
@@ -461,9 +477,7 @@
               {effectiveMeta.format || fileExtension(effectiveAtt.filename)}
             </span>
           </div>
-          <div class="text-[12.5px] font-medium text-[var(--ink-primary)] break-all -mt-2">
-            {effectiveAtt.filename}
-          </div>
+          <div class="-mt-2">{@render fileTitle(effectiveAtt)}</div>
         {:else if effectiveAtt.kind === 'video'}
           <div class="rounded-lg border border-[var(--border-subtle)] bg-black overflow-hidden relative">
             <button
@@ -502,9 +516,7 @@
               </div>
             </button>
           </div>
-          <div class="text-[12.5px] font-medium text-[var(--ink-primary)] break-all -mt-2">
-            {effectiveAtt.filename}
-          </div>
+          <div class="-mt-2">{@render fileTitle(effectiveAtt)}</div>
         {:else if effectiveAtt.kind === 'audio'}
           <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 p-3 space-y-2.5">
             <div class="flex items-center gap-2.5 min-w-0">
@@ -518,8 +530,7 @@
                 <Icon name={audioPlaying ? 'pause' : 'play'} size={14} />
               </button>
               <div class="min-w-0 flex-1">
-                <div class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate"
-                  use:preserveSuffix={effectiveAtt.filename}>{effectiveAtt.filename}</div>
+                {@render fileTitle(effectiveAtt)}
                 <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] mt-0.5">
                   {#if effectiveAtt.duration_ms}{formatDuration(effectiveAtt.duration_ms)} · {/if}
                   {effectiveMeta.audio_codec || fileExtension(effectiveAtt.filename)}
@@ -545,9 +556,7 @@
               size={48}
             />
             <div class="min-w-0 flex-1">
-              <div class="text-[13px] font-medium text-[var(--ink-primary)] break-all leading-snug">
-                {effectiveAtt.filename}
-              </div>
+              {@render fileTitle(effectiveAtt)}
               <div class="font-mono-meta text-[11px] text-[var(--ink-muted)] mt-0.5 truncate">
                 {effectiveMeta.friendly_type || (attExt ? `.${attExt.toUpperCase()} File` : effectiveAtt.mime_type)}
               </div>

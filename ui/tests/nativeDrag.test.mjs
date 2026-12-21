@@ -751,3 +751,24 @@ test('a transient export retry leaves an internal thread drop available until na
   assert.equal(drops[0].target.threadId, 'thread');
   assert.deepEqual(calls, ['prepare_drag_files', 'prepare_drag_files']);
 });
+
+test('renaming cancels stale preparations and invalidates only that file’s old drag path', async t => {
+  const [left, right] = files.map(file => ({ ...file, item_id: 'post' }));
+  const delayed = Promise.withResolvers();
+  let calls = 0;
+  desktop(t, async (cmd, { items }) => {
+    if (++calls === 2) return delayed.promise;
+    return items.map(file => '/' + calls + '/' + file.filename);
+  });
+  await native.prepareDragFiles([left, right]);
+  const renamed = { ...left, filename: 'renamed.wav' };
+  native.reconcileDragFiles('post', { attachments: [renamed, right] });
+  assert.deepEqual(await native.prepareDragFiles([right]), ['/1/' + right.filename]);
+  const attempt = native.prepareDragFiles([renamed]);
+  const latest = { ...left, filename: 'latest.wav' };
+  native.reconcileDragFiles('post', { attachments: [latest, right] });
+  await assert.rejects(attempt, /changed/);
+  delayed.resolve(['/2/renamed.wav']);
+  assert.deepEqual(await native.prepareDragFiles([latest]), ['/3/latest.wav']);
+  assert.deepEqual(await native.prepareDragFiles([left]), ['/4/' + left.filename]);
+});
