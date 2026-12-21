@@ -195,6 +195,7 @@
     isCompositionKey,
     isEditableTarget,
     isEditing,
+    isInteractiveControl,
     loadSavedHotkeys,
     matchesHotkey,
     mergeHotkeys,
@@ -5443,13 +5444,6 @@
     focusedItemId = rows[index].dataset.itemId!;
     if (audition) auditionNonce++;
     focusNearest(rows[index]);
-  }
-
-  function isInteractiveControl(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    return Boolean(
-      target.closest('button, a, summary, [role="button"], [role="switch"], [role="checkbox"], [role="slider"], input, textarea, select')
-    );
   }
 
   function dismissWorkspace(e: KeyboardEvent) {

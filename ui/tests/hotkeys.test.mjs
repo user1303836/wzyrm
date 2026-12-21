@@ -14,6 +14,20 @@ const key = (key, options = {}) => ({
   key, target: editor, altKey: false, shiftKey: false, metaKey: false, ctrlKey: false, ...options
 });
 
+test('rebound Enter and Space preserve activation on buttons, links and nested controls', () => {
+  for (const [name, combo] of [['Enter', 'Enter'], [' ', 'Space']]) {
+    for (const selector of ['button', 'summary', 'a', '[role="button"]', '[role="menuitem"]']) {
+      const target = { closest: list => list.split(', ').includes(selector) ? button : null };
+      const event = key(name, { target });
+      assert.equal(matchesHotkey(event, combo, true), false);
+      assert.equal(historyDirection(event, mergeHotkeys({ history_back: combo })), null);
+      assert.equal(matchesHotkey(key(name, { target: {}, composedPath: () => [target] }), combo), false);
+      assert.equal(matchesHotkey(key(name, { target, shiftKey: true }), 'Shift+' + combo), true);
+    }
+    assert.equal(matchesHotkey(key(name, { target: { tagName: 'ARTICLE' } }), combo), true);
+  }
+});
+
 test('reassignment survives preference round trips without restoring the old owner', () => {
   const saved = { ...defaultHotkeyMap(), quick_find: '', channel_find: 'Cmd+K', quick_capture_channel: '' };
   const keys = mergeHotkeys(JSON.parse(JSON.stringify(saved)));

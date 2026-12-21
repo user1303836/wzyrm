@@ -276,6 +276,12 @@ export function isEditing(e: Event): boolean {
   return typeof document !== 'undefined' && document.activeElement !== e.target && isEditableTarget(document.activeElement);
 }
 
+export function isInteractiveControl(target: EventTarget | null): boolean {
+  return !!(target as Element | null)?.closest?.(
+    'button, a, summary, input, textarea, select, [role="button"], [role="switch"], [role="checkbox"], [role="slider"], [role="link"], [role="menuitem"], [role="tab"], [role="radio"]'
+  );
+}
+
 const editingKeys = new Set([
   'A', 'B', 'C', 'I', 'U', 'V', 'X', 'Y', 'Z', '[', ']', 'Space', 'Enter', 'Tab',
   'Backspace', 'Delete', 'Insert', 'Home', 'End', 'PageUp', 'PageDown'
@@ -301,6 +307,10 @@ export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = fa
     if (wantShift !== e.shiftKey) return false;
     if (canonicalKeyName(eventKey(e)) !== wantKey) return false;
   }
+
+  if ((wantKey === 'Space' || wantKey === 'Enter') && isPlainKey(e) &&
+      (isInteractiveControl(e.target) || isInteractiveControl(e.composedPath?.()[0]) ||
+       (typeof document !== 'undefined' && isInteractiveControl(document.activeElement)))) return false;
 
   if (wantKey !== 'Escape' && isEditing(e)) {
     if (!allowInInput || !wantMod || e.altKey || (isMacPlatform && e.ctrlKey) ||
