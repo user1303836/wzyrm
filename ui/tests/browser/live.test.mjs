@@ -1348,6 +1348,30 @@ async function find(page, query) {
   return input;
 }
 
+test('Quick Find retries the same first page and its menu owns plain Home and End', async t => {
+  const page = await openPage(t);
+  await save(page, 'porcelainstudy');
+  await page.route('**/api/v1/search?*', r => r.fulfill({ status: 503 }), { times: 1 });
+  await page.keyboard.press('Control+k');
+  const input = page.getByRole('combobox', { name: 'Quick Find' });
+  await input.fill('in:#general porcelainstudy');
+  await page.getByRole('button', { name: 'Retry', exact: true }).waitFor();
+  const query = await input.inputValue();
+  await input.press('Enter');
+  await page.getByRole('option').filter({ hasText: 'porcelainstudy' }).first().waitFor();
+  assert.equal(await input.inputValue(), query);
+  await input.press('Meta+j');
+  const actions = page.locator('[data-action][role=menuitem]');
+  await actions.first().waitFor();
+  await input.press('End');
+  assert.equal(await input.getAttribute('aria-activedescendant'), await actions.last().getAttribute('id'));
+  await input.press('Home');
+  assert.equal(await input.getAttribute('aria-activedescendant'), 'qf-action-0');
+  await input.press('Escape');
+  await input.press('Home');
+  assert.equal(await input.evaluate(el => el.selectionStart), 0);
+});
+
 test('Quick Find keeps Pin view typing out of a delayed reply jump', { timeout: 12000 }, async t => {
   const page = await openPage(t);
   const parent = await save(page, 'A conversation about invoices');

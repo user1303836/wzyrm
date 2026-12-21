@@ -35,7 +35,8 @@ export function quickFindJump() {
   };
 }
 
-export function queryOwnsKey(e: KeyboardEvent, mac: boolean) {
+export function queryOwnsKey(e: KeyboardEvent, mac: boolean, actions = false) {
+  if (actions && !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey && (e.key === 'Home' || e.key === 'End')) return false;
   if (e.altKey || (mac && e.ctrlKey)) return true;
   if (['Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) return true;
   return (e.metaKey || e.ctrlKey || e.shiftKey) &&

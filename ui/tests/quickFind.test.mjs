@@ -201,3 +201,13 @@ test('editing the next query cancels a thread lookup that could focus the reply 
   assert.equal(next.signal.aborted, true);
   assert.equal(latest.signal.aborted, false);
 });
+
+test('only plain Home and End transfer from the query to the open Actions menu', () => {
+  for (const key of ['Home', 'End']) for (const mac of [true, false]) {
+    assert.ok(queryOwnsKey({ key }, mac));
+    assert.ok(!queryOwnsKey({ key }, mac, true));
+    for (const modifier of ['shiftKey', 'metaKey', 'ctrlKey', 'altKey']) {
+      assert.ok(queryOwnsKey({ key, [modifier]: true }, mac, true));
+    }
+  }
+});
