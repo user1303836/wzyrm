@@ -4463,14 +4463,18 @@
     return saveToChannel(posts, channel, target.threadId, false, target.draft);
   }
 
-  function dropOnChannel(files: File[], channelId: string) {
+  function dropOnChannel(files: File[], channelId: string, threadId: string | null = null) {
     const channel = currentChannels.resolve(channelId);
+    if (threadId && (!channelsAreCurrent() || !channel?.threads?.some(th => th.id === threadId && !th.archived))) {
+      showToast('Thread unavailable. Files were not added.');
+      return;
+    }
     if (!channel || !channelsAreCurrent()) {
       stageDrop(files, false);
       showToast('Channel unavailable. Files added to your draft.');
       return;
     }
-    void saveToChannel([{ body: '', files }], channel, null, true);
+    void saveToChannel([{ body: '', files }], channel, threadId, true);
   }
 
   async function saveToChannel(posts: CapturePost[], channel: Channel | undefined, threadId: string | null,
@@ -4560,7 +4564,7 @@
       } else confirmSaved(posted);
     } catch (err) {
       if (isCurrent()) {
-        if (direct && !saved && !queued) stageDrop(posts[0].files, false);
+        if (direct && !threadId && !saved && !queued) stageDrop(posts[0].files, false);
         showToast(err instanceof Error ? err.message : 'Could not save capture', { durationMs: 5000 });
       }
     } finally {

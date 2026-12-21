@@ -3322,6 +3322,25 @@ test('external files drop directly on a sidebar channel or an anchored Alt palet
   assert.equal(await page.locator('[data-staged-file]').count(), 2);
 });
 
+test('an external file dropped on a sidebar thread bypasses the unrelated open draft', async t => {
+  const page = await openPage(t);
+  const response = await page.request.post('/api/v1/channels/notes/threads', { data: { title: 'Client A' } });
+  const thread = await response.json();
+  const input = page.locator('main textarea');
+  await input.fill('Personal draft');
+  const target = '[data-sidebar-thread="' + thread.id + '"]';
+  await dropImage(page, target, { type: 'dragover' });
+  const saved = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/items'));
+  await dropImage(page, target + ' span.truncate');
+  const post = await (await saved).json();
+  assert.equal(post.thread_id, thread.id);
+  assert.equal(post.channel_id, thread.channel_id);
+  assert.equal(post.attachments[0].filename, 'cover.png');
+  assert.equal(post.body, '');
+  assert.equal(await input.inputValue(), 'Personal draft');
+  assert.equal(await page.locator('[data-staged-file]').count(), 0);
+});
+
 test('internal item moves and outgoing files never start external captures', async t => {
   const page = await openPage(t);
   const item = await (await page.request.post('/api/v1/channels/general/items', { data: { body: 'Refile once' } })).json();

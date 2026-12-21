@@ -82,7 +82,7 @@
     onDeleteView?: (view: SavedView) => Promise<void>;
     onDropItemOnChannel: (itemId: string, channelSlug: string) => Promise<void>;
     onDropItemsOnChannel?: (itemIds: string[], channelSlug: string) => Promise<void>;
-    onDropFilesOnChannel: (files: File[], channelId: string) => void;
+    onDropFilesOnChannel: (files: File[], channelId: string, threadId?: string) => void;
     onRenameChannel?: (channel: Channel, newName: string) => Promise<void>;
     onReorder: (move: ChannelMove) => void;
     onMergeChannels?: (channels: Channel[]) => void;
@@ -527,14 +527,17 @@
     }
   }
 
+  function dropFiles(e: DragEvent, channel: Channel, threadId?: string) {
+    if (!e.dataTransfer?.files.length || shouldIgnoreFileDrop(e)) return false;
+    e.preventDefault();
+    onDropFilesOnChannel(Array.from(e.dataTransfer.files), channel.id, threadId);
+    return true;
+  }
+
   async function handleChannelDrop(e: DragEvent, channel: Channel, group?: ChannelGroup) {
     dragOverSlug = null;
     if (group && e.dataTransfer?.types.includes(channelMime)) return reorderTarget(e, group, channel);
-    if (e.dataTransfer?.files.length && !shouldIgnoreFileDrop(e)) {
-      e.preventDefault();
-      onDropFilesOnChannel(Array.from(e.dataTransfer.files), channel.id);
-      return;
-    }
+    if (dropFiles(e, channel)) return;
     const { slug } = channel;
     const rawMulti = e.dataTransfer?.getData('application/x-wzyrm-items');
     if (rawMulti) {
@@ -615,6 +618,8 @@
       class:related={pointerDrag.hoveredSlug === ch.slug}>
       {#each ch.threads as th (th.id)}
         <button type="button" data-sidebar-thread={th.id} data-thread-drop-id={th.id}
+          class:file-target={draggingFiles}
+          ondrop={(event) => dropFiles(event, ch, th.id)}
           data-channel-drop-id={ch.id} data-drop-label={th.title} aria-current={isChannelActive(ch.slug, th.id) ? 'page' : undefined}
           onclick={() => { clearChannelSelection(); onSelect({ kind: 'channel', slug: ch.slug, threadId: th.id }); onCloseMobile(); }}
           class={`w-full h-[26px] px-2 rounded-md text-[12px] flex items-center justify-between gap-2 cursor-pointer ${
@@ -1260,7 +1265,7 @@
   .thread-list.related { border-color: var(--accent); }
   .thread-list.related button { color: var(--ink-primary); background: var(--accent-soft); }
   .thread-add { display: none; }
-  .nav-row.drop, [data-sidebar-thread]:global([data-workspace-drop-active]), button:global([data-shelf-destination]) {
+  .nav-row.drop, .file-target:hover, [data-sidebar-thread]:global([data-workspace-drop-active]), button:global([data-shelf-destination]) {
     background: var(--accent-soft);
     color: var(--ink-primary);
     outline: 1px solid var(--accent);
