@@ -5707,7 +5707,15 @@
         if (!item) return;
         const file = item.attachments?.find(att => att.id === drawerRow.attachment);
         if (keep) void keepOnShelf(item, file);
-        else openInspector(item, file?.id);
+        else {
+          openInspector(item, file?.id);
+          const target = inspectedTarget;
+          void tick().then(() => {
+            if (target !== inspectedTarget) return;
+            document.querySelector<HTMLElement>('[data-wzyrm-part="inspector-drawer"]')?.focus({ preventScroll: true });
+            focusedItemId = item.id;
+          });
+        }
         return;
       }
     }
@@ -5748,8 +5756,9 @@
       return;
     }
 
+    const inInspector = e.target instanceof Element && e.target.closest('[data-wzyrm-part="inspector-drawer"]');
     const previewKey = !drawerRow && !assigned && e.key === ' ' && !e.shiftKey && canPreviewWithSpace(e.target) && canPreviewWithSpace(document.activeElement);
-    const tile = previewKey && !threadItem && feedViewportEl
+    const tile = previewKey && !inInspector && !threadItem && feedViewportEl
       ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus') ||
         (pointToPreview ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover') : null)
       : null;
@@ -5786,8 +5795,8 @@
         goBack();
         return;
       }
-      const id = threadFile?.id ?? tile?.dataset.previewId;
-      const focused = threadItem || (id && streamItems.find(it => it.attachments?.some(file => file.id === id))) || toolbarItem;
+      const id = inInspector ? inspectedTarget?.attachmentId : threadFile?.id ?? tile?.dataset.previewId;
+      const focused = inInspector ? inspectedItem : threadItem || (id && streamItems.find(it => it.attachments?.some(file => file.id === id))) || toolbarItem;
       if (focused) {
         const files = matchedAttachments(focused);
         const audio = files.find((a) => a.kind === 'audio');
@@ -5797,7 +5806,7 @@
           files.find(a => a.kind === 'file' || a.kind === 'document');
         const readable = focused.links?.find(articleSource);
 
-        if (!threadItem && isAudioAuditionContext && audio) {
+        if (!threadItem && !inInspector && isAudioAuditionContext && audio) {
           e.preventDefault();
           auditionToggleNonce += 1;
           return;
@@ -5832,7 +5841,8 @@
       (!activeArena || inspectedTarget) &&
       !activeTabDumpId
     ) {
-      if (inspectedTarget && (!focusedItemId || inspectedTarget.itemId === focusedItemId)) {
+      if (e.repeat) { e.preventDefault(); return; }
+      if (inspectedTarget && (inInspector || !focusedItemId || inspectedTarget.itemId === focusedItemId)) {
         e.preventDefault();
         inspectedTarget = null;
         return;

@@ -993,6 +993,24 @@ async function uploadImages(page, names) {
   return { card, post };
 }
 
+test('Inspector opened from Pinned keeps the file through a repeated I and Space', async t => {
+  const page = await openPage(t);
+  const { post } = await uploadImages(page, ['wildlife.png']);
+  await page.request.patch('/api/v1/items/' + post.id, { data: { pinned: true } });
+  const { card } = await uploadImages(page, ['studio.png']);
+  await card.focus();
+  await page.keyboard.press('Control+Shift+p');
+  const preview = page.locator('[data-pinned-id="' + post.id + '"]').getByRole('button', { name: 'Preview wildlife.png' });
+  await preview.focus();
+  await page.keyboard.down('i');
+  const inspector = page.locator('[data-wzyrm-part="inspector-drawer"]');
+  await inspector.and(page.locator(':focus')).waitFor();
+  await page.keyboard.down('i');
+  await page.keyboard.up('i');
+  await page.keyboard.press('Space');
+  await page.locator('[data-wzyrm-part="lightbox"][aria-label="wildlife.png"]').waitFor();
+});
+
 test('touch users can see Stream and Pinned file selectors before selecting anything', async t => {
   const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: true });
   t.after(() => context.close());
