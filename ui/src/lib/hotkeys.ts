@@ -187,6 +187,7 @@ export function saveHotkeysLocal(map: HotkeyMap): void {
 
 function canonicalKeyName(key: string): string {
   if (key === ' ') return 'Space';
+  if (key === '+') return 'Plus';
   if (key === 'Esc') return 'Escape';
   if (key.length === 1) {
     return key.length === 1 && /[a-z]/i.test(key) ? key.toUpperCase() : key;
@@ -195,7 +196,7 @@ function canonicalKeyName(key: string): string {
 }
 
 export function normalizeComboString(raw: string): string {
-  const parts = raw
+  const parts = raw.trim().replace(/(^|\+)\+$/, '$1Plus')
     .split('+')
     .map((p) => p.trim())
     .filter(Boolean);
@@ -263,7 +264,7 @@ export function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
   if (e.metaKey || e.ctrlKey) parts.push('Mod');
   if (e.altKey) parts.push('Alt');
   if (e.shiftKey) {
-    if (/[a-zA-Z]/.test(k) || k === '?' || k === '.' || k.length > 1) {
+    if (/[a-zA-Z]/.test(k) || k === '?' || k === '.' || k === ' ' || k.length > 1) {
       parts.push('Shift');
     }
   }
@@ -319,9 +320,9 @@ export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = fa
   if (wantMod !== hasMod) return false;
   if (wantAlt !== e.altKey) return false;
 
-  // Special handling for '?' which implies Shift+/ on US keyboards
-  if (wantKey === '?') {
-    if (e.key !== '?') return false;
+  // These symbols may already include Shift, depending on the keyboard layout.
+  if (wantKey === '?' || wantKey === 'Plus') {
+    if (canonicalKeyName(e.key) !== wantKey) return false;
   } else {
     if (wantShift !== e.shiftKey) return false;
     if (canonicalKeyName(eventKey(e)) !== wantKey) return false;
@@ -362,7 +363,7 @@ export function historyDirection(e: KeyboardEvent, keys: HotkeyMap): -1 | 1 | nu
 
 export function formatComboDisplay(combo: string): string {
   if (!combo) return '';
-  const parts = normalizeComboString(combo).split('+');
+  const parts = normalizeComboString(combo).split('+').map(key => key === 'Plus' ? '+' : key);
   if (isMacPlatform) {
     return parts
       .map((p) => {
