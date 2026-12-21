@@ -2,6 +2,15 @@ import { isCompositionKey } from './hotkeys.ts';
 
 type Layer = (() => void) | false | null | undefined;
 
+const overlays = 'dialog[open], [role="dialog"], [role="alertdialog"], [data-wzyrm-context-menu], [data-date-filter-popover], [data-wzyrm-part="channel-picker"]';
+
+export function blocksWorkspaceInput(scope: 'history' | 'shelf') {
+  for (const layer of document.querySelectorAll(overlays)) {
+    if (scope === 'shelf' || !layer.hasAttribute('data-history-overlay')) return true;
+  }
+  return false;
+}
+
 let pendingDrag: (() => void) | undefined;
 
 // Quick Find and Lightbox install their capture listeners before a press can start.

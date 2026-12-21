@@ -6,7 +6,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { autofocus, escape, focusNearest, focusPanel, gridNeighbor, navigationKey, overlayDrag, restoreFocus, showDialog } from './lib/focus';
-  import { dismissLayer } from './lib/layerStack';
+  import { blocksWorkspaceInput, dismissLayer } from './lib/layerStack';
   import { installTooltips } from './lib/tooltip';
   import { installEdgeScroll } from './lib/edgeScroll';
   import { captureFeedAnchor, createFeedScroll, feedEdges, hasFeedWindow, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
@@ -5433,7 +5433,10 @@
     if (!direction) return;
     if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target instanceof Element &&
         e.target.closest('[data-staged-file], [data-wzyrm-part="shelf"], [data-wzyrm-part="quick-find"]')) return;
-    if (settingsOpen || onboardingOpen || addDeviceOpen || document.querySelector('dialog[open]:not([data-wzyrm-part="lightbox"])')) return;
+    if (blocksWorkspaceInput('history')) {
+      if (e.altKey || e.metaKey || e.ctrlKey) e.preventDefault();
+      return;
+    }
     if (navigation.go(direction)) {
       e.preventDefault();
       e.stopPropagation();
@@ -5442,7 +5445,7 @@
 
   function handleHistoryMouse(e: MouseEvent) {
     if (e.defaultPrevented || (e.button !== 3 && e.button !== 4)) return;
-    if (navigation.go(e.button === 3 ? -1 : 1)) e.preventDefault();
+    if (blocksWorkspaceInput('history') || navigation.go(e.button === 3 ? -1 : 1)) e.preventDefault();
   }
 
   function stepFocusedItem(e: KeyboardEvent) {

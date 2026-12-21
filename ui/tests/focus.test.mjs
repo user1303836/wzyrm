@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { autofocus, escape, focusPanel, restoreFocus, showDialog } from '../src/lib/focus.ts';
 import { defaultHotkeyMap, historyDirection, isEditing, matchesHotkey } from '../src/lib/hotkeys.ts';
+import { blocksWorkspaceInput } from '../src/lib/layerStack.ts';
 
 class Control extends EventTarget {
   isConnected = true;
@@ -34,6 +35,20 @@ function keydown(node, key, options = {}) {
   node.dispatchEvent(event);
   return event;
 }
+
+test('menus and dialogs suspend background navigation and Shelf dismissal, including nested layers', t => {
+  const layers = [];
+  document.querySelectorAll = () => layers;
+  t.after(() => delete document.querySelectorAll);
+  assert.equal(blocksWorkspaceInput('history'), false);
+  assert.equal(blocksWorkspaceInput('shelf'), false);
+  layers.push({ hasAttribute: key => key === 'data-history-overlay' });
+  assert.equal(blocksWorkspaceInput('history'), false);
+  assert.equal(blocksWorkspaceInput('shelf'), true);
+  layers.push({ hasAttribute: () => false });
+  assert.equal(blocksWorkspaceInput('history'), true);
+  assert.equal(blocksWorkspaceInput('shelf'), true);
+});
 
 test('autofocus waits for the bound value, selects names, and scrolls only to the nearest edge', async () => {
   const name = new Field();

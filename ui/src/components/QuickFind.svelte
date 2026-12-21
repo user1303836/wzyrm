@@ -986,7 +986,7 @@
   });
 </script>
 
-<div class="overlay" class:floating role="dialog" aria-label="Quick Find" aria-modal="true">
+<div class="overlay" class:floating role="dialog" aria-label="Quick Find" aria-modal="true" data-history-overlay>
   {#if !floating}<button use:overlayDrag class="backdrop" aria-label="Dismiss Quick Find" onclick={onClose}></button>{/if}
   <div data-wzyrm-part="quick-find" bind:this={dialog} class="quick-find" tabindex="-1" use:focusPanel>
     <div class="searchbar" data-tauri-drag-region>
