@@ -5954,3 +5954,54 @@ test('a windowed stream holds the reading line across history, preserves drafts 
   await page.getByRole('button', { name: 'Jump to latest' }).click();
   assert.ok((await scrollState(feed)).gap <= 1);
 });
+
+test('mixed Grid retries only the rejected post batch after the files save', async t => {
+  const page = await openPage(t);
+  const note = await save(page, 'Shore note');
+  await uploadImages(page, ['bay.png', 'pier.png']);
+  await page.getByRole('button', { name: 'Grid', exact: true }).click();
+  await page.locator('[data-sheet-cell] [data-browse-target]').first().press('Control+a');
+  const calls = [];
+  await page.route('/api/v1/items/batch', route => {
+    calls.push(route.request().postDataJSON());
+    return calls.length === 2 ? route.fulfill({ status: 503, json: { error: 'Offline' } }) : route.continue();
+  });
+  await page.getByRole('button', { name: 'Tag selected files' }).click();
+  const input = page.getByLabel('Tags for selected files');
+  await input.fill('shore,award');
+  await input.press('Enter');
+  await page.getByText('Tagged 2 files. Could not tag posts.').waitFor();
+  await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
+  const done = page.waitForResponse('/api/v1/items/batch');
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  assert.ok((await done).ok());
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[1].item_ids, [note.id]);
+  assert.deepEqual(calls[2], calls[1]);
+});
+
+test('Tab Dump retries rejected tags on the original tabs', async t => {
+  const page = await openPage(t);
+  const tabs = ['Dunes', 'Waves'].map((title, i) => ({ title, url: baseURL + '/waves/' + i }));
+  const result = await page.request.post('/api/v1/channels/general/tab-dumps', { data: { title: 'Coast', tabs } });
+  const { item } = await result.json();
+  await page.locator('article[data-item-id="' + item.id + '"]').press('Enter');
+  const action = name => page.getByRole('button', { name, exact: true });
+  const fail = route => route.fulfill({ status: 503, json: { error: 'Offline' } });
+  await page.route('/api/v1/items/batch', fail, { times: 1 });
+  await action('Select all').click();
+  await action('Tag').click();
+  await page.getByLabel('Tags for selected tabs').fill('shore,award');
+  await action('Apply').click();
+  await action('Retry').waitFor();
+  await action('Deselect all').click();
+  await action('Retry').click();
+  await page.getByText('Tagged 2 tabs').waitFor();
+  await page.route('**/api/v1/items/*/tags', fail, { times: 1 });
+  await action('Add tag').first().press('Enter');
+  const input = page.getByLabel('Tag name', { exact: true });
+  await input.fill('tidal');
+  await input.press('Enter');
+  await action('Retry').click();
+  await action('Remove tag tidal').waitFor({ state: 'attached' });
+});

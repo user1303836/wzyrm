@@ -4950,21 +4950,27 @@
     changeTags(item, [], [tag], file);
   }
 
-  async function tagSelectedItems(tags: string[]) {
-    const files = selectedAttachments, posts = selectedPosts;
+  async function tagSelectedItems(tags: string[], files = selectedAttachments, posts = selectedPosts) {
     if (!files.length && !posts.length) return;
     const revision = connectionRevision;
+    let filesSaved = false;
+    let affected = 0;
     try {
-      let affected = 0;
       if (files.length) affected += (await batchItems({ action: 'tag', attachment_ids: files.map(file => file.id), add_tags: tags })).affected;
       if (revision !== connectionRevision) return;
+      filesSaved = files.length > 0;
+      for (const id of new Set(files.map(file => file.item_id))) refreshLive(id);
       if (posts.length) affected += (await batchItems({ action: 'tag', item_ids: posts.map(post => post.id), add_tags: tags })).affected;
       if (revision !== connectionRevision) return;
-      for (const id of new Set([...files.map(file => file.item_id), ...posts.map(post => post.id)])) refreshLive(id);
+      for (const post of posts) refreshLive(post.id);
       refreshLive(null);
       showToast(`Tagged ${affected} ${posts.length ? (affected === 1 ? 'item' : 'items') : (affected === 1 ? 'file' : 'files')}`);
     } catch {
-      showToast('Could not tag selected files');
+      if (revision !== connectionRevision) return;
+      const message = filesSaved
+        ? `Tagged ${affected} ${affected === 1 ? 'file' : 'files'}. Could not tag posts.`
+        : 'Could not tag selected items';
+      offerFilingRetry(message, () => void tagSelectedItems(tags, filesSaved ? [] : files, posts));
     }
   }
 
@@ -6567,6 +6573,7 @@
             onMoveItemsToChannel={moveItemIdsToChannel}
             onSaved={acceptSaved}
             onDeleteTabs={deleteTabs}
+            onTagRetry={offerFilingRetry}
             onMutated={() => {
               refreshBootstrap();
               loadFeed(activeNav, { silent: true });
