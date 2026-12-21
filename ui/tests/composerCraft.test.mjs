@@ -125,6 +125,65 @@ test('corrupt, unavailable and unscoped storage do not break capture', async t =
   assert.equal(draft.hasContent, false);
 });
 
+test('a stale tab cannot clear or overwrite a newer draft on submit, stage or late flush', async t => {
+  storage(t);
+  const first = createDrafts();
+  const notes = first('A', 'channel:notes');
+  notes.set(value('base note'));
+  await notes.flush();
+  const second = createDrafts()('A', 'channel:notes');
+  second.set(value('important followup in the second tab'));
+  await second.flush();
+  const reload = () => createDrafts()('A', 'channel:notes').value.body;
+  first.storageChanged('wzyrm_drafts_v1:other');
+  assert.equal(first.unsafeToClose(), false);
+  first.storageChanged('wzyrm_drafts_v1:A');
+  assert.equal(first.unsafeToClose(), true);
+  assert.equal(notes.value.body, 'base note');
+  assert.ok(await notes.submit(async posts => {
+    assert.equal(posts[0].body, 'base note');
+    notes.staged(posts);
+    assert.equal(reload(), second.value.body);
+    return 1;
+  }));
+  assert.equal(reload(), second.value.body);
+  assert.equal(first.unsafeToClose(), false);
+  notes.set(value('edits in the original tab'));
+  await notes.flush();
+  assert.equal(reload(), second.value.body);
+  assert.equal(first.unsafeToClose(), true);
+  assert.equal(notes.value.body, 'edits in the original tab');
+  notes.set(value(''));
+  await notes.flush();
+  assert.equal(first.unsafeToClose(), false);
+  assert.equal(reload(), second.value.body);
+});
+
+test('partial and failed autosaves protect the full draft until saved or shortened', async t => {
+  storage(t);
+  const open = createDrafts();
+  const draft = open('A', 'thread:42');
+  const original = 'z'.repeat(draftTextLimit) + 'final paragraph';
+  draft.set(value(original));
+  await draft.flush();
+  assert.equal(open.unsafeToClose(), true);
+  assert.equal(draft.value.body, original);
+  assert.equal(createDrafts()('A', 'thread:42').value.body, original.slice(0, draftTextLimit));
+  draft.set(value('short enough'));
+  await draft.flush();
+  assert.equal(open.unsafeToClose(), false);
+  const setItem = localStorage.setItem;
+  localStorage.setItem = () => { throw new Error('quota'); };
+  draft.set(value('offline changes'));
+  await draft.flush();
+  assert.equal(open.unsafeToClose(), true);
+  assert.equal(draft.value.body, 'offline changes');
+  localStorage.setItem = setItem;
+  await draft.flush();
+  assert.equal(open.unsafeToClose(), false);
+  assert.equal(createDrafts()('A', 'thread:42').value.body, 'offline changes');
+});
+
 test('redirecting a capture carries files and text without mixing in a pre-existing destination draft', async t => {
   storage(t);
   const open = createDrafts();

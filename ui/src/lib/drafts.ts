@@ -20,7 +20,8 @@ interface DraftValue {
 }
 
 const empty = (body = ''): DraftValue => ({ body, files: [], split: false });
-const storageKey = (library: string) => `wzyrm_drafts_v1:${library}`;
+const storagePrefix = 'wzyrm_drafts_v1:';
+const storageKey = (library: string) => storagePrefix + library;
 
 function read(library: string): Map<string, string> {
   try {
@@ -39,10 +40,15 @@ function limitDraftText(body: string) {
   return body.slice(0, splitPair ? draftTextLimit - 1 : draftTextLimit);
 }
 
-function write(library: string, key: string, body: string) {
+type DraftWarning = 'conflict' | 'storage' | 'limit';
+
+function write(library: string, key: string, body: string, expected: string): DraftWarning | null {
   const rows = read(library);
+  const current = rows.get(key) ?? '';
+  if (current === body) return null;
+  if (current !== expected) return 'conflict';
   rows.delete(key);
-  const next = body ? [[key, limitDraftText(body)]] : [];
+  const next = body ? [[key, body]] : [];
   let remaining = libraryTextLimit - (next[0]?.[1].length ?? 0);
   for (const [id, text] of rows) {
     if (next.length === draftLimit) break;
@@ -53,9 +59,9 @@ function write(library: string, key: string, body: string) {
   try {
     if (next.length) localStorage.setItem(storageKey(library), JSON.stringify(next));
     else localStorage.removeItem(storageKey(library));
-    return true;
+    return null;
   } catch {
-    return false;
+    return 'storage';
   }
 }
 
@@ -94,6 +100,7 @@ function mergeDraftFiles(lists: File[][]): File[] {
 }
 
 export class Draft {
+  readonly warning = writable<DraftWarning | null>(null);
   private state: Writable<DraftValue>;
   private pending: { value: DraftValue; posts: CapturePost[]; failed: boolean; staged: boolean }[] = [];
   private editing?: QueuedDrop;
@@ -174,7 +181,7 @@ export class Draft {
   get canEvict() {
     if (this.subscribers || this.pending.length || this.editing) return false;
     const { body, files } = this.value;
-    return !files.length && body === this.stored && body.length <= draftTextLimit;
+    return !files.length && (!body || body === this.stored) && !get(this.warning);
   }
 
   // A reply composer can be open before the server creates its thread.
@@ -193,7 +200,7 @@ export class Draft {
       if (this.hasContent) draft.set(combine(draft.value, this.value));
     }
     draft.flush();
-    if (saved && draft.stored === draft.persistedBody()) write(library, previous, '');
+    if (saved && draft.stored === draft.persistedBody()) write(library, previous, '', saved);
     return draft;
   }
 
@@ -227,9 +234,32 @@ export class Draft {
       .filter(Boolean).join('\n');
   }
 
-  private saveText() {
+  storageChanged(key: string | null, rows: Map<string, string>) {
+    if (!this.library || (key && key !== storageKey(this.library))) return;
+    const current = rows.get(this.key) ?? '';
     const body = this.persistedBody();
-    if (this.library && body !== this.stored && write(this.library, this.key, body)) this.stored = body;
+    const text = limitDraftText(body);
+    if (body && current !== this.stored && current !== text) {
+      this.warning.set('conflict');
+    } else if (current === text) {
+      this.stored = current;
+      this.warning.set(body === current ? null : 'limit');
+    }
+  }
+
+  private saveText() {
+    if (!this.library) return;
+    const body = this.persistedBody();
+    const text = limitDraftText(body);
+    if (text !== this.stored || get(this.warning) === 'conflict') {
+      const issue = write(this.library, this.key, text, this.stored);
+      if (issue) {
+        this.warning.set(body ? issue : null);
+        return;
+      }
+      this.stored = text;
+    }
+    this.warning.set(text === body ? null : 'limit');
   }
 
   async flush(keptMemo = false): Promise<void> {
@@ -436,6 +466,15 @@ export function createDrafts(onTransfer?: TransferChanged) {
     return draft;
   }
   return Object.assign(open, {
+    storageChanged(key: string | null) {
+      if (key && !key.startsWith(storagePrefix)) return;
+      const rows = key ? read(key.slice(storagePrefix.length)) : new Map<string, string>();
+      for (const draft of session.values()) draft.storageChanged(key, rows);
+    },
+    unsafeToClose() {
+      for (const draft of session.values()) if (get(draft.warning) && draft.value.body) return true;
+      return false;
+    },
     recover(drop: QueuedDrop) {
       if (drop.state !== 'editing' || !drop.draftKey) return;
       for (const draft of session.values()) if (draft.owns(drop.id)) return draft;
@@ -501,7 +540,7 @@ export function createDrafts(onTransfer?: TransferChanged) {
                 targetDraft.set({ ...cur, body: mergedBody });
               }
               touched = true;
-              write(library, key, '');
+              write(library, key, '', text);
               moved.push({ to: targetDraft, sourceId, targetId: target.id });
             }
           }

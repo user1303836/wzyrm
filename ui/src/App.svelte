@@ -6103,6 +6103,7 @@
     };
     function syncDeviceSettings(event: StorageEvent) {
       updates.sync(event);
+      draftFor.storageChanged(event.key);
       if (event.key === firstRunKey && event.newValue !== 'captured') recallId = undefined;
       if (event.key === outboxSignal) void refreshOfflineDrops(true);
       if (event.key === handoffSetting) acceptHandoffs = acceptsHandoffs();
@@ -6115,7 +6116,7 @@
     function warnUnpersisted(event: BeforeUnloadEvent) {
       void capture.draft.flush();
       void replyDraft?.flush();
-      void protectOutbox(event, !!(saving || sendingReplies || changingDrop || $activeRecordings))?.then(() => refreshOfflineDrops());
+      void protectOutbox(event, !!(saving || sendingReplies || changingDrop || $activeRecordings || draftFor.unsafeToClose()))?.then(() => refreshOfflineDrops());
     }
     window.addEventListener('beforeunload', warnUnpersisted);
     window.addEventListener('storage', syncDeviceSettings);
