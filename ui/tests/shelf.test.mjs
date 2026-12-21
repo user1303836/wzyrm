@@ -360,3 +360,27 @@ test('the final subscription flushes pending Shelf metadata on teardown and canc
   const reopened = await new ShelfStore('teardown').restore();
   assert.equal(reopened.entries[0].item.body, 'Updated');
 });
+
+test('attachment renames refresh shelf files, whole posts and undo history across windows and reload', async t => {
+  storage(t);
+  const main = new ShelfStore('main');
+  const other = new ShelfStore('other');
+  const original = { ...item, seq: 1 };
+  const entries = [shelfEntry(original, a), shelfEntry(original, b), shelfEntry(original)];
+  await main.add(entries);
+  await other.add(entries);
+  const removed = await main.remove('attachment:a');
+  const renamed = { ...a, filename: 'new mix.wav' };
+  const updated = { ...item, seq: 2, attachments: [renamed, b] };
+  const detached = new ShelfStore('main');
+  const fresh = await detached.reconcile(item.id, updated);
+  assert.equal(fresh.entries[0].attachment.filename, b.filename);
+  assert.equal(fresh.entries[1].item.attachments[0].filename, renamed.filename);
+  await main.reconcile(item.id, original);
+  const restored = await new ShelfStore('main').restore(removed.removal.id);
+  assert.deepEqual(restored.entries.map(row => row.key), entries.map(row => row.key));
+  assert.equal(restored.entries[0].attachment.filename, renamed.filename);
+  assert.equal(restored.entries[2].item.attachments[0].filename, renamed.filename);
+  assert.deepEqual(shelfFiles(restored.entries).map(file => file.filename), [renamed.filename, b.filename]);
+  assert.equal((await other.restore()).entries[0].attachment.filename, a.filename);
+});

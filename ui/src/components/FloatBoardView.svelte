@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { setAuthToken, setHubBaseUrl } from '../lib/api';
+  import { connectEventSocket, setAuthToken, setHubBaseUrl } from '../lib/api';
+  import type { Item } from '../lib/types';
   import { closeFloatWindow, getFloatPayload, isTauri, type FloatImage } from '../lib/native';
   import Icon from './Icon.svelte';
   import ImagePreview from './ImagePreview.svelte';
@@ -39,6 +40,25 @@
       }
     }
     loading = false;
+  });
+
+  $effect(() => {
+    if (loading || !items.length) return;
+    let since: number | undefined;
+    return connectEventSocket({
+      getSinceSeq: () => since,
+      onStatusChange: () => {},
+      onEvent: ev => {
+        if (ev.seq) since = Math.max(since ?? 0, ev.seq);
+        if (ev.type !== 'item.updated') return;
+        const files = (ev.payload as Item | undefined)?.attachments;
+        if (!files) return;
+        for (const image of items) {
+          const file = files.find(att => att.id === image.id);
+          if (file) image.filename = file.filename;
+        }
+      }
+    });
   });
 
   function handleClose() {

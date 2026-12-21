@@ -2,18 +2,20 @@
   import { isCompositionKey } from '../lib/hotkeys';
   import { onDestroy, tick, untrack } from 'svelte';
   import { channelLabel } from '../lib/channels';
+  import { openContextMenu, renameFileAction, type ContextMenuEntry } from '../lib/contextMenu';
   import { watchDragReset } from '../lib/dragPreview';
   import { edgeVelocity } from '../lib/edgeScroll';
   import { filenameSuffix } from '../lib/filename';
   import { isTauri } from '../lib/native';
   import { shelfDetails, shelfRange, waveformPath, type ShelfLayout } from '../lib/shelfView';
   import type { ShelfEntry } from '../lib/shelf';
+  import type { Attachment } from '../lib/types';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
 
   let {
     entries, layout, selected, small = false, manual, onSelect, onPreview, onReveal, onRemove,
-    onMove, onCarry, onWarm, onCancelWarm
+    onMove, onCarry, onWarm, onCancelWarm, onRename
   }: {
     entries: ShelfEntry[];
     layout: ShelfLayout;
@@ -22,6 +24,7 @@
     manual: boolean;
     onSelect: (entry: ShelfEntry, range: boolean, from?: ShelfEntry) => void;
     onPreview: (entry: ShelfEntry) => void;
+    onRename: (file: Attachment) => void;
     onReveal: (entry: ShelfEntry) => void;
     onRemove: (keys: string[]) => Promise<void>;
     onMove: (from: string, to: string) => Promise<void>;
@@ -64,7 +67,8 @@
   let tabKey = $state('');
   const stop = $derived(windowed.find(row => row.key === tabKey)?.key ??
     entries[Math.floor(rowOffset / step) * columns]?.key ?? entries[0]?.key);
-  let peek = $state.raw<{ entry: ShelfEntry; left: number }>();
+  let peek = $state.raw<{ key: string; left: number }>();
+  const peekEntry = $derived(peek && windowed.find(entry => entry.key === peek?.key));
   let peekTimer: ReturnType<typeof setTimeout>;
   let over = $state('');
   let sliding = $state(false);
@@ -91,7 +95,7 @@
     peekTimer = setTimeout(() => {
       if (!tile.isConnected || !tile.matches(':hover')) return;
       const rect = tile.getBoundingClientRect();
-      peek = { entry, left: Math.max(8, Math.min(innerWidth - 272, rect.left + rect.width / 2 - 132)) - track.getBoundingClientRect().left };
+      peek = { key: entry.key, left: Math.max(8, Math.min(innerWidth - 272, rect.left + rect.width / 2 - 132)) - track.getBoundingClientRect().left };
     }, 300);
   }
 
@@ -147,6 +151,25 @@
     leave();
     await onRemove(selection && selected.has(entry.key) ? entries.filter(row => selected.has(row.key)).map(row => row.key) : [entry.key]);
     if (track?.isConnected) await focusAt(index);
+  }
+
+  function menu(e: MouseEvent, entry: ShelfEntry, index: number) {
+    leave();
+    const files = entry.attachment ? [entry.attachment] : entry.item.attachments ?? [];
+    const actions: ContextMenuEntry[] = [
+      { kind: 'action', id: 'preview', label: 'Open preview', shortcut: 'Space', onSelect: () => onPreview(entry) }
+    ];
+    const rename = (file: Attachment) => renameFileAction(e, () => onRename(file));
+    if (files.length === 1) actions.push(rename(files[0]));
+    if (files.length > 1) actions.push({
+      kind: 'submenu', id: 'rename-file', label: 'Rename file…', icon: 'pencil',
+      items: files.map(file => ({ ...rename(file), id: file.id, label: file.filename }))
+    });
+    actions.push(
+      { kind: 'divider' },
+      { kind: 'action', id: 'remove', label: 'Remove from shelf', icon: 'x', onSelect: () => remove(entry, index) }
+    );
+    openContextMenu(e, actions);
   }
 
   function keydown(e: KeyboardEvent, entry: ShelfEntry, index: number) {
@@ -313,6 +336,7 @@
             draggable={!native} onpointerenter={e => enter(e, entry)} onpointerleave={leave}
             onpointerdown={e => pointerDown(e, entry)} ondragstart={e => dragStart(e, entry)}
             onfocus={() => tabKey = entry.key} onkeydown={e => keydown(e, entry, index)}
+            oncontextmenu={e => menu(e, entry, index)}
             onclick={e => {
               if (suppressClick && e.detail) return;
               leave();
@@ -370,14 +394,14 @@
       {/each}
     </div>
   </div>
-  {#if peek && strip}
-    {@const details = shelfDetails(peek.entry)}
+  {#if peek && peekEntry && strip}
+    {@const details = shelfDetails(peekEntry)}
     <div class="peek" role="tooltip" style:left={peek.left + 'px'}>
-      <AssetThumbnail item={peek.entry.item} attachment={details.file} size={68} />
+      <AssetThumbnail item={peekEntry.item} attachment={details.file} size={68} />
       <div>
         <bdi>{details.title}</bdi>
         <span>{details.detail}</span>
-        <span>{channelLabel(peek.entry.item.channel_slug)}</span>
+        <span>{channelLabel(peekEntry.item.channel_slug)}</span>
       </div>
     </div>
   {/if}

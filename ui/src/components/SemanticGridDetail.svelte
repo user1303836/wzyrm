@@ -52,6 +52,7 @@
     onClickTag,
     onAddToShelf,
     onDownloadAttachment,
+    onAttachmentContextMenu,
     onDragError
   }: {
     cell: SemanticGridCell;
@@ -72,6 +73,7 @@
     onClickTag?: (tag: string) => void;
     onAddToShelf: (item: Item, att?: Attachment) => void;
     onDownloadAttachment?: (att: Attachment) => void;
+    onAttachmentContextMenu?: (e: MouseEvent, att: Attachment, item: Item) => void;
     onDragError?: (msg: string) => void;
   } = $props();
 
@@ -101,8 +103,9 @@
     activeVisual ? visualAttachments.findIndex((a) => a.id === activeVisual.id) : -1
   );
 
+  const itemId = $derived(item.id);
   $effect(() => {
-    void item.id;
+    void itemId;
     activeVisualId = null;
     mediaFailed = '';
   });
@@ -336,7 +339,8 @@
     </div>
 
     {#if activeVisual}
-      <div class="sg-preview-block" data-semantic-detail-hero>
+      <div class="sg-preview-block" role="group" aria-label={activeVisual.filename} data-semantic-detail-hero
+        oncontextmenu={e => onAttachmentContextMenu?.(e, activeVisual, item)}>
         <button
           type="button"
           class="sg-media-preview-btn"
@@ -395,6 +399,7 @@
               class="sg-gallery-tile"
               class:active={isCurrent}
               data-semantic-detail-att={att.id}
+              oncontextmenu={e => onAttachmentContextMenu?.(e, att, item)}
               title={`${att.filename}${att.width && att.height ? ` (${att.width}×${att.height})` : ''} — click to preview`}
               draggable={!inTauri && !item._queued}
               onpointerdown={(e) => {
@@ -417,7 +422,8 @@
     {:else if attachments.length === 1 && primaryAtt?.kind === 'audio'}
       {@const isAct = $audioEngine.current?.file.id === primaryAtt.id}
       {@const isPlay = isAct && $audioEngine.playing}
-      <div class="sg-audio-card" data-semantic-detail-att={primaryAtt.id}>
+      <div class="sg-audio-card" role="group" aria-label={primaryAtt.filename} data-semantic-detail-att={primaryAtt.id}
+        oncontextmenu={e => onAttachmentContextMenu?.(e, primaryAtt, item)}>
         <div class="sg-audio-row">
           <button
             type="button"
@@ -448,7 +454,8 @@
         />
       </div>
     {:else if attachments.length === 1 && (primaryAtt?.kind === 'file' || primaryAtt?.kind === 'document')}
-      <div class="sg-file-card" data-semantic-detail-att={primaryAtt.id}>
+      <div class="sg-file-card" role="group" aria-label={primaryAtt.filename} data-semantic-detail-att={primaryAtt.id}
+        oncontextmenu={e => onAttachmentContextMenu?.(e, primaryAtt, item)}>
         <AssetThumbnail {item} attachment={primaryAtt} size={38} />
         <div class="sg-file-info">
           <div class="sg-file-name" title={primaryAtt.filename}>{primaryAtt.filename}</div>
@@ -477,7 +484,8 @@
             {#if att.kind === 'audio'}
               {@const isAct = $audioEngine.current?.file.id === att.id}
               {@const isPlay = isAct && $audioEngine.playing}
-              <div class="sg-audio-card compact" data-semantic-detail-att={att.id}>
+              <div class="sg-audio-card compact" role="group" aria-label={att.filename} data-semantic-detail-att={att.id}
+                oncontextmenu={e => onAttachmentContextMenu?.(e, att, item)}>
                 <div class="sg-audio-row">
                   <button
                     type="button"
@@ -519,7 +527,8 @@
                 />
               </div>
             {:else if att.kind === 'image' || att.kind === 'video'}
-              <div class="sg-file-card clickable" data-semantic-detail-att={att.id}>
+              <div class="sg-file-card clickable" role="group" aria-label={att.filename} data-semantic-detail-att={att.id}
+                oncontextmenu={e => onAttachmentContextMenu?.(e, att, item)}>
                 <button
                   type="button"
                   class="sg-att-row-main"
@@ -548,7 +557,8 @@
                 {/if}
               </div>
             {:else}
-              <div class="sg-file-card clickable" data-semantic-detail-att={att.id}>
+              <div class="sg-file-card clickable" role="group" aria-label={att.filename} data-semantic-detail-att={att.id}
+                oncontextmenu={e => onAttachmentContextMenu?.(e, att, item)}>
                 <button
                   type="button"
                   class="sg-att-row-main"

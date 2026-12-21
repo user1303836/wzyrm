@@ -304,7 +304,7 @@ type DragScope = { hubUrl: string; token: string | null; library: string | null 
 type PendingDrag = { files: Attachment[]; promise: Promise<string[]>; cancel: () => void };
 
 let dragScope: DragScope | undefined;
-const preparedPathCache = new Map<string, { path: string; itemId: string; id: string }>();
+const preparedPathCache = new Map<string, { path: string; itemId: string; id: string; filename: string }>();
 const preparedGroupCache = new Set<string>();
 const inflightPrepares = new Map<string, PendingDrag>();
 
@@ -424,15 +424,16 @@ export function forgetGeneratedFile(file: Attachment) {
 
 export function reconcileDragFiles(itemId: string, source?: Item) {
   if (!preparedPathCache.size && !inflightPrepares.size) return;
-  const missing = (id: string) => !source?.attachments?.some(file => file.id === id) && !(source && id === 'note-' + itemId);
+  const stale = ({ id, filename }: Pick<Attachment, 'id' | 'filename'>) =>
+    !(source && id === 'note-' + itemId) && !source?.attachments?.some(file => file.id === id && file.filename === filename);
   for (const [key, staged] of preparedPathCache) {
-    if (staged.itemId === itemId && missing(staged.id)) {
+    if (staged.itemId === itemId && stale(staged)) {
       preparedPathCache.delete(key);
       preparedGroupCache.clear();
     }
   }
   for (const [key, pending] of inflightPrepares) {
-    if (pending.files.some(file => file.item_id === itemId && missing(file.id))) {
+    if (pending.files.some(file => file.item_id === itemId && stale(file))) {
       pending.cancel();
       inflightPrepares.delete(key);
     }
@@ -477,7 +478,7 @@ export async function prepareDragFiles(
       throw new Error('Could not prepare every file. Drag again to retry.');
     }
     files.forEach((file, i) => {
-      preparedPathCache.set(dragCacheKey(file), { path: paths[i], itemId: file.item_id, id: file.id });
+      preparedPathCache.set(dragCacheKey(file), { path: paths[i], itemId: file.item_id, id: file.id, filename: file.filename });
     });
     if (files.length > 1) preparedGroupCache.add(key);
     return paths;

@@ -77,7 +77,7 @@
     onAddItemsToShelf,
     onDownloadAttachment,
     onItemContextMenu,
-    onAttachmentContextMenu: _onAttachmentContextMenu,
+    onAttachmentContextMenu,
     onDragError
   }: {
     data: SemanticGridResponse | null;
@@ -115,7 +115,7 @@
   } = $props();
 
   // Silence unused prop warning while honoring contract signature cleanly.
-  $effect(() => { void activeNavKind; void _onAttachmentContextMenu; });
+  $effect(() => { void activeNavKind; });
 
   let toolbarRef = $state<ReturnType<typeof SemanticGridToolbar> | null>(null);
   let viewportEl = $state<HTMLDivElement | null>(null);
@@ -1119,6 +1119,7 @@
           {onClickTag}
           {onAddToShelf}
           {onDownloadAttachment}
+          {onAttachmentContextMenu}
           {onDragError}
         />
       {/if}

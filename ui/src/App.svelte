@@ -75,6 +75,7 @@
     copyItems,
     postShelfReference,
     deleteAttachment,
+    renameAttachment,
     deleteChannel,
     deleteItem,
     deleteSavedView,
@@ -245,7 +246,7 @@
   import { notifyUsageChanged, recordTargets, recordUsage, syncUsage } from './lib/usage';
   import { parseSearchFilters } from './lib/searchFilters';
   import { includeJumpTarget } from './lib/aroundTime';
-  import { closeContextMenu, installLongPress, moreLikeThisAction, openButtonMenu, openContextMenu, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
+  import { closeContextMenu, installLongPress, moreLikeThisAction, openButtonMenu, openContextMenu, renameFileAction, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
   import { continuesCapture } from './lib/feed';
   import { lenses, remapSidebarFavorites, sidebarStorageKey } from './lib/sidebar';
   import {
@@ -265,6 +266,7 @@
   import TabDumpCard from './components/TabDumpCard.svelte';
   import DragPreview from './components/DragPreview.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
+  import RenameAttachment from './components/RenameAttachment.svelte';
   import { openWithActions } from './lib/openWith';
   import { hubLocation, hubPinControl, storageLocation } from './lib/hubPins';
   import { fileActionLabels, postActionLabels } from './lib/actionLabels';
@@ -615,6 +617,7 @@
 
   let sharing = $state.raw<ShelfTarget[] | null>(null);
   let selectedAttachments = $state<Attachment[]>([]);
+  let renameTarget = $state.raw<Attachment | null>(null);
   let selectedPosts = $state.raw<Item[]>([]);
   const selectedFiles = $derived(selectionFiles(selectedAttachments, selectedPosts));
   const selectedEntries = $derived(selectionEntries(selectedAttachments, selectedPosts));
@@ -2210,6 +2213,18 @@
     });
   }
 
+  async function saveFilename(id: string, name: string) {
+    const revision = connectionRevision;
+    const updated = await renameAttachment(id, name);
+    if (revision !== connectionRevision) return;
+    recentRevision++;
+    scheduleSemanticRefresh();
+    // A second edit can arrive over the socket before this response.
+    if (updated.seq < latestSeq) return refreshLive(updated.id);
+    upsertLocalItem(updated);
+    if (activeReplyParent?.id === updated.id) activeReplyParent = updated;
+  }
+
   function openAttachmentContextMenu(
     e: MouseEvent,
     att: Attachment,
@@ -2247,6 +2262,7 @@
     if (att.kind === 'image' && !item._queued) {
       entries.push(moreLikeThisAction(() => openQuickFind(null, '', att)));
     }
+    if (!item._queued) entries.push(renameFileAction(e, () => renameTarget = att));
     addItemActions(entries, item, triggerEditTags, att, opts);
     entries.push({ kind: 'divider' });
     if (!att.source_offline) entries.push(copyFileAction(item, att));
@@ -2422,6 +2438,7 @@
 
     entries.push({ kind: 'divider' });
 
+    if (firstAtt && !item._queued) entries.push(renameFileAction(e, () => renameTarget = firstAtt));
     addItemActions(entries, item, triggerEditTags, undefined, opts);
     const pin = !isTabDump && itemHubPin(item);
     if (pin) entries.push(pin.entry);
@@ -2864,6 +2881,7 @@
         quietSession = undefined;
         resetRecovery();
         connectionRevision++;
+        renameTarget = null;
         freshDeviceSaves = [];
         latestSeq = 0;
         pickedCapture = undefined;
@@ -4538,25 +4556,28 @@
     pendingPinnedChanges?.add(id);
     pendingReplyChanges?.add(id);
     reconcileDragFiles(id, source);
+    if (source?.attachments?.some(file => file.kind === 'audio')) audioEngine.syncFilenames(source);
     incoming?.reconcile(id, source);
     const fresh = freshDeviceSaves.find(save => save.id === id);
     if (source && fresh && (source.channel_id !== fresh.channel_id || source.thread_id !== fresh.thread_id)) {
       markDeviceSave(source);
     }
     if (firstDrop?.id === id) firstDrop = source ?? null;
-    const missing = (file: Attachment) => file.item_id === id && !source?.attachments?.some((att) => att.id === file.id);
     if (selectedPosts.some(post => post.id === id)) {
       selectedPosts = selectedPosts.flatMap(post => post.id !== id ? [post] : source ? [source] : []);
     }
-    if (selectedAttachments.some(missing)) {
-      selectedAttachments = selectedAttachments.filter((file) => !missing(file));
+    if (selectedAttachments.some(file => file.item_id === id)) {
+      const byId = new Map(source?.attachments?.map(file => [file.id, file]));
+      selectedAttachments = selectedAttachments.flatMap(file => file.item_id !== id ? file : byId.get(file.id) ?? []);
       if (!selectedAttachments.some(file => file.id === lastSelectedAttId)) lastSelectedAttId = selectedAttachments.at(-1)?.id ?? null;
     }
     if (lightboxEntry?.att.item_id === id) {
       const opened = lightboxEntry.att;
       const fresh = source?.attachments?.find((att) => att.id === opened.id);
       if (!fresh) lightboxEntry = null;
-      else if (fresh.kind === 'video') lightboxEntry.att = fresh;
+      else if (source && (fresh.kind === 'video' || fresh.filename !== opened.filename)) {
+        lightboxEntry = { ...lightboxEntry, att: fresh, item: source };
+      }
     }
     if (inspectedTarget?.itemId === id && inspectedTarget.attachmentId &&
         !source?.attachments?.some((att) => att.id === inspectedTarget?.attachmentId)) inspectedTarget = null;
@@ -5758,6 +5779,7 @@
     wsConnected = false;
     const attempt = ++connectionAttempt;
     connectionRevision++;
+    renameTarget = null;
     freshDeviceSaves = [];
     pairedDevice = firstDrop = null;
     cancelLiveRefresh();
@@ -6963,6 +6985,7 @@
         {/if}
         {#key activeLibraryId}
           <ShelfBar {shelf} {channels} {channelRedirects} bind:extraHeight={shelfHeight} onReveal={jumpToItem} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
+            onRenameAttachment={saveFilename}
             getItems={() => [...items, ...semanticItems, ...threadReplies, ...pinnedItems]}
             onRemoved={(message, restore, id) => offerUndo(message, restore, 'shelf:' + id)}
             onPosted={(it, library) => { if (activeLibraryId === library) acceptSaved(it); }} />
@@ -7142,6 +7165,7 @@
           onDownloadAttachment={handleDownloadSingleAttachment}
           onRevealAttachment={handleRevealAttachment}
           onRemoveFile={removeAttachment}
+          onRenameAttachment={saveFilename}
           onDeletePost={deletePost}
           onShareFile={(att) => shareFiles([att])}
           onToast={(msg) => showToast(msg)}
@@ -7533,6 +7557,9 @@
       onSent={() => showToast('Sent to your devices')} onCopied={() => showToast('24h read-only link copied')} />
   {/if}
   <ContextMenu />
+  {#if renameTarget}
+    <RenameAttachment file={renameTarget} onSave={saveFilename} onClose={() => renameTarget = null} />
+  {/if}
 {/if}
 
 <CopyFeedback />

@@ -1235,6 +1235,14 @@ export function purgeTrash(entry?: TrashEntry) {
   });
 }
 
+export function renameAttachment(attachmentId: string, filename: string): Promise<Item> {
+  return reqJSON<Item>(`/api/v1/attachments/${encodeURIComponent(attachmentId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename })
+  });
+}
+
 export function deleteAttachment(id: string) {
   return reqJSON<{ item_id: string; item?: Item; item_deleted: boolean; cleanup_pending: boolean }>(
     `/api/v1/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }

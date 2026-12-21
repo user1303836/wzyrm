@@ -1,4 +1,4 @@
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 import { resolveApiUrl, sameOriginAuthHeaders } from './api';
 import { withCorsParam } from './assetUrl';
 import type { ChannelIndex } from './channels';
@@ -311,24 +311,35 @@ function resolveItem(item: Item): Item {
   return latestChannels ? latestChannels.item(item) : item;
 }
 
-function syncChannels(index: ChannelIndex) {
-  latestChannels = index;
-  const remap = (target?: AudioTarget) => {
-    if (!target) return target;
-    const item = index.item(target.item);
-    return item === target.item ? target : { ...target, item };
-  };
+function syncTargets(map: (target: AudioTarget) => AudioTarget) {
+  const remap = (target?: AudioTarget) => target && map(target);
   const current = remap(preview.current);
   const a = remap(preview.a);
   const b = remap(preview.b);
   if (current !== preview.current || a !== preview.a || b !== preview.b) {
     update({ current, a, b });
   }
-  sampleEditor.update((editor) => {
-    if (!editor?.item) return editor;
-    const item = index.item(editor.item);
-    return item === editor.item ? editor : { ...editor, item };
+  const editor = get(sampleEditor);
+  if (editor?.item) {
+    const target = map({ file: editor.file, item: editor.item });
+    if (target.item !== editor.item || target.file !== editor.file) sampleEditor.set({ ...editor, ...target });
+  }
+}
+
+function syncChannels(index: ChannelIndex) {
+  latestChannels = index;
+  syncTargets(target => {
+    const item = index.item(target.item);
+    return item === target.item ? target : { ...target, item };
   });
 }
 
-export const audioEngine = { subscribe: store.subscribe, play, pause, toggle, close, setOption, setVolume, pin, compare, mount, syncChannels, resolveItem };
+function syncFilenames(item: Item) {
+  syncTargets(target => {
+    if (target.item.id !== item.id) return target;
+    const file = item.attachments?.find(att => att.id === target.file.id);
+    return file && file.filename !== target.file.filename ? { item, file } : target;
+  });
+}
+
+export const audioEngine = { subscribe: store.subscribe, play, pause, toggle, close, setOption, setVolume, pin, compare, mount, syncChannels, syncFilenames, resolveItem };
