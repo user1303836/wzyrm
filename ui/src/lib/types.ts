@@ -264,6 +264,7 @@ export interface SavedViewState {
   tile_size?: number;
   group_by_date?: boolean;
   stack_duplicates?: boolean;
+  files_filter?: { filename?: string; extension?: string };
   files_sort?: { key: 'name' | 'kind' | 'size' | 'channel' | 'saved'; dir: 'asc' | 'desc' };
 }
 

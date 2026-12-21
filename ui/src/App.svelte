@@ -1909,10 +1909,17 @@
     if (view.query !== previous.query) void loadFeed(activeNav);
   }
 
-  async function handlePinView(name: string, query: string, view_state?: SavedViewState): Promise<void> {
+  function workspaceToSave(): WorkspaceState {
+    return { ...currentWorkspace, library: viewMode === 'list' ? browseRef?.libraryHistory?.() : undefined };
+  }
+
+  async function handlePinView(name: string, query: string, view_state: SavedViewState) {
     const library = activeLibraryId;
     const created = await createSavedView({ name, query, view_state });
-    if (library === activeLibraryId) replaceSavedViews([...savedViews, created]);
+    if (library === activeLibraryId) replaceSavedViews([...savedViews.filter(v => v.id !== created.id), created]);
+    return view_state.files_filter && !created.view_state?.files_filter
+      ? 'Saved the view without filename filters. Update the hub to keep them.'
+      : `Saved view "${name}"`;
   }
 
   function draftView() {
@@ -1935,18 +1942,19 @@
     const name = viewDraft.name.trim();
     const query = viewDraft.query.trim();
     try {
-      const state = savedViewState(currentWorkspace);
+      const state = savedViewState(workspaceToSave());
+      let message;
       try {
-        await handlePinView(name, query, state);
+        message = await handlePinView(name, query, state);
       } catch (err) {
         if (revision === connectionRevision && err instanceof HttpError && err.status === 400 && state.view_mode === 'semantic') {
-          await handlePinView(name, query, { ...state, view_mode: 'grid' });
+          message = await handlePinView(name, query, { ...state, view_mode: 'grid' });
         } else {
           throw err;
         }
       }
       if (revision !== connectionRevision) return;
-      showToast(`Saved view "${name}"`);
+      showToast(message);
       if (unchanged()) viewDraft = null;
     } catch {
       if (revision === connectionRevision) showToast('Failed to save view');
@@ -4251,6 +4259,7 @@
   }
 
   function applyWorkspace(state: WorkspaceState) {
+    libraryRestore = state.library;
     ({ viewMode, typeFilter, dateFilter, sort, gridDensity, sheet, filesSort } = state);
   }
 
@@ -4337,7 +4346,6 @@
     aroundAnchor = null;
     activeArena = null;
     activeTabDumpId = null;
-    libraryRestore = restore?.library;
     applyWorkspace(workspace);
     threadForm = undefined;
     focusedItemId = restore?.focusedItemId ?? jump?.id ?? null;
@@ -7375,7 +7383,7 @@
         initialQuery={quickFind.query}
         initialState={quickFind}
         initialImage={quickFindImage}
-        workspace={{ ...currentWorkspace, query: workspaceQuery(activeNav), title: headerTitle }}
+        workspace={{ ...workspaceToSave(), query: workspaceQuery(activeNav), title: headerTitle }}
         channels={displayChannels(channels)}
         {tags}
         libraryId={activeLibraryId}

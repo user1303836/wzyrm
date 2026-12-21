@@ -95,12 +95,17 @@ func TestSavedViewStateRoundTrip(t *testing.T) {
 	var list model.SavedView
 	request("PATCH", path, `{"view_state":{"view_mode":"list","sort":"newest","contact_layout":"square",
 		"contact_spacing":"comfortable","tile_size":110,"group_by_date":true,"stack_duplicates":false,
-		"files_sort":{"key":"size","dir":"desc"}}}`, 200, &list)
+		"files_filter":{"filename":"rocket","extension":"txt"},"files_sort":{"key":"size","dir":"desc"}}}`, 200, &list)
 	want = &model.SavedViewState{
 		ViewMode: "list", Sort: "newest", ContactLayout: "square", ContactSpacing: "comfortable", TileSize: new(110),
+		FilesFilter: &model.ViewFileFilter{Filename: "rocket", Extension: new("txt")},
 		GroupByDate: new(true), StackDuplicates: new(false), FilesSort: &model.ViewFileSort{Key: "size", Dir: "desc"},
 	}
 	check(list)
+	var noExt model.SavedView
+	request("PATCH", path, `{"view_state":{"view_mode":"list","files_filter":{"extension":""}}}`, 200, &noExt)
+	want = &model.SavedViewState{ViewMode: "list", FilesFilter: &model.ViewFileFilter{Extension: new("")}}
+	check(noExt)
 
 	var updated model.SavedView
 	request("PATCH", path, `{"view_state":{"view_mode":"stream","sort":"relevance","date_filter":{"mode":"before","to":"2026-03-01"}}}`, 200, &updated)

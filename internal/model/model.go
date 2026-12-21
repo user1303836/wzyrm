@@ -287,6 +287,11 @@ type ViewFileSort struct {
 	Dir string `json:"dir"`
 }
 
+type ViewFileFilter struct {
+	Filename  string  `json:"filename,omitempty"`
+	Extension *string `json:"extension,omitempty"`
+}
+
 type SavedViewState struct {
 	ViewMode        string          `json:"view_mode,omitempty"`
 	TypeFilter      string          `json:"type_filter,omitempty"`
@@ -298,6 +303,7 @@ type SavedViewState struct {
 	TileSize        *int            `json:"tile_size,omitempty"`
 	GroupByDate     *bool           `json:"group_by_date,omitempty"`
 	StackDuplicates *bool           `json:"stack_duplicates,omitempty"`
+	FilesFilter     *ViewFileFilter `json:"files_filter,omitempty"`
 	FilesSort       *ViewFileSort   `json:"files_sort,omitempty"`
 }
 
