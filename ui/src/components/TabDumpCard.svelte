@@ -68,6 +68,7 @@
   }}
   oncontextmenu={(e) => onContextMenu?.(e, item)}
   onclick={() => {
+    if (window.getSelection()?.isCollapsed === false) return;
     onFocusItem?.(item);
     onOpen(item);
   }}

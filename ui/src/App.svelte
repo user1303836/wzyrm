@@ -447,6 +447,7 @@
   let feedCount = $state<number | null>(null);
   let archiveCount = $state<number | null>(null);
   let awayFromLatest = $state(false);
+  const readingPositions = new Map<string, Pick<NavSnapshot, 'scrollTop' | 'anchor'>>();
   const recentFeeds = new Map<string, Item[] | null>();
   let activeLibraryId = $state<string | null>(initialLibraryId);
   let feedHub = initialHub;
@@ -1173,6 +1174,7 @@
   }
 
   function resetRecovery() {
+    readingPositions.clear();
     hotkeySync.reset();
     cancelPendingSaves();
     libraryRestore = undefined;
@@ -3797,6 +3799,7 @@
     if (feedHub !== hub || feedToken !== token || feedLibraryId !== lib) {
       cancelLiveRefresh();
       recentFeeds.clear();
+      readingPositions.clear();
       savedAfterReconnect = new Set();
       feedHub = hub;
       feedToken = token;
@@ -4362,6 +4365,13 @@
     const workspace = restore ?? workspaceState(nav, !jump && channel ? channel.default_view : 'stream', activeLibraryId, !jump);
     if (before && !jump && !before.quickFind && !activeArena && !activeTabDumpId && !readerLink && !lightboxEntry &&
         sameWorkspace(before, { ...before, ...workspace, activeNav: nav })) return;
+    if (before?.activeNav.kind === 'channel' && !before.activeNav.threadId && activeChannel && feedReady && feedViewportEl &&
+        !activeArena && !activeTabDumpId && before.viewMode === 'stream' && before.typeFilter === 'all' && !before.dateFilter && before.sort === 'newest') {
+      if (!hasNewer && nearBottom(feedViewportEl)) readingPositions.delete(activeChannel.id);
+      else readingPositions.set(activeChannel.id, { scrollTop: before.scrollTop, anchor: before.anchor });
+    }
+    const position = !restore && !jump && !initial && channel && nav.kind === 'channel' && !nav.threadId && workspace.viewMode === 'stream'
+      ? readingPositions.get(channel.id) : undefined;
     overlayRequest?.abort();
     restoreLoop = null;
     quickFind = undefined;
@@ -4393,7 +4403,9 @@
     }
 
     if (channel) rememberChannel(activeLibraryId, channel.id);
-    const loading = loadFeed(nav, { jump, restore });
+    const loading = loadFeed(nav, { jump, restore: position
+      ? { ...workspace, ...position, activeNav: nav, focusedItemId: null }
+      : restore });
     if (before) navigation.push(before);
     else if (initial) navigation.reset();
     await loading;

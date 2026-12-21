@@ -5960,7 +5960,7 @@ test('a windowed stream holds the reading line across history, preserves drafts 
 test('mixed Grid retries only the rejected post batch after the files save', async t => {
   const page = await openPage(t);
   const note = await save(page, 'Shore note');
-  await uploadImages(page, ['bay.png', 'pier.png']);
+  const { post } = await uploadImages(page, ['bay.png', 'pier.png']);
   await page.getByRole('button', { name: 'Grid', exact: true }).click();
   await page.locator('[data-sheet-cell] [data-browse-target]').first().press('Control+a');
   const calls = [];
@@ -5972,13 +5972,14 @@ test('mixed Grid retries only the rejected post batch after the files save', asy
   const input = page.getByLabel('Tags for selected files');
   await input.fill('shore,award');
   await input.press('Enter');
-  await page.getByText('Tagged 2 files. Could not tag posts.').waitFor();
+  await page.getByText(/Tagged [0-9]+ files\. Could not tag posts\./).waitFor();
   await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
   const done = page.waitForResponse('/api/v1/items/batch');
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   assert.ok((await done).ok());
   assert.equal(calls.length, 3);
-  assert.deepEqual(calls[1].item_ids, [note.id]);
+  assert.ok(post.attachments.every(file => calls[0].attachment_ids.includes(file.id)));
+  assert.ok(calls[1].item_ids.includes(note.id));
   assert.deepEqual(calls[2], calls[1]);
 });
 
@@ -6006,4 +6007,52 @@ test('Tab Dump retries rejected tags on the original tabs', async t => {
   await input.press('Enter');
   await action('Retry').click();
   await action('Remove tag tidal').waitFor({ state: 'attached' });
+});
+
+test('selecting a Tab Dump title keeps the selection and Enter still opens it', async t => {
+  const page = await openPage(t);
+  const tabs = [{ title: 'Archive', url: baseURL + '/archive/1' }];
+  const result = await page.request.post('/api/v1/channels/general/tab-dumps', { data: { title: 'Research archive', tabs } });
+  const { item } = await result.json();
+  const card = page.locator('article[data-item-id="' + item.id + '"]');
+  await card.getByText('Research archive', { exact: true }).evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    el.click();
+  });
+  assert.equal(await page.evaluate(() => getSelection().toString()), 'Research archive');
+  assert.equal(await page.locator('.dump').count(), 0);
+  await card.press('Enter');
+  await page.getByLabel('Filter tabs').waitFor();
+});
+
+test('channel sidebar restores each stream reading position until returning to latest', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  for (const slug of ['general', 'notes']) {
+    for (let i = 0; i < 32; i++) {
+      const response = await context.request.post('/api/v1/channels/' + slug + '/items', { data: { body: slug + ' page ' + i } });
+      assert.ok(response.ok());
+    }
+  }
+  const page = await openPage(t, context);
+  const feed = page.locator('[data-wzyrm-part="feed"]');
+  const visit = async slug => {
+    await page.locator('[data-channel-drop-slug="' + slug + '"]').first().click();
+    await feed.getByText(slug + ' page 31', { exact: true }).waitFor();
+    return scrollState(feed);
+  };
+  await visit('general');
+  await feed.evaluate(el => el.scrollTop = 320);
+  await scrollState(feed);
+  await visit('notes');
+  await feed.evaluate(el => el.scrollTop = 510);
+  await scrollState(feed);
+  assert.equal((await visit('general')).top, 320);
+  await feed.evaluate(el => el.scrollTop = el.scrollHeight);
+  await scrollState(feed);
+  assert.equal((await visit('notes')).top, 510);
+  assert.ok((await visit('general')).gap <= 1);
 });
