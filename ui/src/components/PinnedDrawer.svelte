@@ -19,6 +19,8 @@
     open,
     channel,
     items,
+    total = null,
+    onMore,
     loading = false,
     error = null,
     selectedIds = new Set<string>(),
@@ -39,6 +41,8 @@
     open: boolean;
     channel: Channel | null;
     items: Item[];
+    total?: number | null;
+    onMore?: () => void;
     loading?: boolean;
     error?: string | null;
     selectedIds?: Set<string>;
@@ -96,9 +100,9 @@
         <span class="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)] truncate">
           Pinned
         </span>
-        {#if !loading && !error && sortedItems.length}
+        {#if sortedItems.length}
           <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)]">
-            {sortedItems.length}
+            {Math.max(total ?? 0, sortedItems.length)}
           </span>
         {/if}
       </div>
@@ -286,6 +290,12 @@
             {/if}
           </article>
         {/each}
+        {#if error}<p class="text-xs text-[var(--status-danger-ink)]" role="alert">{error}</p>{/if}
+        {#if onMore}
+          <button class="header-button w-full justify-center" type="button" disabled={loading} onclick={onMore}>
+            {loading ? 'Loading pins…' : 'Load more pins'}
+          </button>
+        {/if}
       {/if}
     </div>
   </aside>

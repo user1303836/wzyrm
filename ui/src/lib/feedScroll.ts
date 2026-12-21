@@ -1,4 +1,5 @@
-import type { Item } from './types';
+import type { Item, ItemsPage } from './types';
+import type { PageCursor } from './api';
 
 type Anchor = 'bottom' | HTMLElement | (() => HTMLElement | null) | null;
 
@@ -202,4 +203,13 @@ export function mergeHistory(current: Item[], page: Item[], direction: 'older' |
   const ids = new Set(current.map(item => item.id));
   const next = page.filter(item => !ids.has(item.id));
   return direction === 'older' ? [...current, ...next] : [...next, ...current];
+}
+
+export function drawerCursors(page: ItemsPage, cursor: PageCursor = {}, previous: PageCursor = {}): PageCursor {
+  const oldest = page.items.at(-1)?.id;
+  const newest = page.items[0]?.id;
+  return {
+    before: cursor.after ? previous.before : page.has_older && oldest !== cursor.before ? oldest : undefined,
+    after: cursor.before ? previous.after : page.has_newer && newest !== cursor.after ? newest : undefined
+  };
 }

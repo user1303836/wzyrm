@@ -9,7 +9,7 @@
   import { blocksWorkspaceInput, dismissLayer } from './lib/layerStack';
   import { installTooltips } from './lib/tooltip';
   import { installEdgeScroll } from './lib/edgeScroll';
-  import { captureFeedAnchor, createFeedScroll, feedEdges, hasFeedWindow, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
+  import { captureFeedAnchor, createFeedScroll, drawerCursors, feedEdges, hasFeedWindow, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
   import { provideMediaTools } from './lib/mediaTools.svelte';
   import { clearFileTypeIconCache } from './lib/fileIcons';
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
@@ -84,7 +84,6 @@
     fetchAttachmentLocation,
     fetchBootstrap,
     fetchChannels,
-    fetchChannelItems,
     fetchChannelThreads,
     fetchItemsPage,
     type PageCursor,
@@ -629,6 +628,9 @@
   let loadingPinned = $state(false);
   let pinnedError = $state<string | null>(null);
   let pinnedRequestSeq = 0;
+  let pinPage = $state<PageCursor>({});
+  let pinTotal = $state<number | null>(null);
+  let pinLoad: AbortController | undefined;
   let pendingPinnedChanges: Set<string> | undefined;
 
   let activeReplyParent = $state<Item | null>(null);
@@ -637,6 +639,12 @@
   let loadingReplies = $state(false);
   let repliesError = $state<string | null>(null);
   let repliesRequestSeq = 0;
+  let replyPage = $state<PageCursor>({});
+  let replyLoad: AbortController | undefined;
+  $effect(() => {
+    if (!pinnedDrawerOpen) pinLoad?.abort();
+    if (!activeReplyParent) replyLoad?.abort();
+  });
   let pendingReplyChanges: Set<string> | undefined;
   let sendingReplies = $state(0);
 
@@ -3328,15 +3336,20 @@
     }
   });
 
-  function mergeDrawerPage(page: Item[], current: Item[], changed: Set<string>) {
+  function mergeDrawerPage(page: Item[], current: Item[], changed: Set<string>, cursor: PageCursor) {
+    const incoming = page.filter(row => !changed.has(row.id)).map(currentChannels.item);
+    if (cursor.before || cursor.after) return mergeHistory(current, incoming, cursor.before ? 'older' : 'newer');
     // A changed ID missing from the live rows was deleted or moved out of this drawer.
-    return [
-      ...current.filter(row => changed.has(row.id)),
-      ...page.filter(row => !changed.has(row.id)).map(currentChannels.item)
-    ];
+    return [...current.filter(row => changed.has(row.id)), ...incoming];
   }
 
-  async function loadPinnedForActiveChannel(opts?: { silent?: boolean }) {
+  async function loadPinnedForActiveChannel(opts?: { silent?: boolean; before?: string }) {
+    pinLoad?.abort();
+    const cursor = { before: opts?.before };
+    if (!cursor.before && !opts?.silent) {
+      pinPage = {};
+      pinTotal = null;
+    }
     const targetId = activeChannel?.id;
     if (!targetId) {
       pinnedRequestSeq += 1;
@@ -3352,12 +3365,16 @@
       pinnedError = null;
     }
     try {
-      const fresh = await fetchChannelItems(targetId, { lens: 'pinned', limit: 100 });
-      if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id) return;
-      pinnedItems = mergeDrawerPage(fresh, pinnedItems, changes);
+      pinLoad = new AbortController();
+      const fresh = await fetchItemsPage({ channel: targetId, lens: 'pinned', cursor, sort: 'newest', limit: 100, signal: pinLoad.signal });
+      if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id || !pinnedDrawerOpen) return;
+      pinPage = drawerCursors(fresh, cursor, pinPage);
+      pinTotal = fresh.total_count;
+      pinnedItems = mergeDrawerPage(fresh.items, pinnedItems, changes, cursor);
       pinnedError = null;
     } catch (err) {
-      if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id) return;
+      if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id || !pinnedDrawerOpen) return;
+      if (cursor.before && err instanceof HttpError && err.status === 404) return loadPinnedForActiveChannel();
       if (!opts?.silent || pinnedItems.length === 0) {
         pinnedError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
       }
@@ -5312,30 +5329,41 @@
     });
     repliesError = null;
     threadReplies = [];
-    if (item.reply_thread_id) {
-      activeReplyThreadId = item.reply_thread_id;
-      loadingReplies = true;
-      const channel = item.channel_id || item.channel_slug;
-      const changes = pendingReplyChanges = new Set<string>();
-      try {
-        if (!channel) throw new Error('This channel is unavailable.');
-        const list = await fetchChannelItems(channel, { threadId: item.reply_thread_id, repliesOnly: true, limit: 100 });
-        if (reqSeq !== repliesRequestSeq || activeReplyParent?.id !== item.id) return;
-        threadReplies = mergeDrawerPage(target ? includeJumpTarget(list, target) : list, threadReplies, changes)
-          .sort((a, b) => a.id.localeCompare(b.id));
-        repliesError = null;
-      } catch (err) {
-        if (reqSeq !== repliesRequestSeq) return;
-        repliesError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
-      } finally {
-        if (pendingReplyChanges === changes) pendingReplyChanges = undefined;
-        if (reqSeq === repliesRequestSeq) {
-          loadingReplies = false;
-        }
-      }
-    } else {
-      activeReplyThreadId = null;
+    replyPage = {};
+    activeReplyThreadId = item.reply_thread_id ?? null;
+    if (!item.reply_thread_id) {
+      replyLoad?.abort();
       loadingReplies = false;
+      return;
+    }
+    await loadReplyPage(item, { around: target?.id }, reqSeq);
+  }
+
+  async function loadReplyPage(item: Item, cursor: PageCursor, reqSeq = ++repliesRequestSeq) {
+    const threadId = activeReplyThreadId;
+    if (!threadId) return;
+    replyLoad?.abort();
+    replyLoad = new AbortController();
+    loadingReplies = true;
+    repliesError = null;
+    const channel = item.channel_id || item.channel_slug;
+    const changes = pendingReplyChanges = new Set<string>();
+    try {
+      if (!channel) throw new Error('This channel is unavailable.');
+      const page = await fetchItemsPage({ channel, threadId, repliesOnly: true, cursor, limit: 100, sort: 'newest', signal: replyLoad.signal });
+      if (reqSeq !== repliesRequestSeq || activeReplyParent?.id !== item.id) return;
+      replyPage = drawerCursors(page, cursor, replyPage);
+      threadReplies = mergeDrawerPage(page.items, threadReplies, changes, cursor)
+        .sort((a, b) => a.id.localeCompare(b.id));
+      repliesError = null;
+    } catch (err) {
+      if (reqSeq !== repliesRequestSeq) return;
+      repliesError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
+    } finally {
+      if (pendingReplyChanges === changes) pendingReplyChanges = undefined;
+      if (reqSeq === repliesRequestSeq) {
+        loadingReplies = false;
+      }
     }
   }
 
@@ -6196,6 +6224,8 @@
       spacePreview.cancel();
       stashReads.abort();
       feedSearch?.abort();
+      pinLoad?.abort();
+      replyLoad?.abort();
       overlayRequest?.abort();
       history.scrollRestoration = scrollRestoration;
       stopEdgeScroll();
@@ -7114,6 +7144,8 @@
         channel={activeChannel}
         items={pinnedItems}
         loading={loadingPinned}
+        total={pinPage.before ? pinTotal : null}
+        onMore={pinPage.before ? () => loadPinnedForActiveChannel({ before: pinPage.before }) : undefined}
         error={pinnedError}
         {selectedIds}
         {selectedAttachments}
@@ -7142,6 +7174,8 @@
         onOpenArena={openArena}
         replies={threadReplies}
         loading={loadingReplies}
+        onOlder={replyPage.before ? () => activeReplyParent && loadReplyPage(activeReplyParent, { before: replyPage.before }) : undefined}
+        onNewer={replyPage.after ? () => activeReplyParent && loadReplyPage(activeReplyParent, { after: replyPage.after }) : undefined}
         error={repliesError}
         sending={sendingReplies > 0}
         offline={isOffline}
