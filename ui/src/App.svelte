@@ -15,7 +15,7 @@
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
   import { canPreviewWithSpace, createSpacePreview } from './lib/lightboxPeek';
   import TrashView from './components/TrashView.svelte';
-  import { nameForm, submitName } from './lib/nameForm';
+  import { nameForm, submitName, unchangedForm, savedViewPatch } from './lib/nameForm';
   import { UndoStack, priorLocation, priorRoute, tabRestore, conditionalDelete, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
     createNavHistory, navFromHash, sameWorkspace, savedViewState, workspaceQuery, workspaceState,
@@ -1929,30 +1929,38 @@
     e.preventDefault();
     if (savingFilter || !viewDraft?.name.trim() || !viewDraft.query.trim()) return;
     savingFilter = true;
+    const unchanged = unchangedForm(e, () => [viewDraft, viewDraft?.name, viewDraft?.query]);
+    const revision = connectionRevision;
     const name = viewDraft.name.trim();
+    const query = viewDraft.query.trim();
     try {
       const state = savedViewState(currentWorkspace);
       try {
-        await handlePinView(name, viewDraft.query.trim(), state);
+        await handlePinView(name, query, state);
       } catch (err) {
-        if (err instanceof HttpError && err.status === 400 && state.view_mode === 'semantic') {
-          await handlePinView(name, viewDraft.query.trim(), { ...state, view_mode: 'grid' });
+        if (revision === connectionRevision && err instanceof HttpError && err.status === 400 && state.view_mode === 'semantic') {
+          await handlePinView(name, query, { ...state, view_mode: 'grid' });
         } else {
           throw err;
         }
       }
+      if (revision !== connectionRevision) return;
       showToast(`Saved view "${name}"`);
-      viewDraft = null;
+      if (unchanged()) viewDraft = null;
     } catch {
-      showToast('Failed to save view');
+      if (revision === connectionRevision) showToast('Failed to save view');
     } finally {
       savingFilter = false;
     }
   }
 
   async function handleEditView(view: SavedView, name: string, query: string) {
+    const patch = savedViewPatch(view, name, query);
+    if (!Object.keys(patch).length) return true;
+    const revision = connectionRevision;
     try {
-      const updated = await updateSavedView(view.id, { name, query });
+      const updated = await updateSavedView(view.id, patch);
+      if (revision !== connectionRevision) return false;
       invalidateFeeds();
       replaceSavedViews(savedViews.map((v) => v.id === updated.id ? updated : v));
       return true;

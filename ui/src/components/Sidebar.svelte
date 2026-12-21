@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { autofocus, escape, focusNearest, focusPanel, navigationKey, overlayDrag, restoreFocus, rovingList, showDialog } from '../lib/focus';
   import { openContextMenu, type ContextMenuEntry, type ContextMenuAction } from '../lib/contextMenu';
-  import { nameForm, submitName } from '../lib/nameForm';
+  import { nameForm, submitName, unchangedForm } from '../lib/nameForm';
   import { channelLabel } from '../lib/channels';
   import { isMergeableChannel, pruneChannelSelection, updateChannelSelection } from '../lib/channelMerge';
   import { dropChannel, stepChannel, type ChannelGroup, type ChannelMove } from '../lib/channelOrder';
@@ -150,7 +150,7 @@
   }
 
   function editView(view: SavedView) {
-    editingView = view;
+    editingView = { ...view };
     viewName = view.name;
     viewQuery = view.query;
   }
@@ -159,10 +159,12 @@
     e.preventDefault();
     const view = editingView;
     if (!view || !viewName.trim() || !viewQuery.trim() || savingView) return;
+    const unchanged = unchangedForm(e, () => [viewName, viewQuery]);
+    const name = viewName.trim(), query = viewQuery.trim();
     savingView = true;
     try {
-      const saved = await onEditView(view, viewName.trim(), viewQuery.trim());
-      if (saved && view === editingView) editingView = null;
+      const saved = await onEditView(view, name, query);
+      if (saved && view === editingView) editingView = unchanged() ? null : { ...view, name, query };
     } finally {
       savingView = false;
     }

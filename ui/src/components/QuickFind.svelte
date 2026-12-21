@@ -5,6 +5,7 @@
   import { dismissLayer } from '../lib/layerStack';
   import { onMount, tick, untrack } from 'svelte';
   import type { Attachment, Channel, GridDensity, ImageSignature, Item, SavedViewState, SearchSort, StatusResponse, Tag } from '../lib/types';
+  import { unchangedForm } from '../lib/nameForm';
   import { savedViewState, workspaceState, type QuickFindState, type WorkspaceState } from '../lib/navHistory';
   import { sheetPreferences } from '../lib/contactSheet';
   import {
@@ -478,6 +479,7 @@
   async function submitView(event: SubmitEvent) {
     event.preventDefault();
     if (busy || !pinQuery || !onPinView) return;
+    const unchanged = unchangedForm(event, () => [pinName, pinQuery, pinMode, pinSort, pinDensity, includeFilters]);
     const name = pinName.trim() || pinQuery.slice(0, 32);
     const executed = rememberedQuery || search;
     busy = true;
@@ -492,8 +494,9 @@
       }));
       rememberSearch(libraryId, executed);
       if (disposed) return;
-      pinning = false;
       notify(`Saved view "${name}"`);
+      if (!unchanged()) return;
+      pinning = false;
       input.focus();
     } catch {
       notify('Could not save the view. Try again.');

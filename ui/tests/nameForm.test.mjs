@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { nameForm, submitName } from '../src/lib/nameForm.ts';
+import { nameForm, submitName, unchangedForm, savedViewPatch } from '../src/lib/nameForm.ts';
 
 test('double Enter creates one thread and a late response belongs only to the old form', async () => {
   const original = nameForm();
@@ -28,4 +28,26 @@ test('channel and category errors retain the name for a single retry', async () 
   form.name = 'works';
   assert.deepEqual(await submitName(form, async () => {}), { result: undefined });
   assert.equal(form.error, '');
+});
+
+test('late saves cannot dismiss a replaced view form or edits made in flight', () => {
+  const form = { isConnected: true };
+  let query = 'field', sort = 'newest';
+  const unchanged = unchangedForm({ currentTarget: form }, () => ['Recordings', query, sort]);
+  assert.ok(unchanged());
+  query = 'field spring 2026';
+  assert.ok(!unchanged());
+  query = 'field';
+  sort = 'oldest';
+  assert.ok(!unchanged());
+  sort = 'newest';
+  form.isConnected = false;
+  assert.ok(!unchanged());
+});
+
+test('saved view edits omit unchanged fields to preserve another window’s edits', () => {
+  const view = { name: 'Recordings', query: 'field' };
+  assert.deepEqual(savedViewPatch(view, 'Studio', 'field'), { name: 'Studio' });
+  assert.deepEqual(savedViewPatch(view, 'Recordings', 'field spring'), { query: 'field spring' });
+  assert.deepEqual(savedViewPatch(view, 'Recordings', 'field'), {});
 });

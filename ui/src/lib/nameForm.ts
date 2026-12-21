@@ -15,3 +15,20 @@ export async function submitName<T>(form: ReturnType<typeof nameForm>, create: (
     form.busy = false;
   }
 }
+
+export function unchangedForm(event: SubmitEvent, fields: () => readonly unknown[]) {
+  const form = event.currentTarget as HTMLFormElement;
+  const submitted = fields();
+  return () => {
+    if (!form.isConnected) return false;
+    const current = fields();
+    return current.length === submitted.length && submitted.every((value, i) => value === current[i]);
+  };
+}
+
+export function savedViewPatch(view: { name: string; query: string }, name: string, query: string) {
+  return {
+    ...(name === view.name ? {} : { name }),
+    ...(query === view.query ? {} : { query })
+  };
+}
