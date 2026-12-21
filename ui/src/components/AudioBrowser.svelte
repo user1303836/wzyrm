@@ -3,7 +3,7 @@
   import { onDestroy, tick } from 'svelte';
   import type { Attachment, Item } from '../lib/types';
   import { fetchLibraryPage } from '../lib/api';
-  import { createLibraryPager, type LibraryScope, type PageChanged } from '../lib/library';
+  import { clearLibrarySearch, createLibraryPager, type LibraryScope, type PageChanged } from '../lib/library';
   import { audioAnalyses, audioEngine, analyzeFile, sampleEditor, type AudioTarget } from '../lib/audioEngine';
   import { audioEstimates, audioRows, type AudioRow } from '../lib/audioMetadata';
   import { attachmentDragTargets, beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
@@ -123,11 +123,6 @@
       if (!e.repeat) compare(k);
       return true;
     }
-    if (k === 'tab' && $audioEngine.a && $audioEngine.b &&
-        (e.target === document.body || (e.target instanceof Element && e.target.closest('[data-audio-row]')))) {
-      compare(activeId === $audioEngine.a.file.id ? 'b' : 'a');
-      return true;
-    }
     const rowId = target?.closest<HTMLElement>('[data-audio-row]')?.dataset.audioRow ?? cursor;
     const index = rows.findIndex(row => row.file.id === rowId);
     if (k === ' ' && index < 0 && activeId && !hasPreviewControls()) {
@@ -176,7 +171,8 @@
         <Icon name="search" size={14} />
         <input type="search" aria-label="Search audio" placeholder="Search audio" bind:value={query}
           onkeydown={e => {
-            if (isPlainKey(e) && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            if (clearLibrarySearch(e, query)) query = '';
+            else if (isPlainKey(e) && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
               e.preventDefault();
               pager.whenReady(() => {
                 if (document.activeElement === e.target) handleKey(e);
@@ -241,7 +237,6 @@
         {#if $audioEngine.a && $audioEngine.b}
           <button type="button" class="header-button" aria-pressed={$audioEngine.sync} class:active={$audioEngine.sync}
             onclick={() => audioEngine.setOption('sync')}><Icon name="clock" size={13} />Sync position</button>
-          <span class="hint"><kbd>Tab</kbd> Switch</span>
         {/if}
       </div>
     {/if}
@@ -355,7 +350,7 @@
     color: var(--ink-primary);
   }
   .browser-top { position: sticky; top: 0; z-index: 1; background: var(--bg-canvas); }
-  .tools, .compare, .transport, .field, .controls, .regions, .actions, .hint { display: flex; align-items: center; }
+  .tools, .compare, .transport, .field, .controls, .regions, .actions { display: flex; align-items: center; }
   .tools { gap: 8px; flex-wrap: wrap; padding: 12px 18px; }
   .field {
     border: 1px solid var(--border-subtle);
@@ -385,7 +380,6 @@
   .compare button:has(kbd) { max-width: 28%; }
   .compare button span, .sample-name span, .format, .channel button, small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   kbd { font: 11px var(--font-mono); padding: 1px 4px; border: 1px solid var(--border-strong); border-radius: 4px; }
-  .hint { gap: 5px; margin-left: auto; font-size: 11px; color: var(--ink-muted); }
   .columns, .regions {
     --inset: 13px;
     --controls: 64px;
@@ -471,7 +465,7 @@
   @container samples (width < 495px) {
     .columns, .regions { --controls: 55px; --column-gap: 4px; }
     .columns { grid-template-columns: var(--controls) minmax(65px, 1fr) 30px 22px 95px; row-gap: 4px; padding-block: 4px; }
-    .labels .length, .labels .wave, .hint, .match-label { display: none; }
+    .labels .length, .labels .wave, .match-label { display: none; }
     .length { grid-area: 2 / 1 / 3 / 2; text-align: center; }
     .wave { grid-area: 2 / 2 / 3 / -1; }
     .controls { margin-left: -2px; }
