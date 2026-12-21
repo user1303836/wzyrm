@@ -5,7 +5,7 @@ import { basename, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { icons } from '../public/vendor/lucide.mjs'
 import { fallback, fileSize } from '../public/assets/releases.js'
-import { siteHeader } from '../pages/layout.mjs'
+import { escapeHTML, macInstallCommand, macInstallSummary, siteHeader } from '../pages/layout.mjs'
 
 const base = fileURLToPath(new URL('../pages/home/', import.meta.url))
 const read = (name) => readFileSync(join(base, name), 'utf8')
@@ -21,7 +21,7 @@ const playlist = Object.keys(artists)
 
 function download(id, platform, format) {
   const { url, size } = fallback.assets[id]
-  const help = platform === 'macOS' ? ' aria-describedby="macInstall"' : ''
+  const help = id === 'silicon' || id === 'intel' ? ' aria-describedby="macInstall"' : ''
   return `<a data-asset="${id}" href="${url}" target="_blank" rel="noreferrer"${help}>
       <span>${platform}</span><span>${format}</span><span data-size="${id}">${fileSize(size)}</span>
       <i data-lucide="download"></i>
@@ -122,9 +122,12 @@ export function home(dir) {
   inject('siteHeader', siteHeader('home'))
   inject('infoHead', siteHeader('info'))
   inject('zone', read('zone.html'))
+  inject('mac-command', escapeHTML(macInstallCommand))
+  inject('mac-summary', macInstallSummary)
+  inject('download-version', fallback.tag)
   inject('mac-downloads', [
-    download('silicon', 'macOS', 'Apple silicon'),
-    download('intel', 'macOS', 'Intel'),
+    download('silicon', 'Mac .dmg', 'Apple silicon'),
+    download('intel', 'Mac .dmg', 'Intel'),
   ].join('\n    '))
   inject('other-downloads', [
     download('windows', 'Windows', 'x64'),

@@ -23,9 +23,15 @@
 
 ## Quick start
 
-**On a Mac**, [download the disk image](https://wzyrm.com/#download) for Apple silicon or Intel. Open the `.dmg`, drag **wzyrm** to **Applications** and open it there. The bundled hub needs macOS 13 or later.
+**Mac (macOS 13 or later).** [Read the installer](https://wzyrm.com/install.sh). If you trust it, open **Terminal** from Spotlight, paste this line and press **Return**.
 
-wzyrm isn’t notarized by Apple. If macOS reports damage or malware, stop. If Apple can’t verify wzyrm, click **Done**. If you trust the download, find wzyrm in **System Settings → Privacy & Security**. Click **Open** if shown, then **Open Anyway**. [Check your download and read the first launch guide](https://wzyrm.com/docs/#first-launch).
+```sh
+curl -fsSL https://wzyrm.com/install.sh | sh
+```
+
+The script downloads the official GitHub release for your Mac, checks its SHA-256 checksum and installs `/Applications/wzyrm.app` by default. Open **wzyrm** from the Applications folder shown in Terminal.
+
+[Apple silicon and Intel disk images](https://wzyrm.com/#download) are also available. Apple hasn’t notarized wzyrm. If macOS says **“wzyrm” is damaged** or there’s no **Open Anyway** button, [follow the Mac first launch guide](https://wzyrm.com/docs/#first-launch).
 
 1. Open wzyrm on macOS, Windows or Linux. You spawn in with a single channel `#general`.
 2. Start dumping stuff into `#general` or make new channels. Everything is chronological-- it's like you're using Discord except it's just you and your files.

@@ -594,27 +594,108 @@ dialog h2 {
 #downloads {
   width: min(92vw, 520px);
   text-transform: lowercase;
+  overscroll-behavior: contain;
 }
-#macInstall {
-  margin: 0 0 16px;
-  color: var(--muted);
-  font: 13px/1.5 var(--sans);
+#closeDl,
+#downloads nav a,
+.mac-title a {
+  line-height: 32px;
+}
+#macSetup {
+  border-top: 1px solid var(--line);
+  padding-block: 8px 14px;
   text-transform: none;
+}
+.mac-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+#macHeading,
+#directHeading {
+  font: inherit;
+  font-weight: 600;
+}
+#directHeading {
+  padding-block: 10px;
+  border-top: 1px solid var(--line);
+}
+#macHeading span,
+#directHeading span,
+.mac-title a {
+  font-size: 12px;
+  font-weight: 400;
+}
+#macHeading span,
+#directHeading span {
+  margin-left: .5ch;
+  color: var(--muted);
+}
+#macSetup p {
+  color: var(--copy);
+  font: 13px/1.5 var(--sans);
   text-wrap: pretty;
 }
-#macInstall strong {
+#macSetup strong {
   color: var(--white);
   font-weight: 500;
+}
+#macSetup p code {
+  font: 12px var(--mono);
+}
+.mac-run {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 10px;
+  margin-block: 4px;
+}
+#macStep {
+  grid-column: 1 / -1;
+}
+#macCommand {
+  font: 13px/1.6 var(--mono);
+  overflow-wrap: anywhere;
+  -webkit-user-select: all;
+  user-select: all;
+}
+#copyMac {
+  min-height: 40px;
+  color: var(--signal);
+}
+#macSetup #macInstall {
+  margin-top: 10px;
+  color: var(--muted);
 }
 #macInstall a {
   display: inline-block;
   color: var(--signal);
-  margin-top: 4px;
+}
+@media (max-width: 530px) {
+  #downloads {
+    padding: 16px;
+  }
+  .mac-run {
+    margin-block: 0 9px;
+  }
+  #macStep {
+    grid-column: 1;
+  }
+  #copyMac {
+    grid-area: 1 / 2;
+    min-height: 44px;
+  }
+  #macCommand {
+    grid-column: 1 / -1;
+    font-size: clamp(11.5px, 3vw, 13px);
+  }
 }
 #platforms {
   display: flex;
   flex-direction: column;
-  margin: 18px 0 22px;
+  margin: 14px 0;
   align-items: stretch;
   gap: 0;
 }

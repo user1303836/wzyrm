@@ -18,7 +18,7 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
 
 ### First Launch
 
-1. [Download the desktop installer](https://wzyrm.com/#download) for macOS, Windows or Linux. The desktop app includes the hub. On a Mac, follow [Mac first launch](#mac-first-launch) below.
+1. [Install on a Mac](#mac-first-launch) or [download the desktop installer](https://wzyrm.com/#download) for Windows or Linux. The desktop app includes the hub.
 2. Open **wzyrm**. Your local library starts automatically and opens to **`#general`**. If you already have a library, choose **Connect an existing library** or **Restore from backup** below the welcome message.
 3. Drop a screenshot, paste a link, or write a note. Press `Enter` to save.
 4. Try the Quick Find shortcut shown beside your first save. Drag the result into another app or press `Cmd/Ctrl+C` to copy it. You can also open **Quick Find** from the sidebar.
@@ -29,12 +29,22 @@ Prefer building from source? Run `make build-desktop` or `make dev-desktop`. For
 
 ### Mac first launch
 
-1. Check **About This Mac**. Choose the Apple silicon (`aarch64`) disk image for an Apple chip or the Intel (`x64`) image for an Intel processor. The bundled hub needs macOS 13 or later.
-2. Open the `.dmg`, drag **wzyrm** to **Applications**, then open the copy in Applications. Leave the `.app.tar.gz` files to the in-app updater.
-3. wzyrm doesn’t have an Apple Developer ID or Apple notarization. If the alert says Apple couldn’t verify wzyrm, click **Done**. A **Move to Trash** button can also appear on this alert.
-4. Only if you trust the download, go to **System Settings → Privacy & Security**, scroll to Security and find wzyrm. Click **Open** if shown, then **Open Anyway** and confirm. The option lasts about an hour after the launch attempt. Managed Macs may restrict it.
+The bundled hub needs macOS 13 or later. [Read the installer](https://wzyrm.com/install.sh). If you trust it, press **Command–Space**, type **Terminal** and press **Return**. Paste this line and press **Return** again.
 
-If the alert says **damaged** or **will damage your computer**, stop. Don’t override that warning. You can [check the disk image in your browser](https://wzyrm.com/docs/#first-launch) and read [Apple’s guide to Mac security alerts](https://support.apple.com/en-us/102445).
+```sh
+curl -fsSL https://wzyrm.com/install.sh | sh
+```
+
+The script downloads the official GitHub release for your Mac, checks its SHA-256 checksum against `SHA256SUMS.txt` and installs `/Applications/wzyrm.app` by default. If needed, it uses your personal Applications folder (`~/Applications`). Open **wzyrm** from the Applications folder shown in Terminal.
+
+**Prefer a disk image?** Check **About This Mac**. [Download the disk image](https://wzyrm.com/#download) for Apple silicon (`aarch64`) or Intel (`x64`). Open the `.dmg`, drag **wzyrm** to **Applications** and open it there. The `.app.tar.gz` files are for the in-app updater.
+
+wzyrm has no Apple Developer ID or Apple notarization. If macOS blocks a browser download, read the message above the buttons.
+
+- **“wzyrm” is damaged and can’t be opened.** Choose **Move to Trash** for that copy. [Check your original disk image](https://wzyrm.com/docs/#first-launch). If it matches, [report the alert](https://github.com/user1303836/wzyrm/issues) with the filename, macOS version and chip.
+- **No Open Anyway button?** Leave the two App Store options unchanged. On a managed Mac, ask your administrator. For a fresh copy on your own Mac, [review the Terminal installer](https://wzyrm.com/docs/#mac-installer).
+- **Apple could not verify wzyrm.** Choose **Done**. If you trust the source and the disk image matches, find wzyrm under **System Settings → Privacy & Security**. Choose **Open** if shown, then **Open Anyway** if offered. [Apple allows about an hour](https://support.apple.com/guide/mac-help/mh40617/mac) after the launch attempt.
+- **“Will damage your computer” or malware detected.** Don’t install or open the app. See [Apple’s guide to Mac security alerts](https://support.apple.com/en-us/102445).
 
 ### Updates
 

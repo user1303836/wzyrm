@@ -64,7 +64,7 @@ export function resolveRelease(data) {
 
 export async function checkMacDownload(file, release) {
   const candidates = ['silicon', 'intel'].filter(id => release.assets[id].size === file.size);
-  const mismatch = `This file doesn’t match either ${release.tag} disk image. Check the version or download it again.`;
+  const mismatch = `This file doesn’t match either ${release.tag} disk image. Don’t open it. Check the version and source.`;
   const unavailable = 'The browser check is unavailable for this release. See SHA256SUMS.txt.';
   if (!candidates.length) return mismatch;
   if (file.size > 256 * 1024 * 1024 || !candidates.some(id => release.assets[id].sha256)) return unavailable;
@@ -72,7 +72,8 @@ export async function checkMacDownload(file, release) {
   const hex = [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, '0')).join('');
   const id = candidates.find(id => release.assets[id].sha256 === hex);
   if (!id) return candidates.every(id => release.assets[id].sha256) ? mismatch : unavailable;
-  return `Matches the wzyrm ${release.tag} disk image for ${id === 'silicon' ? 'Apple silicon' : 'Intel'}. This checks the download only.`;
+  const chip = id === 'silicon' ? 'Apple silicon' : 'Intel';
+  return `Matches wzyrm ${release.tag} for ${chip} (${release.assets[id].name}). This checks the disk image only.`;
 }
 
 export async function latestRelease() {
@@ -80,7 +81,7 @@ export async function latestRelease() {
   const timeout = setTimeout(() => controller.abort(), 4000);
   try {
     const response = await fetch(endpoint, {
-      credentials: 'omit', referrerPolicy: 'no-referrer', signal: controller.signal
+      credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', signal: controller.signal
     });
     if (response.ok) return resolveRelease(await response.json());
   } catch {

@@ -189,6 +189,14 @@ article .note { font-size: .93em; color: var(--muted); }
 #mac-image::file-selector-button:hover { color: var(--signal); border-color: currentColor; }
 #mac-check [role="status"] { scroll-margin-bottom: 1.5em; color: var(--white); }
 #mac-check [role="status"]:empty { display: none; }
+#mac-installer { scroll-margin-top: var(--rail); }
+:is(#mac .command, #first-launch ~ .command) code { -webkit-user-select: all; user-select: all; }
+@media (max-width: 430px) {
+  :is(#mac .command, #first-launch ~ .command) pre {
+    font-size: clamp(11.5px, 3vw, 13px);
+    min-height: 44px;
+  }
+}
 .tabs { display: flex; gap: 1.4em; }
 .tabs a { line-height: 2.25; color: var(--muted); text-decoration: none; }
 .tabs a:hover { color: var(--white); }
