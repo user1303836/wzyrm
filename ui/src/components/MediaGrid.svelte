@@ -658,18 +658,28 @@
     scheduleMarquee();
   }
 
+  function selectPicks(picks: (Picked | undefined)[]) {
+    const files = new Map<string, Attachment>(), posts = new Map<string, Item>();
+    for (const pick of picks) {
+      if (!pick) continue;
+      if ('item_id' in pick) files.set(pick.id, pick);
+      else posts.set(pick.id, pick);
+    }
+    onSelectFiles([...files.values()], [...posts.values()]);
+  }
+
+  export function selectAll() {
+    extension = undefined;
+    selectPicks([...selectedAttachments, ...selectedPosts, ...selectable.map(cell => cell.file)]);
+  }
+
   function finishMarquee(e: PointerEvent) {
     if (!drag || e.pointerId !== drag.id) return;
     moveMarquee(e);
     if (suppressClickAfterDrag) {
       cancelAnimationFrame(frame);
       paintMarquee();
-      const files: Attachment[] = [], posts: Item[] = [];
-      for (const pick of drag.picks) {
-        if ('item_id' in pick) files.push(pick);
-        else posts.push(pick);
-      }
-      onSelectFiles(files, posts);
+      selectPicks(drag.picks);
     } else if (!drag.onTile) onSelectFiles([]);
     cancelMarquee();
   }

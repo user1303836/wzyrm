@@ -333,6 +333,12 @@ export function isEditing(e: Event): boolean {
   return typeof document !== 'undefined' && document.activeElement !== e.target && isEditableTarget(document.activeElement);
 }
 
+export function selectsCollection(e: KeyboardEvent) {
+  return !e.defaultPrevented && !isCompositionKey(e) && !e.altKey && !e.shiftKey &&
+    (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a' && !isEditing(e) &&
+    !!(e.target as Element | null)?.closest?.('[data-sheet-cell], [data-file-row]');
+}
+
 export function focusedDrawerRow(target: EventTarget | null) {
   const el = target as Element | null;
   if (!el?.closest?.('[data-wzyrm-part="pinned-drawer"], [data-wzyrm-part="around-time"]')) return;

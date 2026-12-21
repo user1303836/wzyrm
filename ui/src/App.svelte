@@ -202,6 +202,7 @@
     matchesHotkey,
     mergeHotkeys,
     saveHotkeysLocal,
+    selectsCollection,
     type HotkeyMap
   } from './lib/hotkeys';
   import {
@@ -391,6 +392,7 @@
     visibleMedia?: () => { att: Attachment; item: Item }[];
     count: () => number;
     libraryHistory?: () => LibraryHistory;
+    selectAll: () => void;
   }>();
   let semanticRef = $state<{
     escapeLayer: () => (() => void) | undefined;
@@ -5697,6 +5699,12 @@
       Boolean(pendingDeleteChannel) ||
       Boolean(lightboxEntry) ||
       Boolean(readerLink);
+
+    if (!assigned && !modalActive && browseRef && selectsCollection(e)) {
+      e.preventDefault();
+      if (!e.repeat) browseRef.selectAll();
+      return;
+    }
 
     if (!modalActive && isUndoShortcut(e, editing)) {
       const latest = $shelf.history.at(-1);

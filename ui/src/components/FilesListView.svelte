@@ -111,6 +111,11 @@
     return $pager.page?.total_count ?? 0;
   }
 
+  export function selectAll() {
+    rangeBase = undefined;
+    onSelectFiles(selectVisible(selectedAttachments, visible, false));
+  }
+
   export function libraryHistory() {
     return { rows: rows.length, filename, extension };
   }

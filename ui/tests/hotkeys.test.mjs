@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   altArrowStep, createHotkeySync, comboFromKeyboardEvent, defaultHotkeyMap, focusedDrawerRow, focusedThreadItem, formatComboDisplay, normalizeComboString, hasAssignedShortcut, historyDirection, isEditableTarget,
-  isEditing, isPlainEnter, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, consumeCaptureEnter
+  isEditing, selectsCollection, isPlainEnter, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, consumeCaptureEnter
 } from '../src/lib/hotkeys.ts';
 import { isUndoShortcut } from '../src/lib/undo.ts';
 import { dismissLayer } from '../src/lib/layerStack.ts';
@@ -281,4 +281,17 @@ test('a hub switch cancels queued shortcut writes and ignores late failures', as
   await last;
   assert.deepEqual(writes, []);
   assert.equal(published.at(-1), 'new hub');
+});
+
+test('Select All stays in a focused collection and leaves filename editors alone', () => {
+  for (const mod of ['ctrlKey', 'metaKey']) {
+    const row = { closest: selector => selector.includes('data-file-row') ? {} : null };
+    const event = key('a', { [mod]: true, target: row });
+    assert.ok(selectsCollection(event));
+    for (const flag of ['altKey', 'shiftKey', 'isComposing', 'defaultPrevented']) {
+      assert.ok(!selectsCollection({ ...event, [flag]: true }));
+    }
+    assert.ok(!selectsCollection({ ...event, target: { ...row, tagName: 'INPUT' } }));
+    assert.ok(!selectsCollection({ ...event, target: button }));
+  }
 });
