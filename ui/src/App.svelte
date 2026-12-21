@@ -7110,6 +7110,7 @@
       {#if panels}
         <panels.InspectorDrawer
           item={inspectedItem}
+          libraryId={activeLibraryId}
           {selectedAttachments}
           initialAttachmentId={inspectedTarget?.attachmentId ?? null}
           edit={inspectedTarget?.edit}
@@ -7118,8 +7119,10 @@
           onClose={() => (inspectedTarget = null)}
           onTogglePin={handleTogglePin}
           onSaveNote={async (target, nextBody) => {
+            const library = activeLibraryId;
+            if (!channelsAreCurrent()) throw new Error('Library changed');
             const updated = await updateItem(target.id, { body: nextBody });
-            upsertLocalItem(updated);
+            if (library === activeLibraryId && channelsAreCurrent()) upsertLocalItem(updated);
           }}
           onAddTag={changeTags}
           onRemoveTag={(target, tag) => changeTags(target, [], [tag])}

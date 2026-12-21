@@ -70,7 +70,7 @@ To skip the composer, drop files directly onto a sidebar channel. Or hold `Optio
 
 ### Format a note or save code
 
-Use `Shift+Enter` for a new line. Press `Enter` to save, even inside a code block. **Edit note** shows the original Markdown. Press `Cmd/Ctrl+Enter` to save your edits.
+Use `Shift+Enter` for a new line. Press `Enter` to save, even inside a code block. **Edit note** shows the original Markdown. Press `Cmd/Ctrl+Enter` or leave the note field to save your edits. If a save fails, reopen the note in the same window and choose **Retry save** before reloading or quitting.
 
 ````text
 # Delay settings #mixing

@@ -8,6 +8,7 @@
   import AudioWave from './AudioWave.svelte';
   import { onDestroy, tick } from 'svelte';
   import { autofocus, escape, focusPanel, rovingList } from '../lib/focus';
+  import { createNoteEditor } from '../lib/noteEditor';
   import TagInput from './TagInput.svelte';
   import { fileTags, hasTag, matchedAttachments } from '../lib/tags';
   import type {
@@ -31,6 +32,7 @@
 
   let {
     item,
+    libraryId,
     selectedAttachments,
     initialAttachmentId = null,
     edit,
@@ -57,6 +59,7 @@
     onToast
   }: {
     item: Item | null;
+    libraryId: string | null;
     selectedAttachments: Attachment[];
     initialAttachmentId?: string | null;
     edit?: { field: 'tag' | 'note' };
@@ -86,8 +89,9 @@
   let selectedAttId = $state<string | null>(null);
   let failedThumb = $state('');
   let switcher = $state<HTMLDivElement>();
-  let noteDraft = $state('');
-  let savingNote = $state(false);
+  const note = createNoteEditor();
+  const noteKey = $derived(item ? JSON.stringify([libraryId, item.id]) : '');
+  let disposed = false;
   let noteSavedFlash = $state(false);
   let addingTag = $state(false);
   let noteInput: HTMLTextAreaElement | undefined = $state();
@@ -148,21 +152,18 @@
     (locData?.exists_on_hub && locData.local_path) || effectiveAtt?.linked_path || null
   );
 
-  let lastItemId = '';
+  let lastNoteKey = '';
   let lastInitAttId: string | null = null;
   $effect(() => {
-    const id = item?.id ?? '';
+    note.open(noteKey, item?.body ?? '', document.activeElement === noteInput);
     const initAtt = initialAttachmentId ?? null;
-    if (id !== lastItemId || initAtt !== lastInitAttId) {
-      lastItemId = id;
+    if (noteKey !== lastNoteKey || initAtt !== lastInitAttId) {
+      lastNoteKey = noteKey;
       lastInitAttId = initAtt;
-      noteDraft = item?.body ?? '';
       selectedAttId = initAtt;
       addingTag = false;
       noteSavedFlash = false;
       ocrExpanded = false;
-    } else if (item && !savingNote && document.activeElement?.getAttribute('data-inspector-note') !== '1') {
-      noteDraft = item.body ?? '';
     }
   });
 
@@ -219,6 +220,7 @@
   });
 
   onDestroy(() => {
+    disposed = true;
     clearTimeout(savedTimer);
   });
 
@@ -230,24 +232,25 @@
   }
 
   async function saveNoteIfChanged() {
-    if (!item || savingNote) return;
-    const trimmed = noteDraft;
-    if (trimmed === (item.body ?? '')) return;
-    savingNote = true;
+    const target = item;
+    const library = libraryId;
+    if (!target || $note.key !== noteKey) return;
     try {
-      await onSaveNote(item, trimmed);
+      const saved = await note.save(body => {
+        if (library !== libraryId) throw new Error('Library changed');
+        return onSaveNote(target, body);
+      });
+      if (!saved || disposed) return;
       noteSavedFlash = true;
       clearTimeout(savedTimer);
       savedTimer = setTimeout(() => (noteSavedFlash = false), 1400);
     } catch {
-      onToast?.('Failed to save note');
-    } finally {
-      savingNote = false;
+      if (!disposed) onToast?.('Note not saved. Your edits are still in Inspector.');
     }
   }
 
   function cancelNote() {
-    noteDraft = item?.body ?? '';
+    note.cancel(item?.body ?? '');
     noteInput?.blur();
   }
 
@@ -609,8 +612,12 @@
         <div class="space-y-1.5">
           <div class="flex items-center justify-between">
             <label for="inspector-note-input" class="text-[11px] font-medium text-[var(--ink-muted)]">Note</label>
-            {#if savingNote}
+            {#if $note.pending !== undefined}
               <span class="font-mono-meta text-[10px] text-[var(--ink-muted)]">Saving…</span>
+            {:else if $note.failed}
+              <button type="button" class="text-[11px] font-medium text-[var(--accent)]" onclick={saveNoteIfChanged}>
+                Retry save
+              </button>
             {:else if noteSavedFlash}
               <span class="font-mono-meta text-[10px] text-[var(--status-ok-ink)]">Saved</span>
             {/if}
@@ -619,7 +626,8 @@
             id="inspector-note-input"
             data-inspector-note="1"
             bind:this={noteInput}
-            bind:value={noteDraft}
+            value={$note.body}
+            oninput={(e) => { noteSavedFlash = false; note.edit(e.currentTarget.value); }}
             use:escape={cancelNote}
             rows={3}
             disabled={item._queued}
