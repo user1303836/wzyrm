@@ -100,8 +100,8 @@
     <span class="divider w-px h-3.5 bg-current opacity-20 shrink-0"></span>
 
     <button
-      type="button" onclick={onKeepOnShelf} title={`Keep on Shelf (${formatComboDisplay(shelfCombo)})`} aria-label="Keep on Shelf"
-      aria-keyshortcuts={shelfCombo.replace('Mod+', isMacPlatform ? 'Meta+' : 'Control+')}
+      type="button" onclick={onKeepOnShelf} title={shelfCombo ? `Keep on Shelf (${formatComboDisplay(shelfCombo)})` : 'Keep on Shelf'} aria-label="Keep on Shelf"
+      aria-keyshortcuts={shelfCombo.replace('Mod+', isMacPlatform ? 'Meta+' : 'Control+') || undefined}
       class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer whitespace-nowrap"
     >
       <Icon name="layers" size={14} /> <span class="hidden @[680px]/feed:inline">Keep on Shelf</span>

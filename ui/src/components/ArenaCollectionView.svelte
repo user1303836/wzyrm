@@ -11,7 +11,7 @@
   import { copyFeedback, type CopySource } from '../lib/copyFeedback';
   import { beginNativePointerDrag, downloadAttachments, isTauri, openExternalUrl, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { addedMessage, shelfEntry, shelfFiles, type ShelfStore } from '../lib/shelf';
-  import { isEditableTarget } from '../lib/hotkeys';
+  import { isEditing } from '../lib/hotkeys';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import type { ExportNotice } from '../lib/workspaceExport';
   import WorkspaceExport from './WorkspaceExport.svelte';
@@ -173,7 +173,7 @@
   }
 
   export function handleKey(e: KeyboardEvent) {
-    if (isEditableTarget(e.target) || e.altKey || e.repeat && e.key === ' ') return false;
+    if (isEditing(e) || e.altKey || e.repeat && e.key === ' ') return false;
     const current = visible.find((b) => b.id === focused) ?? selected[0] ?? visible[0];
     if (!current) return false;
     const key = e.key.toLowerCase();

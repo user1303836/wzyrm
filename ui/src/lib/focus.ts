@@ -1,5 +1,5 @@
 import { dismissLayer } from './layerStack.ts';
-import { isEditableTarget } from './hotkeys.ts';
+import { isCompositionKey, isEditing, isPlainKey } from './hotkeys.ts';
 import { overlayDrag } from './nativeWindow.ts';
 
 export { overlayDrag };
@@ -12,8 +12,7 @@ export function focusNearest(row: HTMLElement) {
 }
 
 export function navigationKey(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-      isEditableTarget(event.target) || (event.target instanceof Element &&
+  if (!isPlainKey(event) || isEditing(event) || (event.target instanceof Element &&
       event.target.closest('audio, video, [role="slider"], [role="menu"], [role="listbox"]'))) return;
   return event.key;
 }
@@ -149,7 +148,7 @@ export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal'
     target.focus({ preventScroll: true });
   }
   function keydown(e: KeyboardEvent) {
-    if (e.key !== 'Tab' || e.defaultPrevented || e.isComposing || (overlay && !overlay.matches)) return;
+    if (e.key !== 'Tab' || e.defaultPrevented || isCompositionKey(e) || (overlay && !overlay.matches)) return;
     const controls = tabStops();
     const first = controls[0];
     const last = controls.at(-1);

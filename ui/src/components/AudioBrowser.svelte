@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isPlainKey } from '../lib/hotkeys';
   import { onDestroy, tick } from 'svelte';
   import type { Attachment, Item } from '../lib/types';
   import { fetchLibraryPage } from '../lib/api';
@@ -175,7 +176,7 @@
         <Icon name="search" size={14} />
         <input type="search" aria-label="Search audio" placeholder="Search audio" bind:value={query}
           onkeydown={e => {
-            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            if (isPlainKey(e) && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
               e.preventDefault();
               pager.whenReady(() => {
                 if (document.activeElement === e.target) handleKey(e);

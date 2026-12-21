@@ -30,6 +30,7 @@
     findHotkeyConflict,
     formatComboDisplay,
     HOTKEY_DEFS,
+    isCompositionKey,
     isMacPlatform,
     type HotkeyActionDef,
     type HotkeyActionId,
@@ -766,7 +767,7 @@
   }
 
   function recordShortcut(e: KeyboardEvent) {
-    if (!recordingAction || e.isComposing || e.key === 'Tab' || e.repeat) return;
+    if (!recordingAction || isCompositionKey(e) || e.key === 'Tab' || e.repeat) return;
     e.preventDefault();
     e.stopPropagation();
 

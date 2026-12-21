@@ -1302,12 +1302,15 @@ func (d *DB) insertBodyLinkTx(ctx context.Context, tx *sql.Tx, id, rawURL string
 	return err
 }
 
-func (d *DB) editBodyTx(ctx context.Context, tx *sql.Tx, id, body string, now time.Time) error {
+func (d *DB) editBodyTx(ctx context.Context, tx *sql.Tx, id, body string, expected *string, now time.Time) error {
 	var previous string
 	var quote bool
 	if err := tx.QueryRowContext(ctx, `SELECT body, COALESCE(json_extract(metadata_json, '$.derived_kind') = 'article_quote', 0)
 		FROM items WHERE id = ?`, id).Scan(&previous, &quote); err != nil {
 		return err
+	}
+	if expected != nil && previous != *expected {
+		return fmt.Errorf("%w: note changed since editing started", ErrConflict)
 	}
 	// Apply only the delta so dismissed tags and retained Reader archives stay intact.
 	oldTags, tags := ParseInlineTags(previous), ParseInlineTags(body)
@@ -2097,6 +2100,7 @@ type UpdateItemInput struct {
 	ExpiresAt      *time.Time
 	RemoveRuleTags []string
 	Body           *string
+	ExpectedBody   *string
 	Pinned         *bool
 	ChannelID      *string
 	ThreadID       *string
@@ -2182,8 +2186,11 @@ func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateI
 	sets = append(sets, "seq = ?", "updated_at = ?")
 	args = append(args, seq, now.Format(time.RFC3339Nano))
 
+	if in.ExpectedBody != nil && in.Body == nil {
+		return nil, nil, fmt.Errorf("%w: expected_body requires body", ErrInvalidInput)
+	}
 	if in.Body != nil {
-		if err := d.editBodyTx(ctx, tx, id, *in.Body, now); err != nil {
+		if err := d.editBodyTx(ctx, tx, id, *in.Body, in.ExpectedBody, now); err != nil {
 			return nil, nil, err
 		}
 		sets = append(sets, "body = ?")

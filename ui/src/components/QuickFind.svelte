@@ -17,9 +17,9 @@
   import { fetchChannelItems, fetchGlobalItems, fetchItem, searchPage, searchSimilar, sendToClipboard } from '../lib/api';
   import { copyAttachments, copyTextWithFallback, revealAttachment } from '../lib/assetActions';
   import { detectDefaultDevice, formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
-  import { isMacPlatform } from '../lib/hotkeys';
+  import { isCompositionKey, altArrowStep, isEditing, isMacPlatform } from '../lib/hotkeys';
   import { firstRun, firstRunKey } from '../lib/firstRun';
-  import { clipboardSearch, itemTitle, matchedLink, matchingAttachments, matchParts, quickFindPageSize, quickFindResults, resultSwatches, searchTerms, splitByDevice, usageHistory } from '../lib/quickFind';
+  import { clipboardSearch, itemTitle, matchedLink, matchingAttachments, matchParts, queryOwnsKey, quickFindPageSize, quickFindResults, resultSwatches, searchTerms, splitByDevice, usageHistory } from '../lib/quickFind';
   import { loadUsage, recordUsage, syncUsage, usageChanged } from '../lib/usage';
   import { capitalize, editSearch, normalizePageUrl, orientations, panelFor, parseSearchFilters, toggleFilter, typeLabels, updateSearchText, type FilterPanel } from '../lib/searchFilters';
   import { isStagedImage } from '../lib/stagedFiles';
@@ -812,18 +812,18 @@
     }
   }
 
-  function selectAttachment(file: Attachment) {
+  function selectAttachment(file: Attachment, refocus = true) {
     if (!active) return;
     if (grid) {
       const tile = hits.find((hit) => hit.item.id === active?.item.id && hit.attachment?.id === file.id);
       if (tile) {
         pick(keys.indexOf(tile.key), true);
-        input.focus();
+        if (refocus) input.focus();
         return;
       }
     }
     overrides[active.key] = file.id;
-    input.focus();
+    if (refocus) input.focus();
   }
 
   function toggleGrid() {
@@ -865,7 +865,7 @@
   }
 
   function keydown(e: KeyboardEvent) {
-    if (sharing || aroundAnchor || e.isComposing || e.defaultPrevented || document.querySelector('[data-wzyrm-context-menu], dialog[open]')) return;
+    if (sharing || aroundAnchor || isCompositionKey(e) || e.defaultPrevented || document.querySelector('[data-wzyrm-context-menu], dialog[open]')) return;
     dragging = false;
     const command = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();
@@ -880,6 +880,7 @@
       return;
     }
     if (panel || (pinning && !menu) || e.target instanceof HTMLVideoElement) return;
+    if (e.target === input ? queryOwnsKey(e, isMacPlatform) : isEditing(e)) return;
     if (command && key === 'c' && ((e.target === input && input.selectionStart !== input.selectionEnd) || window.getSelection()?.toString())) return;
     if (command && !e.altKey && e.shiftKey && key === 's' && active && !menu) {
       handled();
@@ -924,10 +925,10 @@
     } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !command && !e.shiftKey) {
       const dir = e.key === 'ArrowRight' ? 1 : -1;
       const files = previewFiles;
-      if (e.altKey && target && files?.length) {
+      if (altArrowStep(e, 'horizontal') && target && files.length > 1) {
         handled();
         const idx = files.findIndex((file) => file.id === target?.id);
-        selectAttachment(files[(idx + dir + files.length) % files.length]);
+        selectAttachment(files[(idx + dir + files.length) % files.length], false);
       } else if (!e.altKey && (e.target !== input || !parsed.text) && (grid || active?.key.startsWith('used:'))) {
         handled();
         held = undefined;

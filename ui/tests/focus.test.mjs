@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { autofocus, escape, focusPanel, restoreFocus, showDialog } from '../src/lib/focus.ts';
-import { isEditing, matchesHotkey } from '../src/lib/hotkeys.ts';
+import { defaultHotkeyMap, historyDirection, isEditing, matchesHotkey } from '../src/lib/hotkeys.ts';
 
 class Control extends EventTarget {
   isConnected = true;
@@ -172,7 +172,7 @@ test('backdrop dismissal waits for a primary click, leaving the press available 
 });
 
 test('global hotkeys respect editable targets, active editors, composition and local handlers', () => {
-  const key = { key: 'k', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false, target: body };
+  const key = { key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, target: body };
   body.focus();
   const editors = [new Field(), new HTMLTextAreaElement(), Object.assign(new Control(), { tagName: 'SELECT' }),
     Object.assign(new Control(), { isContentEditable: true })];
@@ -180,11 +180,12 @@ test('global hotkeys respect editable targets, active editors, composition and l
     assert.equal(isEditing({ target: editor }), true);
     editor.focus();
     assert.equal(isEditing(key), true);
+    assert.equal(historyDirection({ ...key, key: '[' }, defaultHotkeyMap()), null);
     assert.equal(matchesHotkey(key, 'Mod+K'), false);
     assert.equal(matchesHotkey(key, 'Mod+K', true), true);
     assert.equal(matchesHotkey({ ...key, key: 'c' }, 'Mod+C', true), false);
     assert.equal(matchesHotkey({ ...key, key: 'ArrowUp' }, 'Mod+ArrowUp', true), false);
-    assert.equal(matchesHotkey({ ...key, key: ' ', ctrlKey: false }, 'Space', true), false);
+    assert.equal(matchesHotkey({ ...key, key: ' ', metaKey: false }, 'Space', true), false);
     body.focus();
   }
   assert.equal(matchesHotkey(key, 'Mod+K'), true);

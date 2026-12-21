@@ -192,8 +192,10 @@
     formatComboDisplay,
     historyDirection,
     HOTKEY_DEFS,
+    isCompositionKey,
     isEditableTarget,
     isEditing,
+    isInteractiveControl,
     loadSavedHotkeys,
     matchesHotkey,
     mergeHotkeys,
@@ -5393,11 +5395,12 @@
   }
 
   function handleHistoryKey(e: KeyboardEvent) {
-    if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target instanceof Element &&
-        e.target.closest('[data-staged-file], [data-wzyrm-part="shelf"]')) return;
-    if (settingsOpen || onboardingOpen || addDeviceOpen || document.querySelector('dialog[open]:not([data-wzyrm-part="lightbox"])')) return;
     const direction = historyDirection(e, hotkeys);
-    if (direction && navigation.go(direction)) {
+    if (!direction) return;
+    if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target instanceof Element &&
+        e.target.closest('[data-staged-file], [data-wzyrm-part="shelf"], [data-wzyrm-part="quick-find"]')) return;
+    if (settingsOpen || onboardingOpen || addDeviceOpen || document.querySelector('dialog[open]:not([data-wzyrm-part="lightbox"])')) return;
+    if (navigation.go(direction)) {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -5443,13 +5446,6 @@
     focusNearest(rows[index]);
   }
 
-  function isInteractiveControl(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    return Boolean(
-      target.closest('button, a, summary, [role="button"], [role="switch"], [role="checkbox"], [role="slider"], input, textarea, select')
-    );
-  }
-
   function dismissWorkspace(e: KeyboardEvent) {
     return dismissLayer(e, [
       pendingMergeChannels && (() => { mergeModalRef?.handleEscape(); }),
@@ -5473,6 +5469,7 @@
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.defaultPrevented || isCompositionKey(e)) return;
     const moving = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key);
     if (e.key === 'Tab' || moving) pointToPreview = false;
     if (e.key === 'Escape' && spacePreview.cancel()) {
@@ -5480,7 +5477,6 @@
       return;
     }
     if (auxiliaryWindow || isPairRoute || document.querySelector('dialog[open], [data-wzyrm-context-menu], [data-date-filter-popover], [data-outbox-popover]')) return;
-    if (e.defaultPrevented || e.isComposing) return;
     if (e.key === 'Escape') {
       if (draggingFiles) return;
       dismissWorkspace(e);
@@ -6177,8 +6173,10 @@
     <Icon name="search" size={15} />
     <div role="status">
       <strong>{globalFind ? 'Find this again from any app' : 'Find this again in Quick Find'}</strong>
-      <p>Press <kbd>{globalFind || formatComboDisplay(hotkeys.quick_find)}</kbd>
-        {globalFind ? 'and drag it straight into your work.' : 'to find anything instantly.'}</p>
+      {#if globalFind || hotkeys.quick_find}
+        <p>Press <kbd>{globalFind || formatComboDisplay(hotkeys.quick_find)}</kbd>
+          {globalFind ? 'and drag it straight into your work.' : 'to find anything instantly.'}</p>
+      {/if}
     </div>
     <button type="button" aria-label="Dismiss Quick Find hint" onclick={() => recallId = undefined}>
       <Icon name="x" size={14} />
@@ -7109,6 +7107,7 @@
       {#if panels}
         <panels.InspectorDrawer
           item={inspectedItem}
+          libraryId={activeLibraryId}
           {selectedAttachments}
           initialAttachmentId={inspectedTarget?.attachmentId ?? null}
           edit={inspectedTarget?.edit}
@@ -7116,9 +7115,19 @@
           getHubPin={itemHubPin}
           onClose={() => (inspectedTarget = null)}
           onTogglePin={handleTogglePin}
-          onSaveNote={async (target, nextBody) => {
-            const updated = await updateItem(target.id, { body: nextBody });
-            upsertLocalItem(updated);
+          onSaveNote={async (target, nextBody, expected) => {
+            const library = activeLibraryId;
+            const current = () => library === activeLibraryId && channelsAreCurrent();
+            if (!current()) throw new Error('Library changed');
+            try {
+              const updated = await updateItem(target.id, { body: nextBody, expected_body: expected });
+              if (current()) upsertLocalItem(updated);
+            } catch (error) {
+              if (!current() || !(error instanceof HttpError) || error.status !== 409) throw error;
+              const latest = await fetchItem(target.id);
+              if (current()) upsertLocalItem(latest);
+              return { conflict: latest.body ?? '' };
+            }
           }}
           onAddTag={changeTags}
           onRemoveTag={(target, tag) => changeTags(target, [], [tag])}

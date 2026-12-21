@@ -12,6 +12,13 @@ import type { SearchPage } from './api';
 
 export const quickFindPageSize = 40;
 
+export function queryOwnsKey(e: KeyboardEvent, mac: boolean) {
+  if (e.altKey || (mac && e.ctrlKey)) return true;
+  if (['Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) return true;
+  return (e.metaKey || e.ctrlKey || e.shiftKey) &&
+    (e.key.startsWith('Arrow') || e.key === 'Backspace' || e.key === 'Delete');
+}
+
 export async function quickFindResults(
   read: (offset: number, limit: number) => Promise<SearchPage>,
   signal: AbortSignal, wanted: number, previous: Item[] = [], previousTotal?: number

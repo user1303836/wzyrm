@@ -1,3 +1,5 @@
+import { isCompositionKey } from './hotkeys.ts';
+
 type Layer = (() => void) | false | null | undefined;
 
 let pendingDrag: (() => void) | undefined;
@@ -12,7 +14,7 @@ export function dismissDragFirst(cancel: () => void, signal: AbortSignal) {
 
 // Each scope lists its children first. Consume the event before teardown can move focus.
 export function dismissLayer(event: KeyboardEvent, layers: Layer[], configured = false): boolean {
-  if (event.defaultPrevented || event.isComposing || (!configured && event.key !== 'Escape')) return false;
+  if (event.defaultPrevented || isCompositionKey(event) || (!configured && event.key !== 'Escape')) return false;
   const close = (event.key === 'Escape' && pendingDrag) || layers.find((layer) => !!layer);
   if (!close) return false;
   event.preventDefault();

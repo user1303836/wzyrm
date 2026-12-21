@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isPlainKey } from '../lib/hotkeys';
   import { tick } from 'svelte';
   import { channelLabel } from '../lib/channels';
   import { filterChannels } from '../lib/destinations';
@@ -57,7 +58,7 @@
   }
 
   function keydown(e: KeyboardEvent) {
-    if (e.isComposing || !['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;
+    if (!isPlainKey(e) || !['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;
     e.preventDefault();
     if (e.key === 'Enter') {
       if (matches[index]) choose(matches[index]);

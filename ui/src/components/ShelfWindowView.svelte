@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { connectEventSocket, fetchBootstrap, fetchItem, HttpError, setAuthToken, setHubBaseUrl } from '../lib/api';
   import { applyChannelMerge, channelIndex, channelLabel, mergeChannelRedirects, permanentDestination } from '../lib/channels';
-  import { isEditableTarget } from '../lib/hotkeys';
+  import { isCompositionKey, isEditing } from '../lib/hotkeys';
   import { closeShelfWindow, getHubConfig, isTauri, shelfEvents, subscribeNativeOutboundDragEvents } from '../lib/native';
   import { getStoredLibraryId } from '../lib/offline';
   import { provideMediaTools } from '../lib/mediaTools.svelte';
@@ -47,10 +47,10 @@
   });
 
   function keydown(e: KeyboardEvent) {
-    if (e.defaultPrevented || e.isComposing || document.querySelector('dialog[open]')) return;
+    if (e.defaultPrevented || isCompositionKey(e) || document.querySelector('dialog[open]')) return;
     if (e.key === 'Escape') return close();
     const latest = $shelf.history.at(-1);
-    if (latest && isUndoShortcut(e, isEditableTarget(e.target))) {
+    if (latest && isUndoShortcut(e, isEditing(e))) {
       e.preventDefault();
       void shelf.restore(latest.id).then(() => notify('Restored to shelf')).catch(err => notify(err.message));
     }

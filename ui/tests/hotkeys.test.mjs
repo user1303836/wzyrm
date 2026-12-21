@@ -1,0 +1,157 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, historyDirection, isEditableTarget,
+  isEditing, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, submitsCapture
+} from '../src/lib/hotkeys.ts';
+import { isUndoShortcut } from '../src/lib/undo.ts';
+import { dismissLayer } from '../src/lib/layerStack.ts';
+import { isTagDelimiter } from '../src/lib/tags.ts';
+
+const editor = { tagName: 'TEXTAREA' };
+const button = { tagName: 'BUTTON' };
+const key = (key, options = {}) => ({
+  key, target: editor, altKey: false, shiftKey: false, metaKey: false, ctrlKey: false, ...options
+});
+
+test('holding Enter cannot advance through two confirmation steps', () => {
+  for (const [name, repeat, expected] of [['Enter', true, true], ['Enter', false, false], [' ', true, false]]) {
+    let prevented = false;
+    preventRepeatedEnter(key(name, { repeat, preventDefault: () => { prevented = true; } }));
+    assert.equal(prevented, expected);
+  }
+});
+
+test('rebound Enter and Space preserve activation on buttons, links and nested controls', () => {
+  for (const [name, combo] of [['Enter', 'Enter'], [' ', 'Space']]) {
+    for (const selector of ['button', 'summary', 'a', '[role="button"]', '[role="menuitem"]']) {
+      const target = { closest: list => list.split(', ').includes(selector) ? button : null };
+      const event = key(name, { target });
+      assert.equal(matchesHotkey(event, combo, true), false);
+      assert.equal(historyDirection(event, mergeHotkeys({ history_back: combo })), null);
+      assert.equal(matchesHotkey(key(name, { target: {}, composedPath: () => [target] }), combo), false);
+      assert.equal(matchesHotkey(key(name, { target, shiftKey: true }), 'Shift+' + combo), true);
+    }
+    assert.equal(matchesHotkey(key(name, { target: { tagName: 'ARTICLE' } }), combo), true);
+  }
+});
+
+test('reassignment survives preference round trips without restoring the old owner', () => {
+  const saved = { ...defaultHotkeyMap(), quick_find: '', channel_find: 'Cmd+K', quick_capture_channel: '' };
+  const keys = mergeHotkeys(JSON.parse(JSON.stringify(saved)));
+  const chord = key('k', { target: button, metaKey: true });
+  assert.equal(matchesHotkey(chord, keys.quick_find), false);
+  assert.equal(matchesHotkey(chord, keys.channel_find), true);
+  assert.equal(keys.quick_capture_channel, '');
+  assert.equal(mergeHotkeys({ quick_find: '   ' }).quick_find, 'Mod+K');
+  assert.equal(mergeHotkeys({ quick_find: null }).quick_find, 'Mod+K');
+  assert.equal(mergeHotkeys({}).quick_find, 'Mod+K');
+});
+
+test('IME confirmation and cancellation never submit, dismiss, record or navigate', () => {
+  for (const stage of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
+    const enter = key('Enter', stage);
+    assert.equal(submitsCapture(enter), false);
+    assert.equal(isTagDelimiter(enter), false);
+    assert.equal(comboFromKeyboardEvent(enter), null);
+    assert.equal(dismissLayer(key('Escape', stage), [() => assert.fail('dismissed')]), false);
+    assert.equal(matchesHotkey(key('Escape', stage), 'Escape', true), false);
+    assert.equal(isUndoShortcut(key('z', { ...stage, ctrlKey: true }), false), false);
+    const back = key('ArrowLeft', { ...stage, altKey: true, target: button });
+    assert.equal(historyDirection(back, defaultHotkeyMap()), null);
+  }
+  assert.equal(submitsCapture(key('Enter', { keyCode: 13 })), true);
+  assert.equal(submitsCapture(key('Enter', { shiftKey: true })), false);
+  assert.equal(submitsCapture(key('Enter', { defaultPrevented: true })), false);
+});
+
+test('search fields only hand plain navigation keys to their result lists', () => {
+  for (const name of ['ArrowUp', 'ArrowDown', 'Enter']) {
+    assert.equal(isPlainKey(key(name)), true);
+    for (const state of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey', 'isComposing', 'defaultPrevented']) {
+      assert.equal(isPlainKey(key(name, { [state]: true })), false);
+    }
+    assert.equal(isPlainKey(key(name, { keyCode: 229 })), false);
+    assert.equal(isPlainKey(key(name, { metaKey: true, shiftKey: true })), false);
+  }
+});
+
+test('Quick Capture keeps the destination during paragraph movement and selection', () => {
+  for (const [name, step] of [['ArrowUp', -1], ['ArrowDown', 1]]) {
+    const event = key(name, { altKey: true, target: button });
+    assert.equal(altArrowStep(event, 'vertical'), step);
+    assert.equal(altArrowStep(event, 'horizontal'), null);
+    for (const target of [editor, { tagName: 'INPUT' }, { isContentEditable: true }]) {
+      for (const shiftKey of [true, false]) {
+        assert.equal(altArrowStep({ ...event, target, shiftKey }, 'vertical'), null);
+      }
+    }
+    for (const flag of ['shiftKey', 'ctrlKey', 'metaKey', 'isComposing', 'defaultPrevented']) {
+      assert.equal(altArrowStep({ ...event, [flag]: true }, 'vertical'), null);
+    }
+    assert.equal(altArrowStep({ ...event, altKey: false }, 'vertical'), null);
+  }
+});
+
+test('history aliases and remapped actions never run in an editor, even in capture phase', () => {
+  const defaults = defaultHotkeyMap();
+  const custom = mergeHotkeys({ history_back: 'Mod+Q', history_forward: 'Escape' });
+  for (const [event, map, direction] of [
+    [key('ArrowLeft', { altKey: true }), defaults, -1],
+    [key('ArrowRight', { altKey: true }), defaults, 1],
+    [key('[', { metaKey: true }), defaults, -1],
+    [key(']', { ctrlKey: true }), defaults, 1],
+    [key('q', { metaKey: true }), custom, -1],
+    [key('Escape'), custom, 1]
+  ]) {
+    assert.equal(historyDirection({ ...event, target: button }, map), direction);
+    for (const target of [editor, { tagName: 'INPUT' }, { tagName: 'SELECT' }, { isContentEditable: true }]) {
+      assert.equal(historyDirection({ ...event, target }, map), null);
+    }
+  }
+});
+
+test('rich text descendants, text nodes, ARIA textboxes and shadow editors own their keys', () => {
+  for (const selector of ['[contenteditable=""]', '[contenteditable="true"]', '[contenteditable="plaintext-only"]', '[role="textbox"]']) {
+    const child = { tagName: 'SPAN', closest: query => query.includes(selector) ? {} : null };
+    assert.ok(isEditableTarget(child));
+    assert.ok(isEditableTarget({ nodeType: 3, parentElement: child }));
+  }
+  const host = { tagName: 'CUSTOM-EDITOR', shadowRoot: { activeElement: editor } };
+  assert.ok(isEditableTarget(host));
+  const event = key('ArrowLeft', { target: button, altKey: true, composedPath: () => [editor, button] });
+  assert.equal(historyDirection(event, defaultHotkeyMap()), null);
+  const undo = { ...event, key: 'z', metaKey: true, altKey: false };
+  assert.equal(isUndoShortcut(undo, isEditing(undo)), false);
+  assert.equal(isEditableTarget(button), false);
+});
+
+test('input-enabled shortcuts leave selection, navigation, clipboard and deletion to the editor', () => {
+  for (const name of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Backspace', 'Delete', 'Home', 'End',
+    'PageUp', 'PageDown', 'Insert', 'Tab', 'Enter', ' ', 'a', 'c', 'x', 'v', 'y', 'z', '[', ']']) {
+    for (const mod of ['metaKey', 'ctrlKey', 'altKey']) {
+      for (const shiftKey of [false, true]) {
+        const event = key(name, { [mod]: true, shiftKey });
+        const combo = comboFromKeyboardEvent(event);
+        assert.equal(matchesHotkey(event, combo, true), false, combo);
+      }
+    }
+  }
+  assert.ok(matchesHotkey(key('Escape'), 'Escape', true));
+  assert.ok(matchesHotkey(key('k', { metaKey: true }), 'Mod+K', true));
+});
+
+test('macOS Control editing commands stay native while Windows Ctrl+K and Ctrl+F still search', async t => {
+  const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => navigator ? Object.defineProperty(globalThis, 'navigator', navigator) : delete globalThis.navigator);
+  for (const platform of ['MacIntel', 'Win32']) {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { platform } });
+    const { matchesHotkey } = await import('../src/lib/hotkeys.ts?' + platform);
+    for (const letter of platform === 'MacIntel' ? 'aekwufbdhnp' : 'kf') {
+      const event = key(letter, { ctrlKey: true });
+      const combo = comboFromKeyboardEvent(event);
+      assert.equal(matchesHotkey(event, combo, true), platform === 'Win32', platform + ' ' + combo);
+      assert.ok(matchesHotkey({ ...event, target: button }, combo, true));
+    }
+  }
+});

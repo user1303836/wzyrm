@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isCompositionKey } from '../lib/hotkeys';
   import { onDestroy, tick, untrack } from 'svelte';
   import { channelLabel } from '../lib/channels';
   import { watchDragReset } from '../lib/dragPreview';
@@ -149,7 +150,7 @@
   }
 
   function keydown(e: KeyboardEvent, entry: ShelfEntry, index: number) {
-    if (e.isComposing || e.metaKey || e.ctrlKey) return;
+    if (isCompositionKey(e) || e.metaKey || e.ctrlKey) return;
     const arrows: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: columns, ArrowUp: -columns };
     const delta = arrows[e.key];
     if (!delta && !['Home', 'End', ' ', 'Backspace', 'Delete', 'x', 'Enter'].includes(e.key)) return;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isCompositionKey } from '../lib/hotkeys';
   import { tick } from 'svelte';
   import type { BuiltinThemeId } from '../lib/theme';
   import type { SemanticGridMode, SemanticGridTopic } from '../lib/types';
@@ -268,7 +269,7 @@
         spellcheck="false"
         oninput={(e) => onQueryChange(e.currentTarget.value)}
         onkeydown={(e) => {
-          if (e.key === 'Escape') {
+          if (!isCompositionKey(e) && e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
             if (query) onQueryChange('');

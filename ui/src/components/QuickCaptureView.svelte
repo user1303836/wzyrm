@@ -7,15 +7,19 @@
   import type { Channel, ChannelMergedEvent, ChannelRedirects, Item } from '../lib/types';
   import { fetchBootstrap, getEffectiveHubUrl, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
   import { channelIndex, channelLabel, mergeChannelRedirects, permanentDestination } from '../lib/channels';
-  import { saveCaptures } from '../lib/capture';
+  import { quickCapturePost, quickCaptureRecovery, saveCaptures, type QuickCaptureDraft } from '../lib/capture';
   import { getStoredLibraryId, listOfflineDrops, outboxSignal, protectOutbox } from '../lib/offline';
   import { fileExtension, formatBytes } from '../lib/format';
   import {
+    altArrowStep,
     formatComboDisplay,
+    isCompositionKey,
     isEditing,
+    isMacPlatform,
     loadSavedHotkeys,
     matchesHotkey,
     mergeHotkeys,
+    submitsCapture,
     type HotkeyMap
   } from '../lib/hotkeys';
   import {
@@ -27,8 +31,10 @@
   let channels = $state.raw<Channel[]>([]);
   let channelRedirects = $state.raw<ChannelRedirects | undefined>(undefined);
   let channelHub: string | undefined;
-  let libraryId = getStoredLibraryId();
-  let held = $state.raw<{ id: string; body: string; files: File[]; channel: string; library: string }>();
+  let libraryId = $state(getStoredLibraryId());
+  let held = $state.raw<QuickCaptureDraft>();
+  let deferred = $state.raw<QuickCaptureDraft[]>([]);
+  const previous = $derived(deferred.find(draft => !draft.library || draft.library === libraryId));
   let selectedId = $state('');
   const selected = $derived(channels.find((c) => c.id === selectedId));
   let body = $state('');
@@ -52,7 +58,7 @@
   let pickerInputEl: HTMLInputElement | undefined = $state();
 
   const inTauri = isTauri();
-  const channelHotkey = $derived(hotkeys.quick_capture_channel || 'Mod+J');
+  const channelHotkey = $derived(hotkeys.quick_capture_channel);
 
   function replaceChannels(next: Channel[], merged?: ChannelMergedEvent) {
     if (merged) channelRedirects = mergeChannelRedirects(channelRedirects, merged);
@@ -201,14 +207,34 @@
     focusInput();
   }
 
+  function currentDraft(): QuickCaptureDraft {
+    return { ...held, library: held?.library ?? libraryId, channel: selectedId, body, files: [...stagedFiles] };
+  }
+
+  function restoreDraft(draft: QuickCaptureDraft) {
+    held = draft;
+    selectedId = draft.channel;
+    body = draft.body;
+    stagedFiles = draft.files;
+    waiting = false;
+  }
+
+  function resumePrevious() {
+    if (!previous || sending || body || stagedFiles.length) return;
+    const draft = previous;
+    deferred = deferred.filter(entry => entry !== draft);
+    restoreDraft(draft);
+    errorMsg = 'Check the destination and retry';
+    postedFlash = undefined;
+    focusInput();
+  }
+
   async function submit() {
     if (sending) return;
-    const target = selectedId;
-    const submittedBody = body;
-    const text = submittedBody.trim();
-    const files = [...stagedFiles];
-    if (!text && files.length === 0) return;
+    const draft = currentDraft();
+    if (!draft.body.trim() && !draft.files.length) return;
 
+    held = undefined;
     body = '';
     stagedFiles = [];
     focusInput();
@@ -227,24 +253,25 @@
         hubReady = undefined;
         throw new Error('Reconnect to load channels and retry.');
       }
-      const channel = target ? channels.find(c => c.id === target) : selected;
+      const channel = draft.channel ? channels.find(c => c.id === draft.channel) : selected;
       if (!channel) throw new Error('Choose an available channel');
       const library = libraryId;
       if (!library) throw new Error('Reconnect to your library before saving.');
-      const retry = held && held.library === library && (held.files.length
-        ? held.files.some(file => files.includes(file))
-        : !files.length && held.body === submittedBody) ? held : undefined;
+      const post = quickCapturePost(draft, library);
+      draft.library = library;
+      draft.channel = channel.id;
       const [result] = await saveCaptures({
         libraryId: library, channel, threadId: null,
         isCurrent: () => libraryId === library && channelHub === getEffectiveHubUrl(),
         onStaged: ([drop]) => {
+          draft.id = drop.id;
+          draft.memoryOnly = !!drop.memoryOnly;
           if (drop.memoryOnly) errorMsg = 'Keep window open until saved';
         }
-      }, [{ body: text, files, transferId: retry?.id }]);
-      if (retry) held = undefined;
+      }, [post]);
       if ('channelSlug' in result) {
         if (result.state !== 'queued') {
-          held = { id: result.id, body: submittedBody, files, channel: channel.id, library };
+          draft.memoryOnly = !!result.memoryOnly;
           throw new Error(result.memoryOnly ? 'Keep window open and retry' :
             result.state === 'auth_required' ? 'Sign in to retry' : "Couldn't save");
         }
@@ -253,25 +280,31 @@
         return;
       }
       errorMsg = null;
-      if (inTauri && !pickerOpen && !body && !stagedFiles.length) {
+      if (inTauri && !pickerOpen && !body && !stagedFiles.length && !previous) {
         await notifyQuickCapture(result, library).catch(() => {});
-        await hideQuickCapture().catch(() => {});
+        if (!pickerOpen && !body && !stagedFiles.length) await hideQuickCapture().catch(() => {});
       } else {
         postedFlash = result;
         clearTimeout(flashTimer);
         flashTimer = setTimeout(() => (postedFlash = undefined), 7000);
       }
     } catch (err) {
-      body = [submittedBody, body].filter(Boolean).join('\n');
-      stagedFiles = [...files, ...stagedFiles];
-      errorMsg = err instanceof Error ? err.message : 'Failed to post';
+      const recovery = quickCaptureRecovery(draft, currentDraft(), pickerOpen);
+      if (recovery === 'restore') {
+        restoreDraft(draft);
+        errorMsg = err instanceof Error ? err.message : 'Failed to post';
+      } else {
+        if (recovery === 'keep') deferred = [...deferred, draft];
+        waiting = true;
+        errorMsg = recovery === 'transfers' ? 'Previous capture in Transfers' : 'Keep window open to retry';
+      }
     } finally {
       sending = false;
     }
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
-    if (e.defaultPrevented || e.isComposing) return;
+    if (e.defaultPrevented || isCompositionKey(e)) return;
     if (matchesHotkey(e, channelHotkey, true)) {
       e.preventDefault();
       if (pickerOpen) {
@@ -282,9 +315,10 @@
       return;
     }
 
-    if (e.altKey && !e.metaKey && !e.ctrlKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    const step = altArrowStep(e, 'vertical');
+    if (step) {
       e.preventDefault();
-      cycleChannel(e.key === 'ArrowDown' ? 1 : -1);
+      cycleChannel(step);
       return;
     }
 
@@ -299,7 +333,8 @@
   }
 
   function handlePickerKeydown(e: KeyboardEvent) {
-    if (e.isComposing || e.metaKey || e.altKey || e.shiftKey) return;
+    if (isCompositionKey(e) || e.metaKey || e.altKey || e.shiftKey) return;
+    if (e.ctrlKey && (isMacPlatform || (e.key !== 'n' && e.key !== 'p'))) return;
     if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) {
       e.preventDefault();
       if (filteredChannels.length > 0) {
@@ -329,7 +364,7 @@
   }
 
   function handleTextareaKeydown(e: KeyboardEvent) {
-    if (e.isComposing) return;
+    if (isCompositionKey(e)) return;
     if (
       e.key === 'Tab' &&
       !e.shiftKey &&
@@ -342,7 +377,7 @@
       openPicker();
       return;
     }
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (submitsCapture(e)) {
       e.preventDefault();
       submit();
     }
@@ -448,7 +483,7 @@
     };
     const onStorage = async (e: StorageEvent) => {
       if (e.key === 'wzyrm_hotkeys_v1') hotkeys = loadSavedHotkeys();
-      if (e.key !== outboxSignal || !held || sending) return;
+      if (e.key !== outboxSignal || !held?.id || sending) return;
       const original = held;
       const drops = await listOfflineDrops(original.library);
       if (held !== original || drops.some(d => d.id === original.id && d.channelId === original.channel && d.state !== 'editing')) return;
@@ -473,7 +508,7 @@
   });
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} onpaste={handleWindowPaste} onbeforeunload={e => { void protectOutbox(e, sending); }} />
+<svelte:window onkeydown={handleWindowKeydown} onpaste={handleWindowPaste} onbeforeunload={e => { void protectOutbox(e, sending || deferred.length > 0); }} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
@@ -515,7 +550,7 @@
         aria-haspopup="listbox"
         aria-expanded={pickerOpen}
         aria-label="Switch target channel"
-        title={`Switch channel (${formatComboDisplay(channelHotkey)} or ⌥↑/↓)`}
+        title={channelHotkey ? `Switch channel (${formatComboDisplay(channelHotkey)})` : 'Switch channel'}
         class={`inline-flex min-w-0 items-center gap-1 font-mono-meta text-[11.5px] font-medium px-2 py-0.5 rounded-md border transition cursor-pointer ${
           pickerOpen
             ? 'bg-[var(--bg-selected)] border-[var(--accent-border)] text-[var(--ink-primary)]'
@@ -587,7 +622,11 @@
     </div>
 
     <div class="flex items-center gap-1.5 min-w-0">
-      {#if postedFlash && (inTauri || (!body && !stagedFiles.length))}
+      {#if previous && !sending && !body && !stagedFiles.length}
+        <button type="button" class="text-[11px] font-medium text-[var(--accent)]" onclick={resumePrevious}>
+          Resume previous capture
+        </button>
+      {:else if postedFlash && (inTauri || (!body && !stagedFiles.length))}
         {@const saved = postedFlash}
         {@const confirmation = 'Saved to ' + channelLabel(channels.find(c => c.id === saved.channel_id) ?? saved.channel_slug)}
         <span class="text-[11px] text-[var(--ink-secondary)] truncate max-w-[160px]" title={confirmation}>{confirmation}</span>
@@ -680,7 +719,7 @@
         }}
       />
       <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
-        {formatComboDisplay(channelHotkey)} channel · ↵ Save · Esc Hide
+        {#if channelHotkey}{formatComboDisplay(channelHotkey)} channel · {/if}Enter Save · Esc Hide
       </span>
     </div>
 
@@ -691,7 +730,7 @@
       class="h-6 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11.5px] font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
     >
       <Icon name="arrow-up" size={12} />
-      <span>{sending ? 'Saving...' : errorMsg && !waiting ? 'Retry' : 'Drop'}</span>
+      <span>{sending ? 'Saving...' : held || (errorMsg && !waiting) ? 'Retry' : 'Drop'}</span>
     </button>
   </div>
 </div>

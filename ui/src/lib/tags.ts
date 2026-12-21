@@ -1,3 +1,4 @@
+import { isCompositionKey } from './hotkeys.ts';
 import type { Attachment, Item, Tag } from './types';
 
 export function hasTag(tags: Tag[] | undefined, name: string) {
@@ -34,6 +35,6 @@ export function parseTags(value: string, splitSpaces = false): string[] {
 }
 
 export function isTagDelimiter(e: KeyboardEvent): boolean {
-  if (e.isComposing || e.defaultPrevented) return false;
+  if (isCompositionKey(e) || e.defaultPrevented) return false;
   return e.key === 'Enter' || (e.key === ',' && !e.ctrlKey && !e.metaKey && !e.altKey);
 }

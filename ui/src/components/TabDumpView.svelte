@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isCompositionKey } from '../lib/hotkeys';
   import { thumbnailSource } from '../lib/imagePreview';
   import { articleContent, articlePreview, articleSource } from '../lib/article';
   import { ensureLinkMediaCached, resolvedLinkEmbed } from '../lib/articleMedia.svelte';
@@ -809,7 +810,7 @@
           use:autofocus
           bind:value={filterText}
           onkeydown={(e) => {
-            if (e.key === 'Escape' && !e.isComposing && filterText) {
+            if (e.key === 'Escape' && !isCompositionKey(e) && filterText) {
               e.preventDefault();
               e.stopPropagation();
               filterText = '';

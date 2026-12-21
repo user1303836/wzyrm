@@ -1199,6 +1199,7 @@ export async function updateItem(
   id: string,
   patch: Partial<{
     body: string;
+    expected_body: string;
     pinned: boolean;
     channel_id: string;
     channel_slug: string;

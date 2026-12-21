@@ -35,16 +35,14 @@ export const HOTKEY_DEFS: HotkeyActionDef[] = [
     label: 'Back',
     description: 'Return to the previous view or search',
     category: 'Navigation',
-    defaultCombo: backCombo,
-    allowInInput: true
+    defaultCombo: backCombo
   },
   {
     id: 'history_forward',
     label: 'Forward',
     description: 'Reopen the next view or search',
     category: 'Navigation',
-    defaultCombo: forwardCombo,
-    allowInInput: true
+    defaultCombo: forwardCombo
   },
   {
     id: 'quick_find',
@@ -172,7 +170,7 @@ export function mergeHotkeys(override?: Partial<Record<string, unknown>> | null)
   if (!override || typeof override !== 'object') return out;
   for (const def of HOTKEY_DEFS) {
     const val = override[def.id];
-    if (typeof val === 'string' && val.trim().length > 0) {
+    if (typeof val === 'string' && (val === '' || val.trim().length > 0)) {
       out[def.id] = normalizeComboString(val);
     }
   }
@@ -229,7 +227,26 @@ function eventKey(e: KeyboardEvent) {
   return e.shiftKey && (e.code === 'Period' || e.key === '>') ? '.' : e.key;
 }
 
+export function isCompositionKey(event: KeyboardEvent) {
+  // WebKit can clear isComposing before the key that confirms a candidate.
+  return event.isComposing || event.keyCode === 229 || event.key === 'Process';
+}
+
+export function isPlainKey(event: KeyboardEvent) {
+  return !event.defaultPrevented && !isCompositionKey(event) &&
+    !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+}
+
+export function preventRepeatedEnter(event: KeyboardEvent) {
+  if (event.key === 'Enter' && event.repeat) event.preventDefault();
+}
+
+export function submitsCapture(event: KeyboardEvent) {
+  return event.key === 'Enter' && !event.shiftKey && !event.defaultPrevented && !isCompositionKey(event);
+}
+
 export function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
+  if (isCompositionKey(e)) return null;
   const k = eventKey(e);
   if (k === 'Meta' || k === 'Control' || k === 'Shift' || k === 'Alt' || k === 'Dead') {
     return null;
@@ -247,19 +264,35 @@ export function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
 }
 
 export function isEditableTarget(target: EventTarget | null): boolean {
-  if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (target.isContentEditable) return true;
-  return false;
+  const node = target as HTMLElement | null;
+  const el = node?.nodeType === 3 ? node.parentElement : node;
+  if (!el) return false;
+  const tag = el.tagName?.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) return true;
+  if (el.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="searchbox"]')) return true;
+  return !!el.shadowRoot?.activeElement && isEditableTarget(el.shadowRoot.activeElement);
 }
 
 export function isEditing(e: Event): boolean {
-  return isEditableTarget(e.target) || (typeof document !== 'undefined' && isEditableTarget(document.activeElement));
+  if (isEditableTarget(e.target)) return true;
+  const origin = e.composedPath?.()[0];
+  if (origin && origin !== e.target && isEditableTarget(origin)) return true;
+  return typeof document !== 'undefined' && document.activeElement !== e.target && isEditableTarget(document.activeElement);
 }
 
+export function isInteractiveControl(target: EventTarget | null): boolean {
+  return !!(target as Element | null)?.closest?.(
+    'button, a, summary, input, textarea, select, [role="button"], [role="switch"], [role="checkbox"], [role="slider"], [role="link"], [role="menuitem"], [role="tab"], [role="radio"]'
+  );
+}
+
+const editingKeys = new Set([
+  'A', 'B', 'C', 'I', 'U', 'V', 'X', 'Y', 'Z', '[', ']', 'Space', 'Enter', 'Tab',
+  'Backspace', 'Delete', 'Insert', 'Home', 'End', 'PageUp', 'PageDown'
+]);
+
 export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = false): boolean {
-  if (!combo || e.isComposing || e.defaultPrevented) return false;
+  if (!combo || isCompositionKey(e) || e.defaultPrevented) return false;
   const normalized = normalizeComboString(combo);
   const parts = normalized.split('+');
   const wantMod = parts.includes('Mod');
@@ -279,20 +312,31 @@ export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = fa
     if (canonicalKeyName(eventKey(e)) !== wantKey) return false;
   }
 
+  if ((wantKey === 'Space' || wantKey === 'Enter') && isPlainKey(e) &&
+      (isInteractiveControl(e.target) || isInteractiveControl(e.composedPath?.()[0]) ||
+       (typeof document !== 'undefined' && isInteractiveControl(document.activeElement)))) return false;
+
   if (wantKey !== 'Escape' && isEditing(e)) {
-    if (!allowInInput || !wantMod || ['A', 'C', 'V', 'X', 'Y', 'Z', 'Space', 'Enter', 'Backspace', 'Delete'].includes(wantKey)
-      || wantKey.startsWith('Arrow')) return false;
+    if (!allowInInput || !wantMod || e.altKey || (isMacPlatform && e.ctrlKey) ||
+        editingKeys.has(wantKey) || wantKey.startsWith('Arrow')) return false;
   }
   return true;
 }
 
+export function altArrowStep(e: KeyboardEvent, axis: 'horizontal' | 'vertical'): -1 | 1 | null {
+  if (!e.altKey || e.shiftKey || e.metaKey || e.ctrlKey || e.defaultPrevented || isCompositionKey(e) || isEditing(e)) return null;
+  if (e.key === (axis === 'vertical' ? 'ArrowUp' : 'ArrowLeft')) return -1;
+  if (e.key === (axis === 'vertical' ? 'ArrowDown' : 'ArrowRight')) return 1;
+  return null;
+}
+
 export function historyDirection(e: KeyboardEvent, keys: HotkeyMap): -1 | 1 | null {
-  if (e.defaultPrevented || e.isComposing) return null;
+  if (e.defaultPrevented || isCompositionKey(e) || isEditing(e)) return null;
   const combo = comboFromKeyboardEvent(e);
   if (keys.history_back === backCombo && (combo === 'Alt+ArrowLeft' || combo === 'Mod+[')) return -1;
   if (keys.history_forward === forwardCombo && (combo === 'Alt+ArrowRight' || combo === 'Mod+]')) return 1;
-  if (matchesHotkey(e, keys.history_back, true)) return -1;
-  if (matchesHotkey(e, keys.history_forward, true)) return 1;
+  if (matchesHotkey(e, keys.history_back)) return -1;
+  if (matchesHotkey(e, keys.history_forward)) return 1;
   return null;
 }
 

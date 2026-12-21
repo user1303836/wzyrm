@@ -70,7 +70,9 @@ To skip the composer, drop files directly onto a sidebar channel. Or hold `Optio
 
 ### Format a note or save code
 
-Use `Shift+Enter` for a new line. Press `Enter` to save, even inside a code block. **Edit note** shows the original Markdown. Press `Cmd/Ctrl+Enter` to save your edits.
+Use `Shift+Enter` for a new line. Press `Enter` to save, even inside a code block. **Edit note** shows the original Markdown. Press `Cmd/Ctrl+Enter` or leave the note field to save your edits. If a save fails, reopen the note in the same window and choose **Retry save** before reloading or quitting.
+
+If another device changes the note while you type, Inspector shows the latest version below your draft. Copy any text you want to keep, then choose **Use latest** to discard your draft or **Save my version** to replace the other edit.
 
 ````text
 # Delay settings #mixing
@@ -89,7 +91,8 @@ Use three backticks or tildes on their own lines around code. Add a language suc
 
 ### Global Quick Capture, Dock Drop & Double-Copy (Desktop)
 
-- **Global Quick-Capture (`Cmd/Ctrl+Shift+Space`):** Press the shortcut from any app to toggle a compact floating capture bar. Press `Cmd/Ctrl+J` (or `Tab` on an empty box / `Alt+↑↓`) to fuzzy-switch channels without touching the mouse, paste or type, and hit `Enter` to save and dismiss (`Esc` to cancel). Customize shortcuts in **Settings -> General** / **Hotkeys**.
+- **Global Quick-Capture (`Cmd/Ctrl+Shift+Space`)** opens a compact capture bar from any app. Press `Cmd/Ctrl+J` or `Tab` in an empty box to find a channel. Outside the text fields, `Alt/Option+Up/Down` cycles through channels. Paste or type, then press `Enter` to save and dismiss or `Esc` to cancel. Customize shortcuts in **Settings → Hotkeys**.
+  If the save fails, correct the draft and choose **Retry**. If you have already started a new capture, the previous one stays separate in **Transfers**. When local storage is unavailable, keep the window open and choose **Resume previous capture** after saving your new draft.
 - Drag files onto the **wzyrm Dock icon** on macOS to save them in the default permanent channel.
 - **Double-Copy Silent Stash** is off by default. Enable it in the tray or **Settings → General**. Press `Cmd+C` on Mac or `Ctrl+C` on Windows twice quickly to save text, a link, or an image to Scratchpad. On Linux, use Quick Capture instead.
 
@@ -179,7 +182,7 @@ Run these from a source checkout after `make build`, with your hub running. For 
 From any desktop app, press **Cmd/Ctrl+Shift+K** or choose **Quick Find** in the tray. Inside wzyrm, **Cmd/Ctrl+K** searches everywhere and **Cmd/Ctrl+F** starts in the current channel. Change the desktop shortcuts under **Settings → Hotkeys**.
 
 1. Browse recent saves or type what you remember. Try `images yesterday`, `wav last week`, `youtube synth`, `screenshots from phone`, `videos over 10 minutes` or `blue portrait`. Click a filter to change it, use its close button to remove it, or choose **Search literally** to keep the words. Backspace at the start of the input removes the last filter.
-2. Select a thumbnail under the preview or use **Alt/Option+Left/Right** to choose a particular file. A matching filename or extension selects that file automatically.
+2. Select a thumbnail under the preview to choose a particular file. With focus on a Quick Find button, **Alt/Option+Left/Right** cycles through files. In the search field, those keys stay available for text editing. A matching filename or extension selects that file automatically.
 3. Drag it into another app, press **Cmd/Ctrl+C** to copy, **Cmd/Ctrl+D** to save, or **Cmd/Ctrl+J** for more actions. **Enter** follows the highlighted match to the note, Reader passage, recognized text in an image or time in a video when available. **Esc** dismisses the window.
 
 Quick Find shows how many matches are in your library. Choose **Show more results** or press **Cmd/Ctrl+Enter** to add the next 40 and keep your place.

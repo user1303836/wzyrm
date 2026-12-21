@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isPlainKey } from '../lib/hotkeys';
   import { tick } from 'svelte';
   import { shelfKinds, type ShelfKind, type ShelfLayout, type ShelfSort } from '../lib/shelfView';
   import Icon from './Icon.svelte';
@@ -77,7 +78,7 @@
     <Icon name="search" size={14} />
     <input bind:this={input} type="search" placeholder="Search shelf" aria-label="Search shelf" bind:value={query}
       onkeydown={e => {
-        if (!e.isComposing && (e.key === 'ArrowDown' || e.key === 'Enter')) {
+        if (isPlainKey(e) && (e.key === 'ArrowDown' || e.key === 'Enter')) {
           e.preventDefault();
           e.stopPropagation();
           if (matches) onBrowse();

@@ -15,7 +15,7 @@
   import {
     beginNativePointerDrag, forgetGeneratedFile, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
   } from '../lib/native';
-  import { formatComboDisplay, isEditableTarget, isMacPlatform, matchesHotkey } from '../lib/hotkeys';
+  import { isCompositionKey, formatComboDisplay, isEditing, isMacPlatform, matchesHotkey } from '../lib/hotkeys';
   import { isUndoShortcut } from '../lib/undo';
   import { maxScale, transformFor, type View } from '../lib/lightboxZoom';
   import { pauseActiveMedia } from '../lib/mediaPlayback';
@@ -281,22 +281,22 @@
     return dialog.open && (!active || active === document.body || dialog.contains(active));
   }
 
-  function canCopyImage(target: EventTarget | null): boolean {
+  function canCopyImage(event: Event): boolean {
     return !!image && (!cropping || hasCrop) && !document.fullscreenElement &&
-      !isEditableTarget(target) && !window.getSelection()?.toString() && ownsFocus();
+      !isEditing(event) && !window.getSelection()?.toString() && ownsFocus();
   }
 
   function onCopy(e: ClipboardEvent) {
-    if (e.defaultPrevented || !canCopyImage(e.target)) return;
+    if (e.defaultPrevented || !canCopyImage(e)) return;
     e.preventDefault();
     e.stopPropagation();
     if (!busy) void perform('copy');
   }
 
   function keydown(e: KeyboardEvent) {
-    if (e.defaultPrevented || e.isComposing || (document.fullscreenElement && !player)) return;
+    if (e.defaultPrevented || isCompositionKey(e) || (document.fullscreenElement && !player)) return;
     const key = e.key.toLowerCase();
-    if (typeof notice !== 'string' && notice.undo && ownsFocus() && isUndoShortcut(e, isEditableTarget(e.target))) {
+    if (typeof notice !== 'string' && notice.undo && ownsFocus() && isUndoShortcut(e, isEditing(e))) {
       e.preventDefault();
       e.stopPropagation();
       void undoClip();
@@ -305,7 +305,7 @@
     if (key === ' ' && e.target instanceof Element &&
         (e.target.closest('[data-wzyrm-part="media-tools"]') || (player && e.target instanceof HTMLButtonElement))) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'c') {
-      if (canCopyImage(e.target)) {
+      if (canCopyImage(e)) {
         e.preventDefault();
         e.stopPropagation();
         if (!e.repeat) void perform('copy');
@@ -319,7 +319,7 @@
       return;
     }
     const volume = player && e.target instanceof HTMLInputElement && e.target.type === 'range';
-    if (e.metaKey || e.ctrlKey || (!volume && isEditableTarget(e.target)) || !ownsFocus()) return;
+    if (e.metaKey || e.ctrlKey || (!volume && isEditing(e)) || !ownsFocus()) return;
     if (dismissLayer(e, [dismiss])) return;
     if (key === ' ' && entry.peek) {
       e.preventDefault();
@@ -588,8 +588,8 @@
     {/if}
     {#if !att.source_offline && !cropping}{@render drag(att, 'Drag')}{/if}
     {#if browsing}
-      <button type="button" title={`Add to Shelf (${formatComboDisplay(shelfCombo)})`} aria-label="Add to Shelf"
-        aria-keyshortcuts={shelfCombo.replace('Mod+', isMacPlatform ? 'Meta+' : 'Control+')} onclick={() => onShelf(entry.item, att, tell)}>
+      <button type="button" title={shelfCombo ? `Add to Shelf (${formatComboDisplay(shelfCombo)})` : 'Add to Shelf'} aria-label="Add to Shelf"
+        aria-keyshortcuts={shelfCombo.replace('Mod+', isMacPlatform ? 'Meta+' : 'Control+') || undefined} onclick={() => onShelf(entry.item, att, tell)}>
         <Icon name="layers" size={16} />
       </button>
     {/if}

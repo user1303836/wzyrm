@@ -10,7 +10,7 @@
     type ContextMenuSubmenu
   } from '../lib/contextMenu';
   import { dismissLayer } from '../lib/layerStack';
-  import { isMacPlatform } from '../lib/hotkeys';
+  import { isCompositionKey, isMacPlatform } from '../lib/hotkeys';
   import Icon from './Icon.svelte';
 
   let menu = $state<ContextMenuState>({ open: false, x: 0, y: 0, entries: [] });
@@ -144,7 +144,7 @@
       if (menu.open) e.preventDefault();
       return;
     }
-    if (!menu.open || e.isComposing || e.defaultPrevented) return;
+    if (!menu.open || isCompositionKey(e) || e.defaultPrevented) return;
     if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1 && e.key !== ' ') {
       const action = menu.entries.find((entry) => entry.kind === 'action' && entry.shortcut?.toLowerCase() === e.key.toLowerCase());
       if (action?.kind === 'action') {
