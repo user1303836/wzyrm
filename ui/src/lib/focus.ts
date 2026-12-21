@@ -135,7 +135,7 @@ export function showDialog(node: HTMLDialogElement, onBackdrop?: () => void) {
 }
 
 export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal') {
-  const overlay = mode === 'drawer' ? window.matchMedia('(width < 40rem)') : null;
+  const coversWorkspace = () => mode === 'modal' || getComputedStyle(node).position === 'absolute';
   const drag = mode === 'modal' ? overlayDrag(node) : undefined;
   const restore = restoreFocus(node);
   function tabStops() {
@@ -143,24 +143,37 @@ export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal'
       'button, a[href], input, textarea, select, video[controls], audio[controls], [tabindex], [contenteditable="true"]'
     )).filter((el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
   }
-  if ((!overlay || overlay.matches) && !node.contains(document.activeElement)) {
+  function enter() {
+    if (node.contains(document.activeElement)) return;
     const target = node.tagName === 'ASIDE' || node.tagName === 'MAIN' ? tabStops()[0] ?? node : node;
     target.focus({ preventScroll: true });
   }
+  let covered = coversWorkspace();
+  if (covered) enter();
+  const resize = mode === 'drawer' ? new ResizeObserver(() => {
+    const next = coversWorkspace();
+    if (next && !covered && (document.activeElement === document.body || document.activeElement?.closest('main'))) enter();
+    covered = next;
+  }) : null;
+  resize?.observe(node);
   function keydown(e: KeyboardEvent) {
-    if (e.key !== 'Tab' || e.defaultPrevented || isCompositionKey(e) || (overlay && !overlay.matches)) return;
+    if (e.key !== 'Tab' || e.defaultPrevented || isCompositionKey(e) || !coversWorkspace()) return;
+    const active = document.activeElement;
+    const dialog = active?.closest?.('dialog[open]');
+    if (dialog && dialog !== node && node.contains(dialog)) return;
     const controls = tabStops();
     const first = controls[0];
     const last = controls.at(-1);
-    const active = document.activeElement;
     if (!(active instanceof HTMLElement) || !controls.includes(active) || active === (e.shiftKey ? first : last)) {
       e.preventDefault();
-      (e.shiftKey ? last : first)?.focus();
+      const group = active && active !== node && !controls.includes(active as HTMLElement)
+        ? controls.filter(control => active.contains(control)) : [];
+      (e.shiftKey ? group.at(-1) ?? last : group[0] ?? first)?.focus();
     }
   }
   function focusout(e: FocusEvent) {
     const previous = e.target;
-    if (e.relatedTarget || !(previous instanceof HTMLElement) || (overlay && !overlay.matches)) return;
+    if (e.relatedTarget || !(previous instanceof HTMLElement) || !coversWorkspace()) return;
     // A step can remove its focused action before the replacement controls mount.
     queueMicrotask(() => {
       if (node.isConnected && document.activeElement === document.body &&
@@ -173,6 +186,7 @@ export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal'
   node.addEventListener('focusout', focusout);
   return {
     destroy() {
+      resize?.disconnect();
       drag?.destroy();
       node.removeEventListener('keydown', keydown);
       node.removeEventListener('focusout', focusout);

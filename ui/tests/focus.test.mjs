@@ -106,26 +106,60 @@ test('panels focus and wrap Tab around usable controls and return to their opene
   assert.equal(document.activeElement, opener);
 });
 
-test('drawers wrap Tab only while they cover the workspace', () => {
+test('Tab enters a focused filter group and leaves a nested native dialog in control', () => {
+  const panel = new Control(), group = new Control(), search = new Field(), filter = new Control();
+  const dialog = new Control();
+  group.tabIndex = dialog.tabIndex = -1;
+  group.children = [filter];
+  panel.children = [search, group, filter, dialog];
+  const action = focusPanel(panel);
+  group.focus();
+  keydown(panel, 'Tab');
+  assert.equal(document.activeElement, filter);
+  dialog.closest = () => dialog;
+  dialog.focus();
+  for (const shiftKey of [false, true]) {
+    assert.equal(keydown(panel, 'Tab', { shiftKey }).defaultPrevented, false);
+    assert.equal(document.activeElement, dialog);
+  }
+  action.destroy();
+});
+
+function drawerLayout(t, position) {
+  const style = { position };
+  globalThis.getComputedStyle = () => style;
+  globalThis.ResizeObserver = class {
+    constructor(callback) { style.resize = callback; }
+    observe() {}
+    disconnect() { delete style.resize; }
+  };
+  t.after(() => { delete globalThis.getComputedStyle; delete globalThis.ResizeObserver; });
+  return style;
+}
+
+test('drawers wrap Tab only while the workspace container makes them cover the feed', t => {
   const pane = new Control(), first = new Control(), last = new Field();
-  const overlay = { matches: false };
-  globalThis.window = { matchMedia: () => overlay };
+  pane.tagName = 'ASIDE';
+  const style = drawerLayout(t, 'static');
   pane.children = [first, last];
   body.focus();
   const action = focusPanel(pane, 'drawer');
   assert.equal(document.activeElement, body);
   last.focus();
   assert.equal(keydown(pane, 'Tab').defaultPrevented, false);
-  overlay.matches = true;
+  body.focus();
+  style.position = 'absolute';
+  style.resize();
+  assert.equal(document.activeElement, first);
+  last.focus();
   assert.equal(keydown(pane, 'Tab').defaultPrevented, true);
   assert.equal(document.activeElement, first);
   action.destroy();
-  delete globalThis.window;
+  assert.equal(style.resize, undefined);
 });
 
 test('a sidebar or covering drawer starts on a visible control and restores its opener', t => {
-  globalThis.window = { matchMedia: () => ({ matches: true }) };
-  t.after(() => { delete globalThis.window; });
+  drawerLayout(t, 'absolute');
   for (const mode of ['modal', 'drawer']) {
     const opener = new Control(), pane = new Control(), first = new Control(), last = new Control();
     pane.tagName = 'ASIDE';
