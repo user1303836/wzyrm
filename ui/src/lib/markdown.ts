@@ -21,7 +21,171 @@ export type Block =
 
 const list = /^[ \t]*(?:[-*]|(\d{1,9})\.)[ \t]+(?:\[([ xX])\][ \t]+)?(.*)$/s;
 const articleList = /^[ \t]*(?:[-*+]|(\d{1,9})[.)])[ \t]+(?:\[([ xX])\][ \t]+)?(.*)$/s;
-const fence = /^[ \t]*(`{3,}|~{3,})(.*)$/s;
+const fence = /^([ \t]*)(`{3,}|~{3,})(.*)$/s;
+const explicitMarkdownFences = new Set(['md', 'markdown', 'mdx', 'mkd', 'mkdn', 'mdown', 'mdwn', 'rmd', 'qmd']);
+const nestableFences = new Set([...explicitMarkdownFences, '', 'txt', 'text', 'prompt']);
+
+interface FenceToken {
+  line: number;
+  char: string;
+  len: number;
+  indent: number;
+  info: string;
+  language: string;
+  validOpener: boolean;
+}
+
+function visualIndent(line: string): number {
+  let width = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === ' ') width++;
+    else if (ch === '\t') width += 4 - (width % 4);
+    else break;
+  }
+  return width;
+}
+
+function parseFenceLine(line: string, index: number): FenceToken | null {
+  const m = fence.exec(line);
+  if (!m) return null;
+  const run = m[2];
+  const char = run[0];
+  const rest = m[3];
+  const info = rest.trim();
+  const validOpener = !(char === '`' && rest.includes('`'));
+  const language = info ? info.split(/\s/, 1)[0].toLowerCase() : '';
+  return { line: index, char, len: run.length, indent: visualIndent(m[1]), info, language, validOpener };
+}
+
+function indexFenceTokens(lines: string[], from: number): FenceToken[] {
+  const tokens: FenceToken[] = [];
+  for (let idx = from; idx < lines.length; idx++) {
+    const tok = parseFenceLine(lines[idx], idx);
+    if (tok) tokens.push(tok);
+  }
+  return tokens;
+}
+
+function isCloserShaped(lines: string[], tokens: FenceToken[], tokIdx: number): boolean {
+  const tok = tokens[tokIdx];
+  if (tok.line === 0 || !lines[tok.line - 1].trim()) return false;
+  const nextLine = lines[tok.line + 1];
+  if (nextLine === undefined || !nextLine.trim()) return true;
+  const nextTok = tokIdx + 1 < tokens.length && tokens[tokIdx + 1].line === tok.line + 1 ? tokens[tokIdx + 1] : null;
+  return nextTok !== null && !nextTok.info && nextTok.char === tok.char && nextTok.len >= tok.len;
+}
+
+// Match nested fences inside Markdown/text code blocks while falling back cleanly to CommonMark.
+function findFenceClose(
+  lines: string[],
+  tokens: FenceToken[],
+  openTokIdx: number,
+  budget: { remaining: number }
+): number {
+  const opener = tokens[openTokIdx];
+  let simpleTokIdx = -1;
+  for (let t = openTokIdx + 1; t < tokens.length; t++) {
+    const tok = tokens[t];
+    if (tok.char === opener.char && tok.len >= opener.len && !tok.info) {
+      simpleTokIdx = t;
+      break;
+    }
+  }
+  if (simpleTokIdx < 0) return lines.length;
+  const simpleClose = tokens[simpleTokIdx].line;
+  if (!nestableFences.has(opener.language)) return simpleClose;
+
+  const stack: { char: string; len: number; indent: number; nestable: boolean; explicitMd: boolean; tokIdx: number }[] = [{
+    char: opener.char,
+    len: opener.len,
+    indent: opener.indent,
+    nestable: true,
+    explicitMd: explicitMarkdownFences.has(opener.language),
+    tokIdx: openTokIdx
+  }];
+  let bareSimpleOpened = false;
+  let bareSimpleClosed = false;
+
+  for (let t = openTokIdx + 1; t < tokens.length; t++) {
+    if (--budget.remaining < 0) return simpleClose;
+    const tok = tokens[t];
+    const top = stack[stack.length - 1];
+    if (tok.char === top.char && tok.len < top.len) continue;
+
+    if (tok.info) {
+      if (tok.validOpener && top.nestable) {
+        stack.push({
+          char: tok.char,
+          len: tok.len,
+          indent: tok.indent,
+          nestable: nestableFences.has(tok.language),
+          explicitMd: explicitMarkdownFences.has(tok.language),
+          tokIdx: t
+        });
+      }
+      continue;
+    }
+
+    const prevBlank = tok.line > tokens[top.tokIdx].line + 1 && !lines[tok.line - 1].trim();
+    const nextLine = lines[tok.line + 1];
+    const nextBlank = nextLine === undefined || !nextLine.trim();
+    const adjacentNext = t + 1 < tokens.length && tokens[t + 1].line === tok.line + 1 ? tokens[t + 1] : null;
+    const nextBlocksOpener = adjacentNext !== null && adjacentNext.char === tok.char && adjacentNext.len >= tok.len;
+    const canOpenBare = top.nestable && !nextBlank && !nextBlocksOpener;
+    const strongBareOpen = canOpenBare && (prevBlank || tok.indent > top.indent);
+    let tightBareOpen = false;
+    if (canOpenBare && !strongBareOpen && top.explicitMd && t + 1 < tokens.length) {
+      const next = tokens[t + 1];
+      if (!next.info && next.char === tok.char && next.len >= tok.len && isCloserShaped(lines, tokens, t + 1)) {
+        tightBareOpen = true;
+      }
+    }
+
+    if (tok.char !== top.char) {
+      if (strongBareOpen || tightBareOpen) {
+        stack.push({ char: tok.char, len: tok.len, indent: tok.indent, nestable: false, explicitMd: false, tokIdx: t });
+      }
+      continue;
+    }
+
+    if (strongBareOpen || tightBareOpen) {
+      if (t === simpleTokIdx && strongBareOpen) bareSimpleOpened = true;
+      stack.push({ char: tok.char, len: tok.len, indent: tok.indent, nestable: false, explicitMd: false, tokIdx: t });
+      continue;
+    }
+
+    const popped = stack.pop()!;
+    if (bareSimpleOpened && popped.tokIdx === simpleTokIdx) bareSimpleClosed = true;
+    if (stack.length === 0) return tok.line;
+  }
+
+  return stack.length === 1 && bareSimpleClosed ? lines.length : simpleClose;
+}
+
+export function fencedLineMask(lines: string[]): Uint8Array {
+  const mask = new Uint8Array(lines.length);
+  let tokens: FenceToken[] | undefined;
+  let tokenPos = 0;
+  let budget = { remaining: 0 };
+  for (let i = 0; i < lines.length;) {
+    const opener = parseFenceLine(lines[i], i);
+    if (opener && opener.validOpener) {
+      if (!tokens) {
+        tokens = indexFenceTokens(lines, i);
+        budget = { remaining: Math.max(4096, tokens.length * 4) };
+      }
+      while (tokenPos < tokens.length && tokens[tokenPos].line < i) tokenPos++;
+      const closeLine = findFenceClose(lines, tokens, tokenPos, budget);
+      const end = Math.min(closeLine, lines.length - 1);
+      for (let k = i; k <= end; k++) mask[k] = 1;
+      i = closeLine + 1;
+      continue;
+    }
+    i++;
+  }
+  return mask;
+}
 
 export function parseMarkdown(source: string, mode: 'message' | 'article' = 'message'): Block[] {
   return parseLines(source.replace(/\r\n?/g, '\n').split('\n'), mode === 'article');
@@ -30,6 +194,9 @@ export function parseMarkdown(source: string, mode: 'message' | 'article' = 'mes
 function parseLines(lines: string[], article: boolean, depth = 0): Block[] {
   const blocks: Block[] = [];
   const plain: string[] = [];
+  let fenceTokens: FenceToken[] | undefined;
+  let fenceTokenPos = 0;
+  let fenceBudget = { remaining: 0 };
   const inline = (source: string) => parseInline(source, true, article ? 'article' : 'message');
   function flush() {
     if (!plain.length) return;
@@ -38,23 +205,24 @@ function parseLines(lines: string[], article: boolean, depth = 0): Block[] {
   }
 
   for (let i = 0; i < lines.length;) {
+    const lineIdx = i;
     const line = lines[i++];
     if (article && !line.trim()) {
       flush();
       continue;
     }
-    const opener = fence.exec(line);
-    if (opener && !(opener[1][0] === '`' && opener[2].includes('`'))) {
+    const opener = parseFenceLine(line, lineIdx);
+    if (opener && opener.validOpener) {
       flush();
-      const start = i;
-      while (i < lines.length) {
-        const close = fence.exec(lines[i]);
-        if (close && close[1].startsWith(opener[1]) && !close[2].trim()) break;
-        i++;
+      if (!fenceTokens) {
+        fenceTokens = indexFenceTokens(lines, lineIdx);
+        fenceBudget = { remaining: Math.max(4096, fenceTokens.length * 4) };
       }
-      const language = opener[2].trim().split(/\s/, 1)[0];
-      blocks.push({ kind: 'fence', language, value: lines.slice(start, i).join('\n') });
-      i++;
+      while (fenceTokenPos < fenceTokens.length && fenceTokens[fenceTokenPos].line < lineIdx) fenceTokenPos++;
+      const closeLine = findFenceClose(lines, fenceTokens, fenceTokenPos, fenceBudget);
+      const language = opener.info ? opener.info.split(/\s/, 1)[0] : '';
+      blocks.push({ kind: 'fence', language, value: lines.slice(i, closeLine).join('\n') });
+      i = closeLine + 1;
       continue;
     }
     if (depth < 8 && (article ? /^>(?:[ \t]|$)/ : /^(?:>>>|>)(?:[ \t]|$)/).test(line)) {
@@ -80,12 +248,23 @@ function parseLines(lines: string[], article: boolean, depth = 0): Block[] {
       const entry: ListItem = {
         checked: row[2] === undefined ? undefined : row[2] !== ' ', children: inline(row[3])
       };
-      if (article && depth < 8) {
+      if (depth < 8) {
         const nested: string[] = [];
-        const indent = line.length - row[3].length;
-        while (i < lines.length && /^(?: {2}|\t)/.test(lines[i])) {
-          const next = lines[i++];
-          nested.push(next.slice(Math.min(indent, next.search(/\S|$/))));
+        const markerIndent = visualIndent(line);
+        const contentIndent = line.length - row[3].length;
+        const minIndent = markerIndent + 2;
+        while (i < lines.length) {
+          const next = lines[i];
+          if (!next.trim()) {
+            if (!article || visualIndent(next) < minIndent) break;
+            let look = i + 1;
+            while (look < lines.length && !lines[look].trim() && visualIndent(lines[look]) >= minIndent) look++;
+            if (look >= lines.length || !lines[look].trim() || visualIndent(lines[look]) < minIndent) break;
+          } else if (visualIndent(next) < minIndent) {
+            break;
+          }
+          i++;
+          nested.push(next.slice(Math.min(contentIndent, next.search(/\S|$/))));
         }
         if (nested.length) entry.blocks = parseLines(nested, article, depth + 1);
       }
@@ -291,8 +470,12 @@ export function markdownTags(blocks: Block[], includeHeadings = true) {
   function visit(blocks: Block[]) {
     for (const block of blocks) {
       if (block.kind === 'quote') visit(block.blocks);
-      else if (block.kind === 'list') block.items.forEach(row => inline(row.children));
-      else if ('children' in block && (includeHeadings || block.kind !== 'heading')) inline(block.children);
+      else if (block.kind === 'list') {
+        for (const row of block.items) {
+          inline(row.children);
+          if (row.blocks) visit(row.blocks);
+        }
+      } else if ('children' in block && (includeHeadings || block.kind !== 'heading')) inline(block.children);
     }
   }
   visit(blocks);

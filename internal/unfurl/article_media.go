@@ -23,6 +23,7 @@ import (
 
 	"golang.org/x/image/webp"
 
+	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/model"
 )
@@ -38,8 +39,7 @@ const (
 )
 
 var (
-	fenceLineRe = regexp.MustCompile(`^[ \t]*(` + "`{3,}|~{3,})(.*)$")
-	mdImageRe   = regexp.MustCompile(`!\[[^\[\]\n]*\]\(((?:[^()\[\]\n]|\([^()\[\]\n]*\))+)\)`)
+	mdImageRe = regexp.MustCompile(`!\[[^\[\]\n]*\]\(((?:[^()\[\]\n]|\([^()\[\]\n]*\))+)\)`)
 )
 
 // ExtractMarkdownImageURLs collects unique http/https image URLs from article
@@ -51,29 +51,16 @@ func ExtractMarkdownImageURLs(md string, limit int) []string {
 	if limit <= 0 {
 		limit = maxArticleImages
 	}
-	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
+	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(md, "\r\n", "\n"), "\r", "\n"), "\n")
+	var fenced []bool
+	if strings.Contains(md, "```") || strings.Contains(md, "~~~") {
+		fenced = db.FencedLineMask(lines)
+	}
 	var urls []string
 	seen := make(map[string]bool)
-	var fenceChar byte
-	var fenceLen int
 
-	for _, line := range lines {
-		if m := fenceLineRe.FindStringSubmatch(line); m != nil {
-			marker := m[1]
-			rest := strings.TrimSpace(m[2])
-			if fenceLen == 0 {
-				if !(marker[0] == '`' && strings.ContainsRune(rest, '`')) {
-					fenceChar = marker[0]
-					fenceLen = len(marker)
-					continue
-				}
-			} else if marker[0] == fenceChar && len(marker) >= fenceLen && rest == "" {
-				fenceLen = 0
-				fenceChar = 0
-				continue
-			}
-		}
-		if fenceLen > 0 {
+	for idx, line := range lines {
+		if fenced != nil && fenced[idx] {
 			continue
 		}
 		cleaned := stripInlineCodeSpans(line)

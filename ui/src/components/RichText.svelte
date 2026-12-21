@@ -267,7 +267,10 @@
   hr { border: 0; border-top: 1px solid var(--border-subtle); }
   ul, ol { padding-left: 1.55em; }
   ul { list-style-type: disc; }
+  ul ul { list-style-type: circle; }
+  ul ul ul { list-style-type: square; }
   ol { list-style-type: decimal; }
+  li > :is(ul, ol) { margin-top: 2px; }
   li::marker { color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
   .task { list-style: none; position: relative; }
   .box {

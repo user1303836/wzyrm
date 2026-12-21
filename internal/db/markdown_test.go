@@ -55,9 +55,35 @@ func TestMarkdownProseBoundaries(t *testing.T) {
 		{"~~~go\n>>> ~~~\n#inside\n~~~\n#after", []string{"after"}},
 		{"```py\r\n#inside\r\n```\r\n#after", []string{"after"}},
 		{"text #after `#inside` and ```#alsoInside```", []string{"after"}},
+		{
+			"```md\n# Heading\n\n```\n#bare1 https://bare.test\n```\n\n#between\n\n```json\n{\"k\":\"#json\"}\n```\n\n#stillInside\n```\n\n#after",
+			[]string{"after"},
+		},
+		{
+			"```md\n# One\n```\n\n#middle\n\n```\n#second\n```",
+			[]string{"middle"},
+		},
+		{
+			"```md\nUse:\n```json\n{}\n```\n#after",
+			[]string{"after"},
+		},
+		{
+			"> ```md\n> # Quoted\n>\n> ```\n> #inner\n> ```\n>\n> #stillQuoted\n> ```\n#after",
+			[]string{"after"},
+		},
 	} {
 		if got := ParseInlineTags(tc.body); !slices.Equal(got, tc.want) {
 			t.Errorf("%q: got %q, want %q", tc.body, got, tc.want)
 		}
+	}
+}
+
+func TestNestedMarkdownFenceURLs(t *testing.T) {
+	body := "```md\n# Skill\n\n```\nhttps://inner-bare.example/a\n```\n\nSee https://middle-inside.example/b\n\n```json\n{\"url\": \"https://inner-json.example/c\"}\n```\n\nEnd.\n```\n\nhttps://outside.example/ok"
+	if urls := ExtractURLs(body); !slices.Equal(urls, []string{"https://outside.example/ok"}) {
+		t.Fatalf("ExtractURLs = %q, want only outside URL", urls)
+	}
+	if tags := ParseInlineTags(body); len(tags) != 0 {
+		t.Fatalf("ParseInlineTags = %q, want none", tags)
 	}
 }

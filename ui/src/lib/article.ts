@@ -1,4 +1,4 @@
-import { parseInline, parseMarkdown, type Block, type Inline } from './markdown.ts';
+import { fencedLineMask, parseInline, parseMarkdown, type Block, type Inline } from './markdown.ts';
 import type { LinkEmbed, LinkMedia } from './types';
 
 type Archive = Partial<LinkEmbed>;
@@ -67,17 +67,11 @@ function withoutTitle(source: string, title = '') {
 function recoverParagraphs(source: string) {
   if (source.length < 110 || !source.includes('\n') || /\n[ \t]*\n| {2}\n/.test(source)) return source;
   const lines = source.split('\n');
-  let fence = '';
-  const prose = lines.map(line => {
-    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-    if (marker) {
-      if (!fence) fence = marker;
-      else if (marker.startsWith(fence) && line.trim() === marker) fence = '';
-      return false;
-    }
-    return !fence && line.length >= 36 && !/^(?:\s|[#>]|[-+*]\s|\d+[.)]\s|!\[|https?:)/i.test(line)
-      && /[.!?。！？…][”’'")\]*]*$/u.test(line);
-  });
+  const fenced = source.includes('```') || source.includes('~~~') ? fencedLineMask(lines) : null;
+  const prose = lines.map((line, idx) =>
+    !(fenced && fenced[idx]) && line.length >= 36 && !/^(?:\s|[#>]|[-+*]\s|\d+[.)]\s|!\[|https?:)/i.test(line)
+      && /[.!?。！？…][”’'")\]*]*$/u.test(line)
+  );
   if (prose.filter(Boolean).length < 2) return source;
   const result: string[] = [];
   for (let i = 0; i < lines.length; i++) {

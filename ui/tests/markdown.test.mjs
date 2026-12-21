@@ -226,3 +226,126 @@ test('language hints are normalized independently from the fenced source and nev
     }
   }
 });
+
+test('markdown fences preserve nested bare, tagged, indented and multi-level code blocks', () => {
+  const inner = [
+    '---',
+    'name: find-references',
+    '---',
+    '',
+    '# Find references',
+    '',
+    '```',
+    'references/<slug>/board.json',
+    '```',
+    '',
+    '- Step 1:',
+    '  ```',
+    '  echo hi',
+    '  ```',
+    '- Step 2',
+    '',
+    '```json',
+    '{"url": "https://example.org", "tag": "#inside"}',
+    '```',
+    '',
+    '~~~',
+    '```',
+    '~~~',
+    '',
+    '````',
+    '```py',
+    'x = 1',
+    '```',
+    '````',
+    '',
+    'Final line.'
+  ].join('\n');
+
+  const single = parseMarkdown('```md\n' + inner + '\n```');
+  assert.deepEqual(single, [{ kind: 'fence', language: 'md', value: inner }]);
+  assert.equal(markdownTags(single).size, 0);
+
+  const wrapped = parseMarkdown('Intro note.\n\n```markdown\n' + inner + '\n```\n\nFollow-up #after');
+  assert.deepEqual(wrapped.map(b => b.kind), ['paragraph', 'fence', 'paragraph']);
+  assert.equal(wrapped[1].language, 'markdown');
+  assert.equal(wrapped[1].value, inner);
+  assert.deepEqual([...markdownTags(wrapped)], ['after']);
+
+  const nestedMd = '# Outer\n\n```md\n# Inner\n\n```\nbare\n```\n\nInner end.\n```\n\nOuter end.';
+  assert.deepEqual(parseMarkdown('```md\n' + nestedMd + '\n```'), [{ kind: 'fence', language: 'md', value: nestedMd }]);
+
+  const tight = 'Run this:\n```\nnpm test\n```\n\nDone.';
+  assert.deepEqual(parseMarkdown('```md\n' + tight + '\n```'), [{ kind: 'fence', language: 'md', value: tight }]);
+
+  const backToBackClose = 'Run this:\n```\nnpm test\n```';
+  assert.deepEqual(parseMarkdown('```md\n' + backToBackClose + '\n```'), [{ kind: 'fence', language: 'md', value: backToBackClose }]);
+
+  const plainOuter = '# Prompt\n\n```\nexample\n```\n\n```json\n{"ok":true}\n```\n\nEnd.';
+  assert.deepEqual(parseMarkdown('```\n' + plainOuter + '\n```'), [{ kind: 'fence', language: '', value: plainOuter }]);
+
+  const tildeOuter = '# Tilde\n\n~~~\ninner\n~~~\n\nEnd.';
+  assert.deepEqual(parseMarkdown('~~~md\n' + tildeOuter + '\n~~~'), [{ kind: 'fence', language: 'md', value: tildeOuter }]);
+
+  // Compact previews truncate long markdown fences after a closed inner bare block.
+  const truncated = '```md\n# Title\n\n```\ninner\n```\n\nMore text cut off mid-sentence';
+  assert.deepEqual(parseMarkdown(truncated), [{
+    kind: 'fence',
+    language: 'md',
+    value: '# Title\n\n```\ninner\n```\n\nMore text cut off mid-sentence'
+  }]);
+});
+
+test('separate fences, unclosed inner markers and adversarial fence spam do not falsely merge or stall', { timeout: 4000 }, () => {
+  const twoTagged = parseMarkdown('```md\n# One\n```\n\nMiddle prose.\n\n```py\nx = 1\n```');
+  assert.deepEqual(twoTagged.map(b => b.kind), ['fence', 'paragraph', 'fence']);
+  assert.equal(twoTagged[0].value, '# One');
+  assert.equal(twoTagged[2].value, 'x = 1');
+
+  const mdThenBare = parseMarkdown('```md\n# One\n```\n\nOutput:\n\n```\nok\n```');
+  assert.deepEqual(mdThenBare.map(b => b.kind), ['fence', 'paragraph', 'fence']);
+  assert.equal(mdThenBare[0].value, '# One');
+  assert.equal(mdThenBare[2].value, 'ok');
+
+  const adjacent = parseMarkdown('```md\n# One\n```\n```md\n# Two\n```');
+  assert.deepEqual(adjacent.map(b => b.kind), ['fence', 'fence']);
+  assert.equal(adjacent[0].value, '# One');
+  assert.equal(adjacent[1].value, '# Two');
+
+  const tightSeparate = parseMarkdown('```md\n# One\n```\nRun:\n```\nok\n```');
+  assert.deepEqual(tightSeparate.map(b => b.kind), ['fence', 'paragraph', 'fence']);
+
+  const unclosedTaggedInner = parseMarkdown('```md\nType:\n```json\n{}\n```\nDone!');
+  assert.deepEqual(unclosedTaggedInner.map(b => b.kind), ['fence', 'paragraph']);
+  assert.equal(unclosedTaggedInner[0].value, 'Type:\n```json\n{}');
+
+  const trailingBlankThenProse = parseMarkdown('```md\n# One\n\n```\nNext line');
+  assert.deepEqual(trailingBlankThenProse.map(b => b.kind), ['fence', 'paragraph']);
+  assert.equal(trailingBlankThenProse[0].value, '# One\n');
+
+  const goTrailingBlank = parseMarkdown('```go\nfunc f() {}\n\n```\nOutput:\n```\nPASS\n```');
+  assert.deepEqual(goTrailingBlank.map(b => b.kind), ['fence', 'paragraph', 'fence']);
+  assert.equal(goTrailingBlank[0].language, 'go');
+  assert.equal(goTrailingBlank[2].value, 'PASS');
+
+  const spam = '```md\n\n```\nx\n'.repeat(12_000);
+  const start = performance.now();
+  const blocks = parseMarkdown(spam);
+  assert.ok(performance.now() - start < 1500, 'adversarial fence spam took too long');
+  assert.ok(blocks.length > 0);
+});
+
+test('nested lists in messages preserve hierarchy, tags and equally-indented siblings', () => {
+  const blocks = parseMarkdown('- Parent #top\n  - Child #nested\n    - Grandchild\n- Sibling');
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].kind, 'list');
+  assert.equal(blocks[0].items.length, 2);
+  assert.equal(blocks[0].items[0].blocks?.[0].kind, 'list');
+  assert.equal(blocks[0].items[0].blocks?.[0].items[0].blocks?.[0].kind, 'list');
+  assert.deepEqual([...markdownTags(blocks)], ['top', 'nested']);
+
+  const flatIndented = parseMarkdown('  - One\n  - Two');
+  assert.equal(flatIndented.length, 1);
+  assert.equal(flatIndented[0].items.length, 2);
+  assert.equal(flatIndented[0].items[0].blocks, undefined);
+});
