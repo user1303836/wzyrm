@@ -987,6 +987,7 @@
     drawer: typeof drawer;
   }>();
   const quietMode = $derived(!!quietSession);
+  const sidebarCoversWorkspace = $derived(mobileSidebarOpen && !quietMode && narrowSidebar.current);
   const hiddenDrawer = $derived(!!drawer && quietSession?.drawer === drawer);
   let quietExitAwake = $state(false);
 
@@ -5615,6 +5616,13 @@
       dismissWorkspace(e);
       return;
     }
+    if (sidebarCoversWorkspace) {
+      if (matchesHotkey(e, hotkeys.toggle_sidebar) || matchesHotkey(e, hotkeys.escape)) {
+        e.preventDefault();
+        if (!e.repeat) mobileSidebarOpen = false;
+      }
+      return;
+    }
     const editing = isEditing(e);
     const assigned = !editing && hasAssignedShortcut(e, hotkeys);
     if (!assigned && isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
@@ -5793,7 +5801,7 @@
       }
     }
 
-    if (!assigned && !modalActive && !activeArena && !activeTabDumpId && !semanticView && !editing && !mobileSidebarOpen && e.key.startsWith('Arrow')) {
+    if (!assigned && !modalActive && !activeArena && !activeTabDumpId && !semanticView && !editing && e.key.startsWith('Arrow')) {
       stepFocusedItem(e);
       if (e.defaultPrevented) return;
     }
@@ -5935,7 +5943,7 @@
   }
 
   function handleWindowPaste(e: ClipboardEvent) {
-    if (auxiliaryWindow || isPairRoute || document.querySelector('dialog[open], [data-wzyrm-context-menu], [data-date-filter-popover], [data-outbox-popover]')) return;
+    if (sidebarCoversWorkspace || auxiliaryWindow || isPairRoute || document.querySelector('dialog[open], [data-wzyrm-context-menu], [data-date-filter-popover], [data-outbox-popover]')) return;
     if (
       quickFind ||
       settingsOpen ||
@@ -6422,7 +6430,7 @@
         onCloseMobile={() => (mobileSidebarOpen = false)}
       />
 
-      <div class="workspace" class:with-sidebar={!sidebarCollapsed}>
+      <div class="workspace" inert={sidebarCoversWorkspace} class:with-sidebar={!sidebarCollapsed}>
       <main class="flex-1 min-w-0 flex flex-col h-full relative overflow-hidden bg-[var(--bg-canvas)]">
         {#if quietMode && tauriMac}
           <div class="quiet-drag-region" data-tauri-drag-region></div>

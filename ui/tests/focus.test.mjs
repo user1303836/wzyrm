@@ -50,6 +50,18 @@ test('menus and dialogs suspend background navigation and Shelf dismissal, inclu
   assert.equal(blocksWorkspaceInput('shelf'), true);
 });
 
+test('an open mobile channel dialog blocks workspace history and Shelf input until dismissed', t => {
+  let open = true;
+  document.querySelectorAll = selector => open && selector.includes('[role="dialog"]')
+    ? [{ hasAttribute: () => false }] : [];
+  t.after(() => delete document.querySelectorAll);
+  assert.ok(blocksWorkspaceInput('history'));
+  assert.ok(blocksWorkspaceInput('shelf'));
+  open = false;
+  assert.ok(!blocksWorkspaceInput('history'));
+  assert.ok(!blocksWorkspaceInput('shelf'));
+});
+
 test('autofocus waits for the bound value, selects names, and scrolls only to the nearest edge', async () => {
   const name = new Field();
   autofocus(name, 'select');

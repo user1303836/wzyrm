@@ -143,6 +143,35 @@ test('window-edge panels keep the focus ring on controls across all themes', asy
   await opener.and(page.locator(':focus')).waitFor();
 });
 
+test('mobile channel sidebar shields composer shortcuts and paste at touch and desktop widths', async t => {
+  for (const width of [390, 720]) {
+    const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: width === 390 });
+    t.after(() => context.close());
+    const page = await openPage(t, context);
+    await page.setViewportSize({ width, height: 800 });
+    const opener = page.getByRole('button', { name: 'Open channels' });
+    await opener.press('Enter');
+    const rail = page.getByRole('dialog', { name: 'Channels', exact: true });
+    await rail.locator('button:focus').waitFor();
+    await page.keyboard.press('/');
+    await page.keyboard.type('findchannel' + width);
+    assert.ok(await rail.evaluate(el => el.contains(document.activeElement)));
+    await rail.getByRole('button', { name: 'New channel', exact: true }).focus();
+    await page.evaluate(() => {
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File(['private'], 'private.txt'));
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    });
+    assert.ok(await rail.evaluate(el => el.contains(document.activeElement)));
+    await page.keyboard.press('Escape');
+    await opener.and(page.locator(':focus')).waitFor();
+    assert.equal(await page.locator('main textarea').inputValue(), '');
+    assert.equal(await page.locator('[data-staged-file]').count(), 0);
+    await page.keyboard.press('/');
+    await page.locator('main textarea:focus').waitFor();
+  }
+});
+
 test('keyboard-opened Settings shows focus on its controls and restores the opener on Escape', async t => {
   const page = await openPage(t);
   const opener = page.getByRole('button', { name: 'Settings', exact: true });

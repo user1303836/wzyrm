@@ -683,6 +683,9 @@
   bind:this={rail}
   inert={mobile && !mobileOpen}
   tabindex="-1"
+  role={mobile && mobileOpen ? 'dialog' : undefined}
+  aria-modal={mobile && mobileOpen ? true : undefined}
+  aria-label="Channels"
   data-wzyrm-part="rail"
   class:dragging={dragging || !!moving}
   style:--sidebar-width={`${prefs.width}px`}
