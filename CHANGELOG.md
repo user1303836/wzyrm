@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.19] - 2026-12-21
+
+UX & keyboard reliability pass (Wave 3) — fixes mobile sidebar modal focus and touch Tab Dump hit-testing, hardens Undo/drag/sample-region/saved-view concurrency, persists Files filters in saved views, and refines keyboard focus across drawers, Files, Audio, Semantic Grid, and custom shortcuts.
+
+### Fixed
+
+- **Mobile Sidebar Modal Isolation & Touch Tab Dump Safety (`UX-078`, `UX-079`):** Makes the narrow-viewport channel sidebar truly modal (`inert` workspace, shielded keyboard/paste/Shelf/history routing) so typing or pasting while the sidebar is open can never post to the hidden composer, and makes Tab Dump list actions visible with proper touch hit targets (while ignoring invisible desktop hover controls) so tapping blank row space never deletes a tab.
+- **Undo, Drag & Thread Drop Safety (`UX-056`, `UX-057`, `UX-058`, `UX-064`):** Guards Undo against later edits and channel moves within the same SQLite transaction, routes external drops onto the active thread when a Thread drawer is open, and routes workspace drags onto the Shelf exactly once without creating duplicate tiles.
+- **Tab Dump Filtering, Batch Restore & Saved Views (`UX-065`, `UX-066`, `UX-067`, `UX-068`, `UX-069`):** Scopes Tab Dump selection and bulk actions to visible filtered rows with version-checked exact-batch Undo/retry, PATCHes only modified saved-view fields while keeping in-flight new/edit forms open across updates, and persists Files filename/extension filters (including *No extension*) inside saved views.
+- **Keyboard Focus, Shortcuts, Selection & Live Edits (`UX-009`, `UX-010`, `UX-013`, `UX-015`, `UX-016`, `UX-021`, `UX-022`, `UX-024`, `UX-027`, `UX-032`, `UX-041`, `UX-042`, `UX-051`, `UX-052`, `UX-060`, `UX-061`, `UX-062`, `UX-070`, `UX-071`):** Gives explicitly assigned custom shortcuts precedence over Inspector and history aliases, round-trips literal `+` and `Shift+Space` in the shortcut recorder, keeps failed channel/view/category creation forms open for retry, pages through long threads and Pinned lists without clobbering live edits, preserves newer sample region drafts across slow saves, selects attachment ranges in display order, preserves keyboard focus while filtering Files and comparing Audio tracks, lets nested Semantic Grid buttons handle their own activation keys, and resolves `I` / `Shift+S` / `Space` from the focused Pinned or Around-this-time drawer row.
+
 ## [0.4.18] - 2026-12-21
 
 UX & data-safety reliability pass (Wave 2) — guards Trash purges and Undo restores with version checks, protects multi-tab and failed-transfer drafts, eliminates accidental Enter submissions and stale Quick Find jumps, and fixes keyboard focus across overlays, threads, and media controls.
@@ -308,7 +319,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.18...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.19...HEAD
+[0.4.19]: https://github.com/user1303836/wzyrm/compare/v0.4.18...v0.4.19
 [0.4.18]: https://github.com/user1303836/wzyrm/compare/v0.4.17...v0.4.18
 [0.4.17]: https://github.com/user1303836/wzyrm/compare/v0.4.16...v0.4.17
 [0.4.16]: https://github.com/user1303836/wzyrm/compare/v0.4.15...v0.4.16
