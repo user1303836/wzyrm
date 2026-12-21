@@ -72,6 +72,8 @@ To skip the composer, drop files directly onto a sidebar channel. Or hold `Optio
 
 Use `Shift+Enter` for a new line. Press `Enter` to save, even inside a code block. **Edit note** shows the original Markdown. Press `Cmd/Ctrl+Enter` or leave the note field to save your edits. If a save fails, reopen the note in the same window and choose **Retry save** before reloading or quitting.
 
+If another device changes the note while you type, Inspector shows the latest version below your draft. Copy any text you want to keep, then choose **Use latest** to discard your draft or **Save my version** to replace the other edit.
+
 ````text
 # Delay settings #mixing
 > Keep the first repeat **quiet**.

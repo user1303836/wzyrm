@@ -45,6 +45,51 @@ test('continued typing is neither overwritten nor marked saved by an older respo
   assert.ok(await blur);
 });
 
+test('an untouched Inspector tracks live changes and starts the next edit from the new version', async () => {
+  const { editor } = setup();
+  editor.open('A', 'From phone');
+  assert.equal(get(editor).body, 'From phone');
+  const writes = [];
+  const write = async (body, expected) => { writes.push({ body, expected }); };
+  assert.equal(await editor.save(write), false);
+  editor.edit('From phone plus more');
+  assert.ok(await editor.save(write));
+  assert.deepEqual(writes, [{ body: 'From phone plus more', expected: 'From phone' }]);
+});
+
+test('a dirty note keeps both versions and waits for an explicit choice even after reopening', async () => {
+  const { editor, save, writes } = setup();
+  editor.edit('Mine');
+  editor.open('A', 'From phone');
+  assert.equal(await save(), false);
+  assert.deepEqual(writes, []);
+  editor.open('B', 'Other');
+  editor.open('A', 'From phone');
+  assert.equal(get(editor).body, 'Mine');
+  assert.equal(get(editor).conflict, 'From phone');
+  const versions = [];
+  await editor.save(async (body, expected) => { versions.push([body, expected]); }, true);
+  assert.deepEqual(versions, [['Mine', 'From phone']]);
+  assert.equal(get(editor).conflict, undefined);
+});
+
+test('a conflict returned mid-save stops queued edits, including when the newer note is empty', async () => {
+  const { editor, save, writes } = setup();
+  editor.edit('Mine');
+  const pending = save();
+  editor.edit('Mine plus more');
+  await save();
+  writes[0].resolve({ conflict: '' });
+  assert.equal(await pending, false);
+  assert.equal(get(editor).body, 'Mine plus more');
+  assert.equal(get(editor).conflict, '');
+  assert.equal(await save(), false);
+  editor.cancel('');
+  assert.equal(get(editor).body, '');
+  assert.equal(await save(), false);
+  assert.equal(writes.length, 1);
+});
+
 test('coalesced saves support clearing text, reverting to the original, and Escape during a save', async () => {
   for (const final of ['', 'Original', 'First']) {
     const { editor, writes, save } = setup();

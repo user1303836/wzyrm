@@ -1130,6 +1130,7 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		Body           *string        `json:"body"`
+		ExpectedBody   *string        `json:"expected_body"`
 		Pinned         *bool          `json:"pinned"`
 		ChannelID      *string        `json:"channel_id"`
 		ChannelSlug    *string        `json:"channel_slug"`
@@ -1175,6 +1176,7 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 
 	updated, events, err := s.db.UpdateItem(r.Context(), itemID, db.UpdateItemInput{
 		Body:           req.Body,
+		ExpectedBody:   req.ExpectedBody,
 		Pinned:         req.Pinned,
 		ChannelID:      targetChannelID,
 		ThreadID:       req.ThreadID,

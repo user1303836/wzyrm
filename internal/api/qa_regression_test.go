@@ -41,6 +41,34 @@ func createTokenForTest(t *testing.T, h http.Handler, name string, scopes []stri
 	return out.Token
 }
 
+func TestNoteEditRequiresExpectedBodyWhenProvided(t *testing.T) {
+	srv, database := newTestServer(t)
+	h := srv.Handler()
+	headers := map[string]string{"Content-Type": "application/json"}
+	created := doReq(h, http.MethodPost, "/api/v1/items", strings.NewReader(`{"channel_slug":"general","body":"original"}`), headers)
+	var item model.Item
+	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &item) != nil {
+		t.Fatal(created.Code, created.Body.String())
+	}
+	patch := func(data string, status int) {
+		t.Helper()
+		rec := doReq(h, http.MethodPatch, "/api/v1/items/"+item.ID, strings.NewReader(data), headers)
+		if rec.Code != status {
+			t.Fatalf("PATCH %s got %d, want %d (%s)", data, rec.Code, status, rec.Body.String())
+		}
+	}
+	patch(`{"body":"newer #kept","expected_body":"original"}`, http.StatusOK)
+	patch(`{"body":"stale #lost","expected_body":"original","pinned":true}`, http.StatusConflict)
+	patch(`{"body":"stale","expected_body":""}`, http.StatusConflict)
+	patch(`{"expected_body":"newer #kept","pinned":true}`, http.StatusBadRequest)
+	latest, err := database.GetItem(t.Context(), item.ID)
+	if err != nil || latest.Body != "newer #kept" || latest.Pinned || len(latest.Tags) != 1 || latest.Tags[0].Name != "kept" {
+		t.Fatalf("stale edit changed the post: %+v, %v", latest, err)
+	}
+	patch(`{"body":"unconditional"}`, http.StatusOK)
+	patch(`{"body":"merged","expected_body":"unconditional"}`, http.StatusOK)
+}
+
 func TestShareTargetAndScopedTokenAuthorization(t *testing.T) {
 	srv, _ := newTestServer(t)
 	h := srv.Handler()

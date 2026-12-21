@@ -66,7 +66,7 @@
     getHubPin: (item: Item, att: Attachment) => HubPinControl | null;
     onClose: () => void;
     onTogglePin: (item: Item) => void;
-    onSaveNote: (item: Item, nextBody: string) => Promise<void>;
+    onSaveNote: (item: Item, nextBody: string, expected: string) => Promise<{ conflict: string } | void>;
     onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onAddAttachmentTag: (item: Item, file: Attachment, tags: string[]) => void;
@@ -155,7 +155,7 @@
   let lastNoteKey = '';
   let lastInitAttId: string | null = null;
   $effect(() => {
-    note.open(noteKey, item?.body ?? '', document.activeElement === noteInput);
+    note.open(noteKey, item?.body ?? '');
     const initAtt = initialAttachmentId ?? null;
     if (noteKey !== lastNoteKey || initAtt !== lastInitAttId) {
       lastNoteKey = noteKey;
@@ -231,15 +231,15 @@
     else void audioEngine.play(target, seconds);
   }
 
-  async function saveNoteIfChanged() {
+  async function saveNoteIfChanged(replace = false) {
     const target = item;
     const library = libraryId;
     if (!target || $note.key !== noteKey) return;
     try {
-      const saved = await note.save(body => {
+      const saved = await note.save((body, expected) => {
         if (library !== libraryId) throw new Error('Library changed');
-        return onSaveNote(target, body);
-      });
+        return onSaveNote(target, body, expected);
+      }, replace);
       if (!saved || disposed) return;
       noteSavedFlash = true;
       clearTimeout(savedTimer);
@@ -250,7 +250,7 @@
   }
 
   function cancelNote() {
-    note.cancel(item?.body ?? '');
+    note.cancel($note.conflict ?? item?.body ?? '');
     noteInput?.blur();
   }
 
@@ -614,8 +614,8 @@
             <label for="inspector-note-input" class="text-[11px] font-medium text-[var(--ink-muted)]">Note</label>
             {#if $note.pending !== undefined}
               <span class="font-mono-meta text-[10px] text-[var(--ink-muted)]">Saving…</span>
-            {:else if $note.failed}
-              <button type="button" class="text-[11px] font-medium text-[var(--accent)]" onclick={saveNoteIfChanged}>
+            {:else if $note.failed && $note.conflict === undefined}
+              <button type="button" class="text-[11px] font-medium text-[var(--accent)]" onclick={() => saveNoteIfChanged()}>
                 Retry save
               </button>
             {:else if noteSavedFlash}
@@ -631,7 +631,7 @@
             use:escape={cancelNote}
             rows={3}
             disabled={item._queued}
-            onblur={saveNoteIfChanged}
+            onblur={() => saveNoteIfChanged()}
             onkeydown={(e) => {
               if (!e.isComposing && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault();
@@ -642,6 +642,16 @@
             placeholder="Add a note…"
             class="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-subtle)]/70 border border-[var(--border-hairline)] focus:border-[var(--accent-border)] focus:bg-[var(--bg-canvas)] text-[12.5px] leading-[1.5] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none resize-y transition"
           ></textarea>
+          {#if $note.conflict !== undefined}
+            <div class="space-y-1.5 text-xs">
+              <p role="status" class="text-[var(--ink-secondary)]">This note changed elsewhere. Latest version</p>
+              <p class="max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-[var(--ink-primary)]" dir="auto">{$note.conflict || 'Empty note'}</p>
+              <div class="flex gap-2">
+                <button type="button" class="header-button" onclick={cancelNote}>Use latest</button>
+                <button type="button" class="header-button" onclick={() => saveNoteIfChanged(true)}>Save my version</button>
+              </div>
+            </div>
+          {/if}
         </div>
       {/if}
 

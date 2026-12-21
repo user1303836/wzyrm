@@ -7118,11 +7118,19 @@
           getHubPin={itemHubPin}
           onClose={() => (inspectedTarget = null)}
           onTogglePin={handleTogglePin}
-          onSaveNote={async (target, nextBody) => {
+          onSaveNote={async (target, nextBody, expected) => {
             const library = activeLibraryId;
-            if (!channelsAreCurrent()) throw new Error('Library changed');
-            const updated = await updateItem(target.id, { body: nextBody });
-            if (library === activeLibraryId && channelsAreCurrent()) upsertLocalItem(updated);
+            const current = () => library === activeLibraryId && channelsAreCurrent();
+            if (!current()) throw new Error('Library changed');
+            try {
+              const updated = await updateItem(target.id, { body: nextBody, expected_body: expected });
+              if (current()) upsertLocalItem(updated);
+            } catch (error) {
+              if (!current() || !(error instanceof HttpError) || error.status !== 409) throw error;
+              const latest = await fetchItem(target.id);
+              if (current()) upsertLocalItem(latest);
+              return { conflict: latest.body ?? '' };
+            }
           }}
           onAddTag={changeTags}
           onRemoveTag={(target, tag) => changeTags(target, [], [tag])}

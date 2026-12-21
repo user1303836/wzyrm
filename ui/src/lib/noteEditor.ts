@@ -5,6 +5,7 @@ type Draft = {
   body: string;
   saved: string;
   pending?: string;
+  conflict?: string;
   failed: boolean;
 };
 
@@ -18,15 +19,20 @@ export function createNoteEditor() {
   const state = writable(current);
 
   function publish(note: Draft) {
-    if (note.pending !== undefined || note.failed || note.body !== note.saved) edits.set(note.key, note);
+    if (note.pending !== undefined || note.conflict !== undefined || note.failed || note.body !== note.saved) edits.set(note.key, note);
     else edits.delete(note.key);
     if (note === current) state.set(note);
   }
 
-  function open(key: string, body: string, focused = false) {
-    if (key === current.key && focused) return;
-    current = edits.get(key) ?? draft(key, body);
-    state.set(current);
+  function open(key: string, body: string) {
+    const existing = edits.get(key);
+    if (!existing || (existing.pending === undefined && existing.body === body)) {
+      current = draft(key, body);
+    } else {
+      current = existing;
+      if (current.pending === undefined) current.conflict = current.saved === body ? undefined : body;
+    }
+    publish(current);
   }
 
   function edit(body: string) {
@@ -36,18 +42,27 @@ export function createNoteEditor() {
 
   function cancel(body: string) {
     current.failed = false;
+    current.conflict = undefined;
     if (current.pending === undefined) current.saved = body;
     edit(current.pending ?? body);
   }
 
-  async function save(write: (body: string) => Promise<void>) {
+  async function save(write: (body: string, expected: string) => Promise<{ conflict: string } | void>, replace = false) {
     const note = current;
+    if (note.conflict !== undefined) {
+      if (!replace) return false;
+      note.saved = note.conflict;
+      note.conflict = undefined;
+    }
     if (note.pending !== undefined) {
       // A blur or another explicit save supersedes any queued revision, including an empty note.
       note.pending = note.body;
       return false;
     }
-    if (note.body === note.saved && !note.failed) return false;
+    if (note.body === note.saved && !note.failed) {
+      publish(note);
+      return false;
+    }
     note.pending = note.body;
     note.failed = false;
     publish(note);
@@ -55,7 +70,11 @@ export function createNoteEditor() {
       for (;;) {
         const submitted: string = note.pending;
         try {
-          await write(submitted);
+          const result = await write(submitted, note.saved);
+          if (result && result.conflict !== submitted) {
+            note.conflict = result.conflict;
+            return false;
+          }
           note.saved = submitted;
         } catch (error) {
           if (note.pending !== submitted) continue;
