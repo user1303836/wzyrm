@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.21] - 2026-12-21
+
+Ableton-inspired channel & category vector symbols, optional soft row-wash tints, and an inline-flip right-click symbol picker across all themes.
+
+### Added
+
+- **Bespoke Channel & Category Symbols:** Replaces `#` channel prefixes across the sidebar, workspace header, destination pickers, Quick Find, Quick Capture, and Merge Channels with a curated set of 40 bespoke `16×16` vector SVG symbols (Audio & Studio, Visual & Media, Reading & Notes, Code & Systems, Structure & Archive) plus understated default symbols for newly created channels (`Chamfered Slot`), Scratchpad, and categories (`Arch Folder`).
+- **Inline-Flip Symbol Picker & Optional Soft Row Wash:** Right-clicking any channel or category opens a compact context menu with a 6-slot Quick Symbol strip (default/no-symbol slot + 5 recent symbols), an optional 7-hue soft row-wash tint strip (`Amber`, `Coral`, `Sage`, `Teal`, `Sky`, `Violet`, `Rose` + monochrome default) tuned across all 5 built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`), and `Symbol…` that morphs in-place into the full keyboard-navigable 40-symbol picker with search and **No symbol** reset (preserving your row tint).
+- **Persistence & Live Multi-Device Sync:** Adds migration-safe `icon` and `tint` columns to categories and `tint` to channels with independent clearable `PATCH` semantics, channel merge support, and real-time `channel.updated` / `categories.updated` WebSocket sync.
+
 ## [0.4.20] - 2026-12-21
 
 End-to-end attachment/file renaming plus the final Wave 4 UX & data-safety reliability pass (completing 91/91 audited UX fixes across Waves 1–4).
@@ -334,7 +344,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.20...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.21...HEAD
+[0.4.21]: https://github.com/user1303836/wzyrm/compare/v0.4.20...v0.4.21
 [0.4.20]: https://github.com/user1303836/wzyrm/compare/v0.4.19...v0.4.20
 [0.4.19]: https://github.com/user1303836/wzyrm/compare/v0.4.18...v0.4.19
 [0.4.18]: https://github.com/user1303836/wzyrm/compare/v0.4.17...v0.4.18
