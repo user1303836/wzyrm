@@ -100,10 +100,28 @@ impl DragAttachment {
     }
 
     pub(crate) fn cache_path(&self, root: &Path, hub: &str, token: Option<&str>) -> PathBuf {
-        if self.linked {
-            return fresh_path(root, &sanitize_id(&self.id), &sanitize_filename(&self.filename));
+        if !self.linked && !self.managed_original() {
+            return self.scoped_path(root, hub, token);
         }
-        self.scoped_path(root, hub, token)
+        // Group name revisions without ever sharing paths with another hub, session or blob.
+        let name = sanitize_filename(&self.filename);
+        let identity = cache_scope(&[
+            hub,
+            token.unwrap_or_default(),
+            self.library_id.as_deref().unwrap_or_default(),
+            &self.id,
+            &self.content_url,
+            self.blob_hash.as_deref().unwrap_or_default(),
+        ]);
+        let dir = format!(
+            "{}_{identity}.{}",
+            sanitize_id(&self.id),
+            cache_scope(&[&name])
+        );
+        if self.linked {
+            return fresh_path(root, &dir, &name);
+        }
+        root.join(dir).join(name)
     }
 
     fn scoped_path(&self, root: &Path, hub: &str, token: Option<&str>) -> PathBuf {
@@ -138,7 +156,8 @@ pub struct OutboundDragEventPayload {
 struct OutboundDragState {
     generation: u64,
     active_paths: Option<Vec<PathBuf>>,
-    preparing: HashMap<u64, Vec<PathBuf>>,
+    preparing: HashMap<u64, CachePreparation>,
+    revisions: HashMap<String, (u64, String)>,
     last_ended_at: Option<Instant>,
 }
 
@@ -146,12 +165,39 @@ struct OutboundDragState {
 #[derive(Debug, Clone, Default)]
 pub struct OutboundDragTracker(Arc<Mutex<OutboundDragState>>);
 
+#[derive(Debug)]
+struct CachePreparation {
+    paths: Vec<PathBuf>,
+    previews_done: bool,
+}
+
 struct CacheReservation {
     tracker: OutboundDragTracker,
     id: u64,
 }
 
 impl CacheReservation {
+    fn finish_previews(&self, root: &Path, max_bytes: u64) {
+        if let Some(job) = self.tracker.0.lock().unwrap().preparing.get_mut(&self.id) {
+            job.previews_done = true;
+        }
+        evict_drag_cache_lru(root, max_bytes, &self.tracker);
+    }
+
+    fn staged(&self, ready: &[(DragAttachment, PathBuf)]) {
+        let mut state = self.tracker.0.lock().unwrap();
+        for (_, path) in ready {
+            let Some((scope, name)) = path.parent().and_then(cache_revision) else {
+                continue;
+            };
+            // A slow prewarm of the old name can finish after the new drag.
+            let latest = state.revisions.entry(scope.to_owned()).or_default();
+            if latest.0 < self.id {
+                *latest = (self.id, name.to_owned());
+            }
+        }
+    }
+
     fn warm_in_background(
         self,
         root: PathBuf,
@@ -161,24 +207,32 @@ impl CacheReservation {
         // Let slow previews finish in the background without pinning originals indefinitely.
         tokio::spawn(async move {
             let _ = tokio::time::timeout(Duration::from_secs(5), previews).await;
-            let _ = tokio::task::spawn_blocking(move || {
-                evict_drag_cache_lru(&root, max_bytes, &self.tracker)
-            })
-            .await;
+            let _ =
+                tokio::task::spawn_blocking(move || self.finish_previews(&root, max_bytes)).await;
         });
     }
 }
 
 impl Drop for CacheReservation {
     fn drop(&mut self) {
-        self.tracker.0.lock().unwrap().preparing.remove(&self.id);
+        let mut state = self.tracker.0.lock().unwrap();
+        state.preparing.remove(&self.id);
+        if state.preparing.is_empty() {
+            state.revisions.clear();
+        }
     }
 }
 
 impl OutboundDragTracker {
     fn reserve(&self, paths: Vec<PathBuf>) -> CacheReservation {
         let id = PART_COUNTER.fetch_add(1, Ordering::Relaxed);
-        self.0.lock().unwrap().preparing.insert(id, paths);
+        self.0.lock().unwrap().preparing.insert(
+            id,
+            CachePreparation {
+                paths,
+                previews_done: false,
+            },
+        );
         CacheReservation {
             tracker: self.clone(),
             id,
@@ -308,7 +362,7 @@ pub fn sanitize_id(raw: &str) -> String {
     }
 }
 
-const MAX_FILENAME_BYTES: usize = 200;
+const MAX_FILENAME_BYTES: usize = 240;
 const MAX_EXT_BYTES: usize = 32;
 
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
@@ -383,7 +437,6 @@ pub fn sanitize_filename(raw: &str) -> String {
         trimmed.insert(0, '_');
     }
 
-    // Enforce UTF-8 byte budget (<= 200 bytes) so `.{name}.part.{pid}.{nonce}` never exceeds 255-byte NAME_MAX.
     if trimmed.len() > MAX_FILENAME_BYTES {
         let p = Path::new(&trimmed);
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -824,14 +877,7 @@ async fn download_with_limits(
     }
 
     let nonce = PART_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let part_name = format!(
-        ".{}.part.{}.{}",
-        dest.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file"),
-        std::process::id(),
-        nonce
-    );
+    let part_name = format!(".wzyrm.part.{}.{}", std::process::id(), nonce);
     let part_path = dest.with_file_name(part_name);
 
     let (part, file) = tokio::task::spawn_blocking(move || PendingFile::create(part_path))
@@ -984,6 +1030,20 @@ fn dir_size_and_newest_mtime(dir: &Path) -> (u64, SystemTime) {
     (total, newest)
 }
 
+fn cache_revision(dir: &Path) -> Option<(&str, &str)> {
+    let (scope, suffix) = dir.file_name()?.to_str()?.split_once('.')?;
+    let name = suffix.split('-').next()?;
+    (name.len() == 24 && name.bytes().all(|c| c.is_ascii_hexdigit())).then_some((scope, name))
+}
+
+fn obsolete_name(dir: &Path, revisions: &HashMap<String, (u64, String)>) -> bool {
+    cache_revision(dir).is_some_and(|(scope, name)| {
+        revisions
+            .get(scope)
+            .is_some_and(|(_, latest)| name != latest)
+    })
+}
+
 fn evict_drag_cache_lru(cache_root: &Path, max_bytes: u64, tracker: &OutboundDragTracker) -> u64 {
     let Ok(read_dir) = std::fs::read_dir(cache_root) else {
         return 0;
@@ -992,12 +1052,14 @@ fn evict_drag_cache_lru(cache_root: &Path, max_bytes: u64, tracker: &OutboundDra
     struct CacheEntry {
         path: PathBuf,
         is_dir: bool,
+        obsolete: bool,
         bytes: u64,
         mtime: SystemTime,
     }
 
     let mut entries = Vec::new();
     let mut total_bytes = 0u64;
+    let revisions = tracker.0.lock().unwrap().revisions.clone();
 
     for dirent in read_dir.flatten() {
         let path = dirent.path();
@@ -1021,6 +1083,7 @@ fn evict_drag_cache_lru(cache_root: &Path, max_bytes: u64, tracker: &OutboundDra
                             entries.push(CacheEntry {
                                 path: p_path,
                                 is_dir: false,
+                                obsolete: false,
                                 bytes,
                                 mtime,
                             });
@@ -1031,9 +1094,11 @@ fn evict_drag_cache_lru(cache_root: &Path, max_bytes: u64, tracker: &OutboundDra
         } else if meta.is_dir() {
             let (bytes, mtime) = dir_size_and_newest_mtime(&path);
             total_bytes = total_bytes.saturating_add(bytes);
+            let obsolete = obsolete_name(&path, &revisions);
             entries.push(CacheEntry {
                 path,
                 is_dir: true,
+                obsolete,
                 bytes,
                 mtime,
             });
@@ -1044,21 +1109,27 @@ fn evict_drag_cache_lru(cache_root: &Path, max_bytes: u64, tracker: &OutboundDra
             entries.push(CacheEntry {
                 path,
                 is_dir: false,
+                obsolete: false,
                 bytes,
                 mtime,
             });
         }
     }
 
-    if total_bytes <= max_bytes {
+    if total_bytes <= max_bytes && !entries.iter().any(|entry| entry.obsolete) {
         return 0;
     }
 
-    entries.sort_by(|a, b| a.mtime.cmp(&b.mtime).then_with(|| a.path.cmp(&b.path)));
+    entries.sort_by(|a, b| {
+        b.obsolete
+            .cmp(&a.obsolete)
+            .then_with(|| a.mtime.cmp(&b.mtime))
+            .then_with(|| a.path.cmp(&b.path))
+    });
 
     let mut reclaimed = 0u64;
     for entry in entries {
-        if total_bytes <= max_bytes {
+        if !entry.obsolete && total_bytes <= max_bytes {
             break;
         }
         // Downloads and native starts can race a slow directory scan.
@@ -1066,11 +1137,17 @@ fn evict_drag_cache_lru(cache_root: &Path, max_bytes: u64, tracker: &OutboundDra
             .map(normalize_os_path)
             .unwrap_or_else(|_| entry.path.clone());
         let state = tracker.0.lock().unwrap();
+        if entry.obsolete && !obsolete_name(&entry.path, &state.revisions) {
+            continue;
+        }
         let mut in_use = state
             .active_paths
             .iter()
             .flatten()
-            .chain(state.preparing.values().flatten());
+            .chain(state.preparing.values()
+                .filter(|job| !entry.obsolete || !job.previews_done)
+                .flat_map(|job| &job.paths),
+        );
         if in_use.any(|p| p.starts_with(&entry.path) || p.starts_with(&canonical)) {
             continue;
         }
@@ -1179,6 +1256,7 @@ async fn prepare_drag_files_in_dir(
         .filter_map(|(file, path)| (!path.is_empty()).then_some(file))
         .collect();
     let clump = clump.filter(|_| ready.len() == paths.len());
+    reserved.staged(&ready);
     reserved.warm_in_background(root, max_cache_bytes, async move {
         let tasks: Vec<_> = ready
             .iter()
@@ -2545,6 +2623,104 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn a_late_prewarm_cannot_restore_an_obsolete_drag_name() {
+        let root = std::env::temp_dir().join(format!("wzyrm_drag_overlap_{}", std::process::id()));
+        let tracker = OutboundDragTracker::new();
+        let stage = |name: &str| {
+            let file = DragAttachment {
+                id: "take".into(),
+                filename: name.into(),
+                content_url: "/api/v1/attachments/take/content".into(),
+                ..Default::default()
+            };
+            let path = file.cache_path(&root, "https://hub.test", None);
+            let guard = tracker.reserve(vec![path.clone()]);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "take").unwrap();
+            (guard, (file, path))
+        };
+        let (slow, before) = stage("before.wav");
+        let (fast, after) = stage("after.wav");
+        fast.staged(std::slice::from_ref(&after));
+        fast.finish_previews(&root, u64::MAX);
+        drop(fast);
+        assert!(before.1.exists());
+        slow.staged(std::slice::from_ref(&before));
+        slow.finish_previews(&root, u64::MAX);
+        assert!(!before.1.exists());
+        assert!(after.1.exists());
+        drop(slow);
+        assert!(tracker.0.lock().unwrap().revisions.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_drag_name_retires_only_that_attachments_old_copy() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hub = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0; 2048]).await.unwrap();
+                socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntake",
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let root = std::env::temp_dir().join(format!("wzyrm_drag_rename_{}", std::process::id()));
+        let tracker = OutboundDragTracker::new();
+        let client = reqwest::Client::new();
+        let prepare = async |file: DragAttachment| {
+            let paths = prepare_drag_files_in_dir(
+                &client,
+                &root,
+                &hub,
+                Some("session"),
+                vec![file],
+                PrepareDragOptions {
+                    eager: false,
+                    tracker: tracker.clone(),
+                    max_cache_bytes: DRAG_CACHE_MAX_BYTES,
+                },
+            )
+            .await
+            .unwrap();
+            wait_for_preview_jobs(&tracker).await;
+            PathBuf::from(&paths[0])
+        };
+        for linked in [false, true] {
+            let mut file = DragAttachment {
+                id: "take".into(),
+                filename: "loop.wav".into(),
+                content_url: "/api/v1/attachments/take/content".into(),
+                library_id: Some(format!("library-{linked}")),
+                size_bytes: Some(4),
+                linked,
+                ..Default::default()
+            };
+            let other = file.cache_path(&root, &hub, Some("other-session"));
+            std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+            std::fs::write(&other, "private").unwrap();
+            let old = prepare(file.clone()).await;
+            assert_eq!(old.file_name().unwrap(), "loop.wav");
+            assert_eq!(std::fs::read(&old).unwrap(), b"take");
+            file.filename = format!("{}.wav", "é".repeat(118));
+            let new = prepare(file.clone()).await;
+            assert_eq!(new.file_name().unwrap().to_str().unwrap(), file.filename);
+            assert_eq!(std::fs::read(&new).unwrap(), b"take");
+            assert!(!old.exists());
+            assert_eq!(std::fs::read(&other).unwrap(), b"private");
+        }
+        server.await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
