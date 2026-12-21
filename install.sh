@@ -1,7 +1,7 @@
 #!/bin/sh
-# Inspect at https://wzyrm.com/install.sh before running:
-# curl -fsSL https://wzyrm.com/install.sh | sh
-# Installs the site's verified macOS release without sudo or automatic launch.
+# curl -fsSL https://github.com/user1303836/wzyrm/releases/latest/download/install.sh | sh
+# Source: https://github.com/user1303836/wzyrm/blob/main/install.sh
+# Installs the pinned macOS release without sudo or automatic launch.
 # WZYRM_INSTALL_DIR selects an absolute destination. To select another release,
 # set WZYRM_VERSION and its architecture-specific WZYRM_SHA256 together.
 set -eu
@@ -39,8 +39,8 @@ select_release() {
 
   version=${WZYRM_VERSION:-$release}
   version=${version#v}
-  valid_version "$version" || fail 'Expected WZYRM_VERSION in X.Y.Z format.'
   if [ "$version" != "$release" ]; then
+    valid_version "$version" || fail 'Expected WZYRM_VERSION in X.Y.Z format.'
     pin=${WZYRM_SHA256:-}
   fi
   case "$pin" in *[!0-9a-f]*) fail 'Invalid WZYRM_SHA256.' ;; esac
@@ -157,7 +157,11 @@ check_target() {
   check_identity "$target" || fail "Refusing to replace an unexpected item at $target."
   if [ -z "${WZYRM_VERSION:-}" ]; then
     current=$(plutil -extract CFBundleShortVersionString raw "$target/Contents/Info.plist")
-    if valid_version "$current" && awk -v old="$current" -v new="$version" 'BEGIN {
+    # A prerelease may precede another build with the same numeric version.
+    if [ "$current" != "$version" ] && [ "$version" != "${version%%-*}" ] && [ "${current%%-*}" = "${version%%-*}" ]; then
+      fail "Set WZYRM_VERSION=$version explicitly to replace v$current with this prerelease."
+    fi
+    if valid_version "${current%%-*}" && awk -v old="${current%%-*}" -v new="${version%%-*}" 'BEGIN {
       split(old, a, /[.]/); split(new, b, /[.]/)
       for (i = 1; i <= 3; i++) {
         if (a[i] + 0 > b[i] + 0) exit 0

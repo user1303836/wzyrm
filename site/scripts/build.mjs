@@ -7,7 +7,7 @@ import { home } from './home.mjs';
 import { origin } from '../pages/layout.mjs';
 import { fallback } from '../public/assets/releases.js';
 
-const installer = readFileSync(new URL('../public/install.sh', import.meta.url), 'utf8');
+const installer = readFileSync(new URL('../../install.sh', import.meta.url), 'utf8');
 deepStrictEqual(installer.match(/^(?:release|arm_sha|intel_sha)=.*$/gm), [
   'release=' + fallback.tag.slice(1),
   'arm_sha=' + fallback.assets.silicon.sha256,
@@ -20,6 +20,7 @@ cpSync(new URL('../public/', import.meta.url), dir, {
   recursive: true,
   filter: path => !path.endsWith('.DS_Store')
 });
+writeFileSync(join(dir, 'install.sh'), installer, { flag: 'wx' });
 
 const pages = new Map([
   ['/', home(dir)],

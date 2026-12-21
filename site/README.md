@@ -12,7 +12,7 @@ Open `http://127.0.0.1:4173/` or `http://127.0.0.1:4173/docs/`. Pass `-- --port 
 
 ## Build & test
 
-- `npm --prefix site run build` writes `site/dist/index.html`, `site/dist/docs/index.html`, `robots.txt`, `sitemap.xml`, and copies `site/public/`.
+- `npm --prefix site run build` writes `site/dist/index.html`, `site/dist/docs/index.html`, `robots.txt`, `sitemap.xml`, and copies `site/public/` and the repository’s root `install.sh`.
 - `npm --prefix site run preview` serves `site/dist/`.
 - `npm --prefix site test` checks the homepage bundle, media, documentation links, release catalog and device detection.
 
@@ -23,6 +23,8 @@ Edit the homepage in `site/pages/home.html` and `site/pages/home/`. Use `/#info`
 To update the sample library, add originals to `site/pages/home/media/` or `chamber/`, reference them in the demo and run `npm --prefix site run previews` with ffmpeg and ffprobe installed. Commit the originals and generated previews together. The normal build uses the committed previews.
 
 Both `/` and `/docs/` query the public GitHub Releases API (`releases/latest`) client-side and update download URLs and version labels together when a newer complete release is live, falling back cleanly to the bundled release catalog in `site/public/assets/releases.js`.
+
+The Mac command uses the [latest GitHub Release installer](https://github.com/user1303836/wzyrm/releases/latest/download/install.sh). The build verifies the root script’s version and both DMG digests against the catalog before serving the same script at `/install.sh` for older commands. Follow the [release checklist](../docs/RELEASING.md#standard-release-steps) before deploying.
 
 ## Cloudflare Workers
 

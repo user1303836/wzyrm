@@ -593,24 +593,31 @@ jobs:
           REPO: ${{ github.repository }}
           DATE: ${{ needs.prepare.outputs.date }}
         run: |
-          node --test scripts/test-updater-manifest.mjs scripts/test-homebrew-cask.mjs site/test/install.test.mjs
+          node --test scripts/test-updater-manifest.mjs scripts/test-homebrew-cask.mjs scripts/test-macos-installer.mjs site/test/install.test.mjs
           ./scripts/extract-changelog.sh "$TAG" > final-notes.md
           node scripts/generate-updater-manifest.mjs --tag "$TAG" --repo "$REPO" \
             --assets-dir all-assets --notes-file final-notes.md --pub-date "$DATE" --out all-assets/latest.json
 
-      - name: Generate SHA256SUMS.txt & publish release
+      - name: Stamp the Mac installer and complete SHA256SUMS.txt
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          (cd all-assets && LC_ALL=C sha256sum -- * > ../SHA256SUMS.txt)
+          node scripts/stamp-macos-installer.mjs "$TAG" SHA256SUMS.txt all-assets/install.sh
+          (cd all-assets && sha256sum -- install.sh >> ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt all-assets/SHA256SUMS.txt
+
+      - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          (cd all-assets && LC_ALL=C sha256sum -- * > ../SHA256SUMS.txt)
-          mv SHA256SUMS.txt all-assets/SHA256SUMS.txt
           cat <<'EOF' >> final-notes.md
 
           ---
 
           ### Install & Verify
-          - **macOS 13 or later** — Install via Terminal (`curl -fsSL https://wzyrm.com/install.sh | sh`, inspect at https://wzyrm.com/install.sh) or download the `.dmg` for Apple silicon (`aarch64`) / Intel (`x64`) and follow the [Mac setup guide](https://wzyrm.com/docs/#first-launch). If macOS reports damage, malware, or offers no approval option, stop and keep your security settings unchanged.
+          - **macOS 13 or later** — Run `curl -fsSL https://github.com/user1303836/wzyrm/releases/latest/download/install.sh | sh` in Terminal for the latest stable release. [View script](https://github.com/user1303836/wzyrm/blob/main/install.sh) · [Mac first launch](https://wzyrm.com/docs/#first-launch)
           - **Android:** Sideload `wzyrm-android-*.apk` directly on Android 10–16. Coming from v0.3.0–v0.3.2? Finish pending Android transfers and verify them on the hub before uninstalling the preview. Uninstalling removes local data. Install the new APK and pair again.
           - **Browser Extension:** Unzip `wzyrm-browser-extension-*.zip` and click **Load unpacked** in `chrome://extensions` (or `about:debugging` in Firefox).
           - **Docker / NAS (`linux/amd64`, `linux/arm64`):** `docker pull ghcr.io/user1303836/wzyrm:latest` (see `docker-compose.yml`).
