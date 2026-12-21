@@ -1,4 +1,7 @@
+import { isInteractiveControl } from './lightboxPeek.ts';
 import type { Item } from './types';
+
+export { isInteractiveControl };
 
 export type HotkeyActionId =
   | 'history_back'
@@ -293,12 +296,6 @@ export function focusedThreadItem(target: EventTarget | null, parent: Item | nul
   const id = (target as Element | null)?.closest?.<HTMLElement>('[data-wzyrm-part="thread-drawer"] article[data-item-id]')?.dataset.itemId;
   if (!id) return;
   return id === parent.id ? parent : replies.find(reply => reply.id === id);
-}
-
-export function isInteractiveControl(target: EventTarget | null): boolean {
-  return !!(target as Element | null)?.closest?.(
-    'button, a, summary, input, textarea, select, video[controls], audio[controls], [role="button"], [role="switch"], [role="checkbox"], [role="slider"], [role="link"], [role="menuitem"], [role="tab"], [role="radio"]'
-  );
 }
 
 const editingKeys = new Set([
