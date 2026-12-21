@@ -1,9 +1,18 @@
-import { appendFileSync, cpSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { deepStrictEqual } from 'node:assert';
+import { appendFileSync, cpSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { docs } from '../pages/docs.mjs';
 import { home } from './home.mjs';
 import { origin } from '../pages/layout.mjs';
+import { fallback } from '../public/assets/releases.js';
+
+const installer = readFileSync(new URL('../public/install.sh', import.meta.url), 'utf8');
+deepStrictEqual(installer.match(/^(?:release|arm_sha|intel_sha)=.*$/gm), [
+  'release=' + fallback.tag.slice(1),
+  'arm_sha=' + fallback.assets.silicon.sha256,
+  'intel_sha=' + fallback.assets.intel.sha256
+], 'Sync the version and both DMG digests in install.sh with the published release catalog.');
 
 const dir = fileURLToPath(new URL('../dist', import.meta.url));
 rmSync(dir, { recursive: true, force: true });
