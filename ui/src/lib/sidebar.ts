@@ -1,6 +1,11 @@
 import type { IconName } from '../components/Icon.svelte';
 import type { Channel, GlobalLens } from './types';
 
+export function inlineRename(target: { name: string }, draft: string) {
+  const next = draft.trim();
+  return next && next !== target.name.trim() ? next : null;
+}
+
 export const lenses: Record<GlobalLens, { label: string; icon: IconName }> = {
   everything: { label: 'Everything', icon: 'layers' },
   recent: { label: 'From devices', icon: 'smartphone' },
