@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -105,6 +105,38 @@ test('the CLI skips unsigned builds without writing a manifest', t => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /No \.sig files.*unsigned/i);
   assert.equal(existsSync(args.out), false);
+});
+
+test('standalone verification checks the embedded key, bytes, version and signed Mac filename', t => {
+  const { dir, args, add } = fixture(t);
+  const script = join(dir, 'scripts/generate-updater-manifest.mjs');
+  const config = join(dir, 'desktop/src-tauri/tauri.conf.json');
+  mkdirSync(join(dir, 'scripts'));
+  mkdirSync(join(dir, 'desktop/src-tauri'), { recursive: true });
+  copyFileSync(new URL('./generate-updater-manifest.mjs', import.meta.url), script);
+  writeFileSync(config, JSON.stringify({ plugins: { updater: { pubkey } } }));
+  const archive = join(dir, mac);
+  const run = () => spawnSync(process.execPath, [script, '--verify-asset', archive, '0.3.2'], { encoding: 'utf8' });
+  add(mac);
+  const valid = run();
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.match(valid.stdout, /Verified updater signature and signed version/);
+  assert.equal(existsSync(args.out), false);
+  writeFileSync(archive, 'changed');
+  assert.match(run().stderr, /does not match the asset/);
+  add(mac, '0.3.1');
+  assert.match(run().stderr, /signed version/);
+  add(mac, '0.3.2\tversion:0.3.3');
+  assert.match(run().stderr, /signed version/);
+  add(nsis);
+  copyFileSync(join(dir, nsis), archive);
+  copyFileSync(join(dir, nsis + '.sig'), archive + '.sig');
+  assert.match(run().stderr, /signed Mac filename/);
+  writeFileSync(archive + '.sig', 'a'.repeat(16385));
+  assert.match(run().stderr, /small signature file/);
+  add(mac);
+  copyFileSync(new URL('../desktop/src-tauri/tauri.conf.json', import.meta.url), config);
+  assert.match(run().stderr, /wrong updater key/);
 });
 
 test('empty, malformed and wrong-key signatures fail the CLI without writing a partial result', t => {

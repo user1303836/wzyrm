@@ -71,6 +71,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Exercise Mac release verification
+        if: runner.os == 'macOS'
+        run: LC_ALL=C /usr/bin/python3 -B scripts/test_macos_release.py
       - name: Install Linux Tauri dependencies
         if: runner.os == 'Linux'
         run: |
