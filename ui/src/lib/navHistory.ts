@@ -26,6 +26,7 @@ export interface WorkspaceState {
   gridDensity: GridDensity;
   sheet: SheetPreferences;
   filesSort: FileSort;
+  library?: LibraryHistory;
 }
 
 export type TabGroupMode = 'chronological' | 'site' | 'tag' | 'type';
@@ -43,7 +44,6 @@ export interface TabDumpHistory {
 
 export interface NavSnapshot extends WorkspaceState, TabDumpHistory {
   activeNav: NavTarget;
-  library?: LibraryHistory;
   scrollTop: number;
   anchor?: { id: string; offset: number };
   following?: boolean;
@@ -87,17 +87,21 @@ export function workspaceState(
     sort: saved?.sort ?? 'newest',
     gridDensity,
     sheet: sheetPreferences(sheet, gridDensity, saved),
+    ...(saved?.files_filter && { library: { rows: 0, ...saved.files_filter } }),
     filesSort: readFileSort(files, saved?.files_sort)
   };
 }
 
-export function savedViewState({ viewMode, typeFilter, dateFilter, sort, gridDensity, sheet, filesSort }: WorkspaceState): SavedViewState {
+export function savedViewState({ viewMode, typeFilter, dateFilter, sort, gridDensity, sheet, filesSort, library }: WorkspaceState): SavedViewState {
+  const filename = library?.filename?.trim() || undefined;
+  const extension = library?.extension ?? undefined;
   // These exact kinds are already in the saved query. Older hubs only accept the combined file filter here.
   const type = typeFilter === 'document' || typeFilter === 'other' ? 'all' : typeFilter;
   return {
     view_mode: viewMode, type_filter: type, date_filter: dateFilter ?? undefined, sort, grid_density: gridDensity,
     contact_layout: sheet.layout, contact_spacing: sheet.spacing, tile_size: sheet.size,
     group_by_date: sheet.groupByDate, stack_duplicates: sheet.stackDuplicates,
+    ...(viewMode === 'list' && (filename || extension !== undefined) && { files_filter: { filename, extension } }),
     files_sort: { key: filesSort.column.toLowerCase() as Lowercase<FileColumn>, dir: filesSort.direction }
   };
 }

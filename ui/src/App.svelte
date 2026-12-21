@@ -9,13 +9,14 @@
   import { blocksWorkspaceInput, dismissLayer } from './lib/layerStack';
   import { installTooltips } from './lib/tooltip';
   import { installEdgeScroll } from './lib/edgeScroll';
-  import { captureFeedAnchor, createFeedScroll, feedEdges, hasFeedWindow, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
+  import { captureFeedAnchor, createFeedScroll, drawerCursors, feedEdges, hasFeedWindow, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
   import { provideMediaTools } from './lib/mediaTools.svelte';
   import { clearFileTypeIconCache } from './lib/fileIcons';
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
   import { canPreviewWithSpace, createSpacePreview } from './lib/lightboxPeek';
   import TrashView from './components/TrashView.svelte';
-  import { UndoStack, priorLocation, priorRoute, isUndoShortcut, type UndoAction } from './lib/undo';
+  import { nameForm, submitName, unchangedForm, savedViewPatch } from './lib/nameForm';
+  import { UndoStack, priorLocation, priorRoute, tabRestore, conditionalDelete, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
     createNavHistory, navFromHash, sameWorkspace, savedViewState, workspaceQuery, workspaceState,
     type NavSnapshot, type QuickFindState, type TabDumpHistory, type WorkspaceState
@@ -83,7 +84,6 @@
     fetchAttachmentLocation,
     fetchBootstrap,
     fetchChannels,
-    fetchChannelItems,
     fetchChannelThreads,
     fetchItemsPage,
     type PageCursor,
@@ -189,13 +189,15 @@
     type ThemeMode
   } from './lib/theme';
   import {
-    focusedThreadItem,
+    focusedDrawerRow, focusedThreadItem,
     formatComboDisplay,
+    hasAssignedShortcut,
     historyDirection,
     HOTKEY_DEFS,
     isCompositionKey,
     isEditableTarget,
     isEditing,
+    isPlainKey,
     loadSavedHotkeys,
     matchesHotkey,
     mergeHotkeys,
@@ -545,8 +547,7 @@
   let autoOpenedOnboarding = $state(false);
   let startingLocalHubOnBoot = $state(inTauri && isLoopbackHub(getEffectiveHubUrl()));
   let slowLocalBoot = $state(false);
-  let showNewThread = $state(false);
-  let newThreadTitle = $state('');
+  let threadForm = $state<ReturnType<typeof nameForm>>();
 
   type ToastOptions = {
     undoKey?: string;
@@ -602,6 +603,7 @@
   let uiZoom = $state<number>(1.0);
 
   let aroundAnchor = $state.raw<Item | null>(null);
+  let aroundDrawerRef = $state<ReturnType<typeof AroundTimeDrawer>>();
   let highlightedItemId = $state<string | null>(null);
   let highlightTimer: ReturnType<typeof setTimeout> | undefined;
   let focusedItemId = $state<string | null>(null);
@@ -628,6 +630,9 @@
   let loadingPinned = $state(false);
   let pinnedError = $state<string | null>(null);
   let pinnedRequestSeq = 0;
+  let pinPage = $state<PageCursor>({});
+  let pinTotal = $state<number | null>(null);
+  let pinLoad: AbortController | undefined;
   let pendingPinnedChanges: Set<string> | undefined;
 
   let activeReplyParent = $state<Item | null>(null);
@@ -636,6 +641,12 @@
   let loadingReplies = $state(false);
   let repliesError = $state<string | null>(null);
   let repliesRequestSeq = 0;
+  let replyPage = $state<PageCursor>({});
+  let replyLoad: AbortController | undefined;
+  $effect(() => {
+    if (!pinnedDrawerOpen) pinLoad?.abort();
+    if (!activeReplyParent) replyLoad?.abort();
+  });
   let pendingReplyChanges: Set<string> | undefined;
   let sendingReplies = $state(0);
 
@@ -924,7 +935,7 @@
     quietShortcut: formatComboDisplay(hotkeys.toggle_quiet),
     dateOpen: !!dateTarget,
     filteredByDate: !!resolvedDateFilter,
-    threadOpen: showNewThread,
+    threadOpen: !!threadForm,
     tabsOpen: tabDumpModalOpen,
     inspecting: !!inspectedTarget,
     plugins: pluginActions.length > 0,
@@ -978,6 +989,7 @@
     drawer: typeof drawer;
   }>();
   const quietMode = $derived(!!quietSession);
+  const sidebarCoversWorkspace = $derived(mobileSidebarOpen && !quietMode && narrowSidebar.current);
   const hiddenDrawer = $derived(!!drawer && quietSession?.drawer === drawer);
   let quietExitAwake = $state(false);
 
@@ -1118,6 +1130,10 @@
       if (await undo.undo(action) && revision === connectionRevision && !toast) showToast('Undone');
     } catch (err) {
       if (revision !== connectionRevision) return;
+      if (err instanceof HttpError && err.status === 409 && action.key?.startsWith('revision:')) {
+        undo.dismiss(action);
+        return showToast('The item changed. Nothing was undone.');
+      }
       if (err instanceof HttpError && err.status === 404 && action.key) undo.forget(action.key);
       showToast(err instanceof Error ? err.message : 'Could not undo this change.');
     }
@@ -1215,6 +1231,37 @@
     void refreshBootstrap();
   }
 
+  async function deleteTabs(tabs: Item[]) {
+    const revision = connectionRevision;
+    const request = conditionalDelete(tabs);
+    const result = await batchItems(request);
+    if (revision !== connectionRevision) return;
+    const restore = tabRestore(request.item_ids, result.deletion_versions);
+    offerUndo(`Deleted ${result.affected} ${result.affected === 1 ? 'tab' : 'tabs'}`, async () => {
+      try {
+        const skipped = await restore(async (id, version) => {
+          if (revision !== connectionRevision) return false;
+          try {
+            const item = await restoreDeleted('item', id, version);
+            if (revision === connectionRevision) upsertLocalItem(item);
+            return true;
+          } catch (err) {
+            if (err instanceof HttpError && (err.status === 404 || err.status === 409)) return false;
+            throw err;
+          }
+        });
+        if (skipped && revision === connectionRevision) showToast('Some tabs could not be restored. Check Recently Deleted.');
+      } finally {
+        if (revision === connectionRevision) {
+          scheduleTabDumpRefresh();
+          scheduleTrashRefresh();
+          void refreshBootstrap();
+        }
+      }
+    }, 'trash:tabs:' + request.item_ids.join(','));
+    scheduleTrashRefresh();
+  }
+
   async function deletePost(item: Item) {
     const revision = connectionRevision;
     try {
@@ -1225,24 +1272,24 @@
     } catch { showToast('Could not delete post'); }
   }
 
-  async function patchAndRefresh(id: string, patch: Parameters<typeof updateItem>[1]) {
+  async function patchAndRefresh(id: string, patch: Parameters<typeof updateItem>[1], atSeq?: number) {
     const revision = connectionRevision;
-    const updated = await updateItem(id, patch);
+    const updated = await updateItem(id, patch, atSeq);
     if (revision !== connectionRevision) return;
     upsertLocalItem(updated);
     if (activeReplyParent?.id === id) activeReplyParent = updated;
     scheduleTabDumpRefresh();
     arenaViewRef?.refresh();
     refreshLive(null);
+    return updated;
   }
 
   async function keepItem(item: Item) {
     if (!item.expires_at) return;
-    const revision = connectionRevision;
     const expires_at = item.expires_at;
     try {
-      await patchAndRefresh(item.id, { clear_expiry: true });
-      if (revision === connectionRevision) offerUndo('Kept permanently', () => patchAndRefresh(item.id, { expires_at }));
+      const kept = await patchAndRefresh(item.id, { clear_expiry: true });
+      if (kept) offerUndo('Kept permanently', () => patchAndRefresh(item.id, { expires_at }, kept.seq ?? 0), 'revision:' + item.id);
     } catch { showToast('Could not keep this post'); }
   }
 
@@ -1258,10 +1305,10 @@
     if (item.metadata?.derived_kind === 'video_clip' && item.attachments?.some(file => file.kind === 'video')) {
       const id = item.id;
       const action = {
-        key: 'clip:' + id,
+        key: 'revision:clip:' + id,
         run: async () => {
           const revision = connectionRevision;
-          await deleteItem(id);
+          await batchItems(conditionalDelete([item]));
           if (revision !== connectionRevision) return;
           handleItemRemoved(id);
           scheduleTrashRefresh();
@@ -1289,7 +1336,7 @@
     for (const item of posts) {
       const patch = priorRoute(item);
       if (!patch) continue;
-      const action = { run: () => patchAndRefresh(item.id, patch) };
+      const action = { key: 'revision:' + item.id, run: () => patchAndRefresh(item.id, patch, item.seq ?? 0) };
       undo.push(action);
       routes.set(item.id, action);
     }
@@ -1676,6 +1723,7 @@
     const exists = selectedAttachments.some((a) => a.id === att.id);
     if (exists) {
       selectedAttachments = selectedAttachments.filter((a) => a.id !== att.id);
+      if (lastSelectedAttId === att.id) lastSelectedAttId = selectedAttachments.at(-1)?.id ?? null;
     } else {
       selectedAttachments = [...selectedAttachments, att];
       lastSelectedAttId = att.id;
@@ -1863,10 +1911,17 @@
     if (view.query !== previous.query) void loadFeed(activeNav);
   }
 
-  async function handlePinView(name: string, query: string, view_state?: SavedViewState): Promise<void> {
+  function workspaceToSave(): WorkspaceState {
+    return { ...currentWorkspace, library: viewMode === 'list' ? browseRef?.libraryHistory?.() : undefined };
+  }
+
+  async function handlePinView(name: string, query: string, view_state: SavedViewState) {
     const library = activeLibraryId;
     const created = await createSavedView({ name, query, view_state });
-    if (library === activeLibraryId) replaceSavedViews([...savedViews, created]);
+    if (library === activeLibraryId) replaceSavedViews([...savedViews.filter(v => v.id !== created.id), created]);
+    return view_state.files_filter && !created.view_state?.files_filter
+      ? 'Saved the view without filename filters. Update the hub to keep them.'
+      : `Saved view "${name}"`;
   }
 
   function draftView() {
@@ -1884,30 +1939,39 @@
     e.preventDefault();
     if (savingFilter || !viewDraft?.name.trim() || !viewDraft.query.trim()) return;
     savingFilter = true;
+    const unchanged = unchangedForm(e, () => [viewDraft, viewDraft?.name, viewDraft?.query]);
+    const revision = connectionRevision;
     const name = viewDraft.name.trim();
+    const query = viewDraft.query.trim();
     try {
-      const state = savedViewState(currentWorkspace);
+      const state = savedViewState(workspaceToSave());
+      let message;
       try {
-        await handlePinView(name, viewDraft.query.trim(), state);
+        message = await handlePinView(name, query, state);
       } catch (err) {
-        if (err instanceof HttpError && err.status === 400 && state.view_mode === 'semantic') {
-          await handlePinView(name, viewDraft.query.trim(), { ...state, view_mode: 'grid' });
+        if (revision === connectionRevision && err instanceof HttpError && err.status === 400 && state.view_mode === 'semantic') {
+          message = await handlePinView(name, query, { ...state, view_mode: 'grid' });
         } else {
           throw err;
         }
       }
-      showToast(`Saved view "${name}"`);
-      viewDraft = null;
+      if (revision !== connectionRevision) return;
+      showToast(message);
+      if (unchanged()) viewDraft = null;
     } catch {
-      showToast('Failed to save view');
+      if (revision === connectionRevision) showToast('Failed to save view');
     } finally {
       savingFilter = false;
     }
   }
 
   async function handleEditView(view: SavedView, name: string, query: string) {
+    const patch = savedViewPatch(view, name, query);
+    if (!Object.keys(patch).length) return true;
+    const revision = connectionRevision;
     try {
-      const updated = await updateSavedView(view.id, { name, query });
+      const updated = await updateSavedView(view.id, patch);
+      if (revision !== connectionRevision) return false;
       invalidateFeeds();
       replaceSavedViews(savedViews.map((v) => v.id === updated.id ? updated : v));
       return true;
@@ -1962,8 +2026,8 @@
         ?? threadReplies.find((x) => x.id === itemId) ?? await fetchItem(itemId);
       if (revision !== connectionRevision || (existing.channel_slug === targetSlug && !existing.thread_id)) return;
       const back = priorLocation(existing);
-      await patchAndRefresh(itemId, { channel_slug: targetSlug, clear_thread: true });
-      if (revision === connectionRevision) offerUndo(`Moved to ${channelLabel(targetSlug)}`, () => patchAndRefresh(itemId, back));
+      const moved = await patchAndRefresh(itemId, { channel_slug: targetSlug, clear_thread: true });
+      if (moved) offerUndo(`Moved to ${channelLabel(targetSlug)}`, () => patchAndRefresh(itemId, back, moved.seq ?? 0), 'revision:' + itemId);
     } catch {
       showToast('Move failed');
     }
@@ -2110,15 +2174,16 @@
       for (const copy of copies) receiveCopy(copy);
       refreshLive(null);
       if (target.kind === 'drawer') refreshLive(target.parentId);
-      const ids = copies.map(copy => copy.id);
+      const removal = conditionalDelete(copies);
+      const ids = removal.item_ids;
       offerUndo('Added ' + ids.length + (ids.length === 1 ? ' item to ' : ' items to ') + label, async () => {
         if (!current()) return;
-        await batchItems({ action: 'delete', item_ids: ids });
+        await batchItems(removal);
         if (!current()) return;
         for (const id of ids) handleItemRemoved(id);
         if (target.kind === 'drawer') refreshLive(target.parentId);
         refreshLive(null);
-      });
+      }, 'revision:' + ids.join(','));
     }
     try {
       if (target.kind === 'drawer') {
@@ -2908,8 +2973,7 @@
         activeReplyThreadId = activeTabDumpId = focusedItemId = null;
         pinnedDrawerOpen = false;
         dateTarget = viewDraft = null;
-        showNewThread = false;
-        newThreadTitle = '';
+        threadForm = undefined;
         readerLink = lightboxEntry = restoreLoop = null;
         for (const key of Object.keys(downloads)) delete downloads[key];
         offlineDrops = [];
@@ -3323,15 +3387,20 @@
     }
   });
 
-  function mergeDrawerPage(page: Item[], current: Item[], changed: Set<string>) {
+  function mergeDrawerPage(page: Item[], current: Item[], changed: Set<string>, cursor: PageCursor) {
+    const incoming = page.filter(row => !changed.has(row.id)).map(currentChannels.item);
+    if (cursor.before || cursor.after) return mergeHistory(current, incoming, cursor.before ? 'older' : 'newer');
     // A changed ID missing from the live rows was deleted or moved out of this drawer.
-    return [
-      ...current.filter(row => changed.has(row.id)),
-      ...page.filter(row => !changed.has(row.id)).map(currentChannels.item)
-    ];
+    return [...current.filter(row => changed.has(row.id)), ...incoming];
   }
 
-  async function loadPinnedForActiveChannel(opts?: { silent?: boolean }) {
+  async function loadPinnedForActiveChannel(opts?: { silent?: boolean; before?: string }) {
+    pinLoad?.abort();
+    const cursor = { before: opts?.before };
+    if (!cursor.before && !opts?.silent) {
+      pinPage = {};
+      pinTotal = null;
+    }
     const targetId = activeChannel?.id;
     if (!targetId) {
       pinnedRequestSeq += 1;
@@ -3347,12 +3416,16 @@
       pinnedError = null;
     }
     try {
-      const fresh = await fetchChannelItems(targetId, { lens: 'pinned', limit: 100 });
-      if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id) return;
-      pinnedItems = mergeDrawerPage(fresh, pinnedItems, changes);
+      pinLoad = new AbortController();
+      const fresh = await fetchItemsPage({ channel: targetId, lens: 'pinned', cursor, sort: 'newest', limit: 100, signal: pinLoad.signal });
+      if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id || !pinnedDrawerOpen) return;
+      pinPage = drawerCursors(fresh, cursor, pinPage);
+      pinTotal = fresh.total_count;
+      pinnedItems = mergeDrawerPage(fresh.items, pinnedItems, changes, cursor);
       pinnedError = null;
     } catch (err) {
-      if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id) return;
+      if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id || !pinnedDrawerOpen) return;
+      if (cursor.before && err instanceof HttpError && err.status === 404) return loadPinnedForActiveChannel();
       if (!opts?.silent || pinnedItems.length === 0) {
         pinnedError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
       }
@@ -3881,7 +3954,7 @@
         break;
       case 'thread':
         closeDrawers();
-        showNewThread = !showNewThread;
+        threadForm = threadForm ? undefined : nameForm();
         break;
       case 'tabs':
         tabDumpModalChannelId = null;
@@ -4188,6 +4261,7 @@
   }
 
   function applyWorkspace(state: WorkspaceState) {
+    libraryRestore = state.library;
     ({ viewMode, typeFilter, dateFilter, sort, gridDensity, sheet, filesSort } = state);
   }
 
@@ -4274,9 +4348,8 @@
     aroundAnchor = null;
     activeArena = null;
     activeTabDumpId = null;
-    libraryRestore = restore?.library;
     applyWorkspace(workspace);
-    showNewThread = false;
+    threadForm = undefined;
     focusedItemId = restore?.focusedItemId ?? jump?.id ?? null;
     clearSelection();
     loadingFeed = workspace.viewMode !== 'semantic';
@@ -4463,14 +4536,18 @@
     return saveToChannel(posts, channel, target.threadId, false, target.draft);
   }
 
-  function dropOnChannel(files: File[], channelId: string) {
+  function dropOnChannel(files: File[], channelId: string, threadId: string | null = null) {
     const channel = currentChannels.resolve(channelId);
+    if (threadId && (!channelsAreCurrent() || !channel?.threads?.some(th => th.id === threadId && !th.archived))) {
+      showToast('Thread unavailable. Files were not added.');
+      return;
+    }
     if (!channel || !channelsAreCurrent()) {
       stageDrop(files, false);
       showToast('Channel unavailable. Files added to your draft.');
       return;
     }
-    void saveToChannel([{ body: '', files }], channel, null, true);
+    void saveToChannel([{ body: '', files }], channel, threadId, true);
   }
 
   async function saveToChannel(posts: CapturePost[], channel: Channel | undefined, threadId: string | null,
@@ -4560,7 +4637,7 @@
       } else confirmSaved(posted);
     } catch (err) {
       if (isCurrent()) {
-        if (direct && !saved && !queued) stageDrop(posts[0].files, false);
+        if (direct && !threadId && !saved && !queued) stageDrop(posts[0].files, false);
         showToast(err instanceof Error ? err.message : 'Could not save capture', { durationMs: 5000 });
       }
     } finally {
@@ -4720,7 +4797,7 @@
 
   function handleItemRemoved(itemId: string) {
     freshDeviceSaves = freshDeviceSaves.filter(save => save.id !== itemId);
-    undo.forget('clip:' + itemId);
+    undo.forget('revision:clip:' + itemId);
     if (recallId === itemId) recallId = undefined;
     reconcileSource(itemId);
     if (readerLink?.item_id === itemId) readerLink = null;
@@ -5303,30 +5380,41 @@
     });
     repliesError = null;
     threadReplies = [];
-    if (item.reply_thread_id) {
-      activeReplyThreadId = item.reply_thread_id;
-      loadingReplies = true;
-      const channel = item.channel_id || item.channel_slug;
-      const changes = pendingReplyChanges = new Set<string>();
-      try {
-        if (!channel) throw new Error('This channel is unavailable.');
-        const list = await fetchChannelItems(channel, { threadId: item.reply_thread_id, repliesOnly: true, limit: 100 });
-        if (reqSeq !== repliesRequestSeq || activeReplyParent?.id !== item.id) return;
-        threadReplies = mergeDrawerPage(target ? includeJumpTarget(list, target) : list, threadReplies, changes)
-          .sort((a, b) => a.id.localeCompare(b.id));
-        repliesError = null;
-      } catch (err) {
-        if (reqSeq !== repliesRequestSeq) return;
-        repliesError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
-      } finally {
-        if (pendingReplyChanges === changes) pendingReplyChanges = undefined;
-        if (reqSeq === repliesRequestSeq) {
-          loadingReplies = false;
-        }
-      }
-    } else {
-      activeReplyThreadId = null;
+    replyPage = {};
+    activeReplyThreadId = item.reply_thread_id ?? null;
+    if (!item.reply_thread_id) {
+      replyLoad?.abort();
       loadingReplies = false;
+      return;
+    }
+    await loadReplyPage(item, { around: target?.id }, reqSeq);
+  }
+
+  async function loadReplyPage(item: Item, cursor: PageCursor, reqSeq = ++repliesRequestSeq) {
+    const threadId = activeReplyThreadId;
+    if (!threadId) return;
+    replyLoad?.abort();
+    replyLoad = new AbortController();
+    loadingReplies = true;
+    repliesError = null;
+    const channel = item.channel_id || item.channel_slug;
+    const changes = pendingReplyChanges = new Set<string>();
+    try {
+      if (!channel) throw new Error('This channel is unavailable.');
+      const page = await fetchItemsPage({ channel, threadId, repliesOnly: true, cursor, limit: 100, sort: 'newest', signal: replyLoad.signal });
+      if (reqSeq !== repliesRequestSeq || activeReplyParent?.id !== item.id) return;
+      replyPage = drawerCursors(page, cursor, replyPage);
+      threadReplies = mergeDrawerPage(page.items, threadReplies, changes, cursor)
+        .sort((a, b) => a.id.localeCompare(b.id));
+      repliesError = null;
+    } catch (err) {
+      if (reqSeq !== repliesRequestSeq) return;
+      repliesError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
+    } finally {
+      if (pendingReplyChanges === changes) pendingReplyChanges = undefined;
+      if (reqSeq === repliesRequestSeq) {
+        loadingReplies = false;
+      }
     }
   }
 
@@ -5344,20 +5432,24 @@
 
   async function handleCreateStandaloneThread(e: SubmitEvent) {
     e.preventDefault();
-    if (!activeChannel || !newThreadTitle.trim()) return;
+    const form = threadForm;
+    if (!activeChannel || !form) return;
     const channelId = activeChannel.id;
+    const revision = connectionRevision;
+    const element = e.currentTarget as HTMLFormElement;
     if (!channelsAreCurrent()) return showToast('Reconnect to your library before saving.');
-    try {
-      const th = await createThread(channelId, { title: newThreadTitle.trim() });
-      newThreadTitle = '';
-      showNewThread = false;
-      await refreshBootstrap();
-      const channel = currentChannels.resolve(channelId);
-      if (channel) await selectAndFocusComposer({ kind: 'channel', slug: channel.slug, threadId: th.id });
-      else showToast('The original channel is unavailable.');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not create the thread.');
-    }
+    const created = await submitName(form, async title => {
+      const thread = await createThread(channelId, { title });
+      if (revision === connectionRevision) await refreshBootstrap();
+      return thread;
+    });
+    if (!created || form !== threadForm || revision !== connectionRevision) return;
+    const focused = element.contains(document.activeElement) || document.activeElement === document.body;
+    threadForm = undefined;
+    if (!focused || activeChannel?.id !== channelId) return;
+    const channel = currentChannels.resolve(channelId);
+    if (channel) await selectAndFocusComposer({ kind: 'channel', slug: channel.slug, threadId: created.result.id });
+    else showToast('The original channel is unavailable.');
   }
 
   async function handleGlobalApprovePairing() {
@@ -5508,7 +5600,7 @@
       settingsOpen && (() => { settingsOpen = false; storageInitialAction = 'none'; }),
       (quickFind || lightboxEntry || readerLink) && goBack,
       !quietMode && mobileSidebarOpen && (() => mobileSidebarOpen = false),
-      !quietMode && showNewThread && (() => { showNewThread = false; newThreadTitle = ''; }),
+      !quietMode && threadForm && (() => { threadForm = undefined; }),
       !hiddenDrawer && (aroundAnchor || inspectedTarget || activeReplyParent || pinnedDrawerOpen) && closeDrawers,
       (semanticView ? semanticRef?.escapeLayer() : browseRef?.escapeLayer()),
       quietMode && toggleQuietMode,
@@ -5534,8 +5626,16 @@
       dismissWorkspace(e);
       return;
     }
+    if (sidebarCoversWorkspace) {
+      if (matchesHotkey(e, hotkeys.toggle_sidebar) || matchesHotkey(e, hotkeys.escape)) {
+        e.preventDefault();
+        if (!e.repeat) mobileSidebarOpen = false;
+      }
+      return;
+    }
     const editing = isEditing(e);
-    if (isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
+    const assigned = !editing && hasAssignedShortcut(e, hotkeys);
+    if (!assigned && isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
       if (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') {
         e.preventDefault();
         applyUiZoom(uiZoom + 0.1);
@@ -5578,6 +5678,23 @@
       }
     }
 
+    const drawerRow = focusedDrawerRow(e.target);
+    if (drawerRow && !editing && !modalActive) {
+      const keep = matchesHotkey(e, hotkeys.add_to_shelf);
+      const inspect = !assigned && isPlainKey(e) && e.key.toLowerCase() === 'i';
+      if (keep || inspect) {
+        e.preventDefault();
+        if (e.repeat) return;
+        const item = drawerRow.around ? aroundDrawerRef?.itemById(drawerRow.around)
+          : pinnedItems.find(row => row.id === drawerRow.pinned);
+        if (!item) return;
+        const file = item.attachments?.find(att => att.id === drawerRow.attachment);
+        if (keep) void keepOnShelf(item, file);
+        else openInspector(item, file?.id);
+        return;
+      }
+    }
+
     const threadItem = focusedThreadItem(e.target, activeReplyParent, threadReplies);
     const threadFile = threadItem && e.target instanceof HTMLElement
       ? threadItem.attachments?.find(file => file.id === (e.target as HTMLElement).dataset.previewId) : undefined;
@@ -5600,26 +5717,26 @@
       }
     }
 
-    if (!threadItem && !editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
+    if (!assigned && !threadItem && !editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
       e.preventDefault();
       return;
     }
-    if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena && !activeTabDumpId &&
+    if (!assigned && !editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena && !activeTabDumpId &&
         !threadItem && semanticView && semanticRef?.handleKey(e)) {
       e.preventDefault();
       return;
     }
-    if (activeArena && !modalActive && !inspectedTarget && !pinnedDrawerOpen && arenaViewRef?.handleKey(e)) {
+    if (!assigned && activeArena && !modalActive && !inspectedTarget && !pinnedDrawerOpen && arenaViewRef?.handleKey(e)) {
       e.preventDefault();
       return;
     }
 
-    const previewKey = e.key === ' ' && !e.shiftKey && canPreviewWithSpace(e.target) && canPreviewWithSpace(document.activeElement);
+    const previewKey = !drawerRow && !assigned && e.key === ' ' && !e.shiftKey && canPreviewWithSpace(e.target) && canPreviewWithSpace(document.activeElement);
     const tile = previewKey && !threadItem && feedViewportEl
       ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus') ||
         (pointToPreview ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover') : null)
       : null;
-    if (browseRef && !tile?.matches('[data-file-row]') && !modalActive && !e.altKey && !e.metaKey && !e.ctrlKey && e.target instanceof HTMLElement &&
+    if (!assigned && browseRef && !tile?.matches('[data-file-row]') && !modalActive && !e.altKey && !e.metaKey && !e.ctrlKey && e.target instanceof HTMLElement &&
         (!editing || e.target.matches('[data-file-row] input[type="checkbox"]'))) {
       const browsing = e.target.matches('body, [data-browse-target]') ||
         (moving && e.target.closest('[data-sheet-cell], [data-file-row], [data-browse-nav], .view-switch, nav[aria-label="Views"]'));
@@ -5689,7 +5806,7 @@
 
     // Inspector shortcut (`i` toggles right-side Metadata Inspector Drawer)
     if (
-      e.key.toLowerCase() === 'i' &&
+      !assigned && !drawerRow && e.key.toLowerCase() === 'i' &&
       !e.metaKey &&
       !e.ctrlKey &&
       !e.altKey &&
@@ -5711,7 +5828,7 @@
       }
     }
 
-    if (!modalActive && !activeArena && !activeTabDumpId && !semanticView && !editing && !mobileSidebarOpen && e.key.startsWith('Arrow')) {
+    if (!assigned && !modalActive && !activeArena && !activeTabDumpId && !semanticView && !editing && e.key.startsWith('Arrow')) {
       stepFocusedItem(e);
       if (e.defaultPrevented) return;
     }
@@ -5853,7 +5970,7 @@
   }
 
   function handleWindowPaste(e: ClipboardEvent) {
-    if (auxiliaryWindow || isPairRoute || document.querySelector('dialog[open], [data-wzyrm-context-menu], [data-date-filter-popover], [data-outbox-popover]')) return;
+    if (sidebarCoversWorkspace || auxiliaryWindow || isPairRoute || document.querySelector('dialog[open], [data-wzyrm-context-menu], [data-date-filter-popover], [data-outbox-popover]')) return;
     if (
       quickFind ||
       settingsOpen ||
@@ -6182,6 +6299,8 @@
       spacePreview.cancel();
       stashReads.abort();
       feedSearch?.abort();
+      pinLoad?.abort();
+      replyLoad?.abort();
       overlayRequest?.abort();
       history.scrollRestoration = scrollRestoration;
       stopEdgeScroll();
@@ -6302,7 +6421,7 @@
         onCreateChannel={async (name, icon, categoryId) => {
           const ch = await createChannel({ name, icon, category_id: categoryId });
           await refreshBootstrap();
-          await selectAndFocusComposer({ kind: 'channel', slug: ch.slug });
+          return ch.slug;
         }}
         onCreateCategory={async (name) => {
           await createCategory(name);
@@ -6338,7 +6457,7 @@
         onCloseMobile={() => (mobileSidebarOpen = false)}
       />
 
-      <div class="workspace" class:with-sidebar={!sidebarCollapsed}>
+      <div class="workspace" inert={sidebarCoversWorkspace} class:with-sidebar={!sidebarCollapsed}>
       <main class="flex-1 min-w-0 flex flex-col h-full relative overflow-hidden bg-[var(--bg-canvas)]">
         {#if quietMode && tauriMac}
           <div class="quiet-drag-region" data-tauri-drag-region></div>
@@ -6386,6 +6505,7 @@
             onAttachmentContextMenu={openAttachmentContextMenu}
             onMoveItemsToChannel={moveItemIdsToChannel}
             onSaved={acceptSaved}
+            onDeleteTabs={deleteTabs}
             onMutated={() => {
               refreshBootstrap();
               loadFeed(activeNav, { silent: true });
@@ -6534,33 +6654,38 @@
           </dialog>
         {/if}
 
-        {#if showNewThread && activeChannel && !quietMode}
+        {#if threadForm && activeChannel && !quietMode}
           <form
             use:restoreFocus
-            use:escape={() => { showNewThread = false; newThreadTitle = ''; }}
+            use:escape={() => { threadForm = undefined; }}
             onsubmit={handleCreateStandaloneThread}
             class="px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 flex items-center gap-2 shrink-0"
           >
             <input
               use:autofocus
-              bind:value={newThreadTitle}
+              bind:value={threadForm.name}
+              readonly={threadForm.busy}
               placeholder="Thread name" aria-label="Thread name"
               required
               class="flex-1 max-w-sm px-2.5 py-1 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
             />
             <button
               type="submit"
+              disabled={threadForm.busy || !threadForm.name.trim()}
               class="text-xs px-3 py-1 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
             >
               Create
             </button>
             <button
               type="button"
-              onclick={() => { showNewThread = false; newThreadTitle = ''; }}
+              onclick={() => { threadForm = undefined; }}
               class="text-xs px-2 py-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
               Cancel
             </button>
+            {#if threadForm.error}
+              <span role="alert" class="text-xs text-[var(--status-danger-ink)]">{threadForm.error}</span>
+            {/if}
           </form>
         {/if}
 
@@ -7095,6 +7220,8 @@
         channel={activeChannel}
         items={pinnedItems}
         loading={loadingPinned}
+        total={pinPage.before ? pinTotal : null}
+        onMore={pinPage.before ? () => loadPinnedForActiveChannel({ before: pinPage.before }) : undefined}
         error={pinnedError}
         {selectedIds}
         {selectedAttachments}
@@ -7108,6 +7235,7 @@
         onUnpin={handleTogglePin}
         onOpenLightbox={openLightbox}
         onToggleSelectAttachment={toggleSelectAttachment}
+        onRangeSelectAttachment={rangeSelectAttachment}
         onDownloadAttachment={handleDownloadSingleAttachment}
         onDragError={(msg) => showToast(msg)}
       />
@@ -7123,6 +7251,8 @@
         onOpenArena={openArena}
         replies={threadReplies}
         loading={loadingReplies}
+        onOlder={replyPage.before ? () => activeReplyParent && loadReplyPage(activeReplyParent, { before: replyPage.before }) : undefined}
+        onNewer={replyPage.after ? () => activeReplyParent && loadReplyPage(activeReplyParent, { after: replyPage.after }) : undefined}
         error={repliesError}
         sending={sendingReplies > 0}
         offline={isOffline}
@@ -7154,6 +7284,7 @@
         onRemoveTag={(target, tag) => changeTags(target, [], [tag])}
         onRemoveAttachmentTag={removeAttachmentTag}
         onToggleSelectAttachment={toggleSelectAttachment}
+        onRangeSelectAttachment={rangeSelectAttachment}
         onDownloadAttachment={handleDownloadSingleAttachment}
         onMoveItem={moveItemIdToChannel}
         onItemContextMenu={openItemContextMenu}
@@ -7206,7 +7337,7 @@
       {/if}
       {#if aroundAnchor}
         {#key aroundAnchor.id}
-          <AroundTimeDrawer inline anchor={aroundAnchor} {device} {shelf} {currentChannels} {recentRevision}
+          <AroundTimeDrawer bind:this={aroundDrawerRef} inline anchor={aroundAnchor} {device} {shelf} {currentChannels} {recentRevision}
             onClose={() => aroundAnchor = null} onJump={jumpToResult} />
         {/key}
       {/if}
@@ -7271,7 +7402,7 @@
         initialQuery={quickFind.query}
         initialState={quickFind}
         initialImage={quickFindImage}
-        workspace={{ ...currentWorkspace, query: workspaceQuery(activeNav), title: headerTitle }}
+        workspace={{ ...workspaceToSave(), query: workspaceQuery(activeNav), title: headerTitle }}
         channels={displayChannels(channels)}
         {tags}
         libraryId={activeLibraryId}

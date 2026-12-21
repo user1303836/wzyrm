@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createFeedScroll, feedEdges, mergeHistory, nearBottom, restoreAnchor, visibleAnchor } from '../src/lib/feedScroll.ts';
+import { createFeedScroll, drawerCursors, feedEdges, mergeHistory, nearBottom, restoreAnchor, visibleAnchor } from '../src/lib/feedScroll.ts';
 
 class Viewport extends EventTarget {
   scrollHeight = 1000;
@@ -181,4 +181,17 @@ test('pages merge in newest-first order and retain live edits across both cursor
   const live = { id: 'b', body: 'edited' };
   const older = mergeHistory([live], [{ id: 'b' }, { id: 'a' }], 'older');
   assert.deepEqual(mergeHistory(older, [{ id: 'c' }, { id: 'b' }], 'newer'), [{ id: 'c' }, live, { id: 'a' }]);
+});
+
+test('drawers page past 100 rows using server order and keep both sides of a reply jump', () => {
+  const items = Array.from({ length: 100 }, (_, i) => ({ id: String(150 - i) }));
+  const page = { items, has_older: true, has_newer: true };
+  const both = drawerCursors(page, { around: '100' });
+  assert.deepEqual(both, { before: '51', after: '150' });
+  const earlier = drawerCursors({ items: [{ id: '50' }], has_older: false, has_newer: true }, { before: '51' }, both);
+  assert.deepEqual(earlier, { before: undefined, after: '150' });
+  const later = drawerCursors({ items: [{ id: '151' }], has_newer: false, has_older: true }, { after: '150' }, earlier);
+  assert.deepEqual(later, { before: undefined, after: undefined });
+  assert.equal(drawerCursors({ ...page, items: [{ id: 'A' }, { id: 'Z' }] }).before, 'Z');
+  assert.equal(drawerCursors(page, { before: '51' }).before, undefined);
 });

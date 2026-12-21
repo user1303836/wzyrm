@@ -2094,6 +2094,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 }
 
 type UpdateItemInput struct {
+	ExpectedSeq    int64
 	TokenID        string
 	Scopes         []string
 	ClearExpiry    bool
@@ -2151,6 +2152,15 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 	return item, events, nil
 }
 
+func checkItemSeqTx(ctx context.Context, tx *sql.Tx, id string, expected int64) error {
+	var seq int64
+	err := tx.QueryRowContext(ctx, `SELECT seq FROM items WHERE id = ? AND deleted_at IS NULL`, id).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && seq != expected) {
+		return fmt.Errorf("%w: the item changed since this action", ErrConflict)
+	}
+	return err
+}
+
 func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateItemInput, actorID string) (*model.Item, []*model.Event, error) {
 	var curChannelID, curSlug string
 	var curThreadID, curPinnedAt sql.NullString
@@ -2170,6 +2180,11 @@ func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateI
 	in.Scopes = scopes
 	if err := checkItemWrite(scopes, curSlug); err != nil {
 		return nil, nil, err
+	}
+	if in.ExpectedSeq != 0 {
+		if err := checkItemSeqTx(ctx, tx, id, in.ExpectedSeq); err != nil {
+			return nil, nil, err
+		}
 	}
 	if in.ExpiresAt != nil && (in.ClearExpiry || (in.Pinned != nil && *in.Pinned) || (curPinned != 0 && in.Pinned == nil)) {
 		return nil, nil, fmt.Errorf("%w: conflicting expiry settings", ErrInvalidInput)
@@ -2385,6 +2400,28 @@ func (d *DB) SoftDeleteItem(ctx context.Context, id string, actorID string, scop
 		return nil, err
 	}
 	return ev, tx.Commit()
+}
+
+func (d *DB) SoftDeleteItemsIfCurrent(ctx context.Context, ids []string, expected map[string]int64, actorID string, scopes ...string) ([]*model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	events := make([]*model.Event, 0, len(ids))
+	for _, id := range ids {
+		if err := checkItemSeqTx(ctx, tx, id, expected[id]); err != nil {
+			return nil, err
+		}
+		ev, err := d.softDeleteItemTx(ctx, tx, id, actorID, scopes...)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, ev)
+	}
+	return events, tx.Commit()
 }
 
 func (d *DB) softDeleteItemTx(ctx context.Context, tx *sql.Tx, id, actorID string, scopes ...string) (*model.Event, error) {

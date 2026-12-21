@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { createLibraryPager } from '../src/lib/library.ts';
+import { clearLibrarySearch, createLibraryPager } from '../src/lib/library.ts';
 
 const files = { lens: 'files', sort: 'size_desc', scope: { source: 'hub', kind: 'all' } };
 const audio = { ...files, lens: 'audio', sort: 'name_asc' };
@@ -114,4 +114,13 @@ test('an early arrow command waits for matching rows and cannot audition a super
   assert.deepEqual(played, ['id0']);
   pager.whenReady(() => played.push('now'));
   assert.deepEqual(played, ['id0', 'now']);
+});
+
+test('Escape clears a nonempty library search before workspace selection or focus', () => {
+  const event = { key: 'Escape', preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; } };
+  for (const key of ['Tab', 'ArrowDown', 'a', 'b']) assert.equal(clearLibrarySearch({ ...event, key }, 'sample'), false);
+  assert.equal(clearLibrarySearch(event, ''), false);
+  assert.equal(clearLibrarySearch({ ...event, isComposing: true }, 'sample'), false);
+  assert.equal(clearLibrarySearch(event, 'sample'), true);
+  assert.ok(event.defaultPrevented && event.stopped);
 });

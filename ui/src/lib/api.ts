@@ -785,6 +785,7 @@ export async function fetchSemanticGrid(
 
 export async function fetchItemsPage(opts: {
   channel?: string;
+  repliesOnly?: boolean;
   threadId?: string | null;
   lens?: string;
   type?: string;
@@ -810,6 +811,7 @@ export async function fetchItemsPage(opts: {
   }
   const path = opts.channel ? `/api/v1/channels/${encodeURIComponent(opts.channel)}/items` : '/api/v1/items';
   if (opts.threadId) p.set('thread_id', opts.threadId);
+  if (opts.repliesOnly) p.set('replies_only', 'true');
   if (opts.lens && opts.lens !== 'everything') p.set('lens', opts.lens === 'file' ? 'files' : opts.lens);
   if (opts.lens === 'recent') p.set('device', detectDefaultDevice());
   if (opts.type) p.set('type', opts.type);
@@ -1210,9 +1212,12 @@ export async function updateItem(
     remove_rule_tags: string[];
     add_ref_ids: string[];
     metadata_patch: Record<string, unknown>;
-  }>
+  }>,
+  atSeq?: number
 ): Promise<Item> {
-  return reqJSON<Item>(`/api/v1/items/${encodeURIComponent(id)}`, {
+  if (atSeq !== undefined && (!Number.isSafeInteger(atSeq) || atSeq < 1)) throw new Error('Missing item revision.');
+  const suffix = atSeq === undefined ? '' : '/at/' + atSeq;
+  return reqJSON<Item>(`/api/v1/items/${encodeURIComponent(id)}${suffix}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch)

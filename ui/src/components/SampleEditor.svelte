@@ -63,8 +63,7 @@
   let held = $state(false);
   let saving = $state(false);
   let preparingDrag = $state(false);
-  let adding = $state(false);
-  let regionName = $state('');
+  let regionDraft = $state<{ name: string }>();
   let busy = $state(false);
   let activeRegion = $state('');
   let disposed = false;
@@ -234,19 +233,23 @@
   }
 
   async function editRegion(removeId?: string) {
-    if (!item || busy || (!removeId && !regionName.trim())) return;
+    const draft = regionDraft;
+    const name = draft?.name.trim() ?? '';
+    if (!item || busy || (!removeId && !name)) return;
     const start_ms = Math.round(patch.startSec * 1000), end_ms = Math.round(patch.endSec * 1000);
     if (!removeId && start_ms >= end_ms) return fail('Choose a region at least one millisecond long.');
     const id = removeId || crypto.getRandomValues(new Uint32Array(3)).join('-');
-    const value = removeId ? null : { name: regionName.trim(), start_ms, end_ms };
+    const value = removeId ? null : { name, start_ms, end_ms };
     busy = true;
     try {
       const updated = await updateItem(item.id, { metadata_patch: regionPatch(file, id, value) });
       if (disposed) return;
       item = updated;
       onUpdated(updated);
-      adding = false;
-      regionName = '';
+      if (!removeId && regionDraft === draft && draft?.name.trim() === name &&
+          Math.round(patch.startSec * 1000) === start_ms && Math.round(patch.endSec * 1000) === end_ms) {
+        regionDraft = undefined;
+      }
     } catch (e) {
       if (!disposed) fail(e instanceof Error ? e.message : 'Could not update this region.');
     } finally {
@@ -266,7 +269,7 @@
 <svelte:window onkeydown={keydown} onkeyup={e => { if (e.key.toLowerCase() === 'z') release(); }} onblur={release} />
 
 <dialog data-wzyrm-part="sample-editor" data-engine={mode} use:showDialog aria-label="Sample Editor"
-  oncancel={e => { e.preventDefault(); if (adding) adding = false; else onClose(); }}>
+  oncancel={e => { e.preventDefault(); if (regionDraft) regionDraft = undefined; else onClose(); }}>
   <header data-tauri-drag-region>
     <div class="identity">
       <Icon name="waveform" size={19} />
@@ -320,17 +323,17 @@
     <SampleWaveform bind:this={waveform} {source} {pyramid} rendered={wav?.result} {patch} {meter}
       onPatch={change} onSeek={seconds => trigger(false, seconds)} />
     <div class="region-bar">
-      {#if adding}
+      {#if regionDraft}
         <form onsubmit={e => { e.preventDefault(); void editRegion(); }}>
-          <input type="text" use:autofocus aria-label="Region name" placeholder="Region name" maxlength="64" bind:value={regionName} />
-          <button type="submit" class="header-button" disabled={!regionName.trim() || busy}>Save region</button>
-          <button type="button" class="header-button" aria-label="Cancel region" onclick={() => adding = false}>
+          <input type="text" use:autofocus aria-label="Region name" placeholder="Region name" maxlength="64" bind:value={regionDraft.name} />
+          <button type="submit" class="header-button" disabled={!regionDraft.name.trim() || busy}>Save region</button>
+          <button type="button" class="header-button" aria-label="Cancel region" onclick={() => regionDraft = undefined}>
             <Icon name="x" size={13} />
           </button>
         </form>
       {:else}
         <button type="button" class="header-button" title="Name the current trim range" disabled={!item}
-          onclick={() => adding = true}><Icon name="bookmark" size={14} />Save region</button>
+          onclick={() => regionDraft = { name: '' }}><Icon name="bookmark" size={14} />Save region</button>
       {/if}
       <div class="chips">
         {#each regions as region (region.id)}

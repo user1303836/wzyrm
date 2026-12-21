@@ -143,6 +143,35 @@ test('window-edge panels keep the focus ring on controls across all themes', asy
   await opener.and(page.locator(':focus')).waitFor();
 });
 
+test('mobile channel sidebar shields composer shortcuts and paste at touch and desktop widths', async t => {
+  for (const width of [390, 720]) {
+    const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: width === 390 });
+    t.after(() => context.close());
+    const page = await openPage(t, context);
+    await page.setViewportSize({ width, height: 800 });
+    const opener = page.getByRole('button', { name: 'Open channels' });
+    await opener.press('Enter');
+    const rail = page.getByRole('dialog', { name: 'Channels', exact: true });
+    await rail.locator('button:focus').waitFor();
+    await page.keyboard.press('/');
+    await page.keyboard.type('findchannel' + width);
+    assert.ok(await rail.evaluate(el => el.contains(document.activeElement)));
+    await rail.getByRole('button', { name: 'New channel', exact: true }).focus();
+    await page.evaluate(() => {
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File(['private'], 'private.txt'));
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    });
+    assert.ok(await rail.evaluate(el => el.contains(document.activeElement)));
+    await page.keyboard.press('Escape');
+    await opener.and(page.locator(':focus')).waitFor();
+    assert.equal(await page.locator('main textarea').inputValue(), '');
+    assert.equal(await page.locator('[data-staged-file]').count(), 0);
+    await page.keyboard.press('/');
+    await page.locator('main textarea:focus').waitFor();
+  }
+});
+
 test('keyboard-opened Settings shows focus on its controls and restores the opener on Escape', async t => {
   const page = await openPage(t);
   const opener = page.getByRole('button', { name: 'Settings', exact: true });
@@ -941,6 +970,37 @@ async function uploadImages(page, names) {
   await card.waitFor();
   return { card, post };
 }
+
+test('one Semantic Grid drag adds a grouped post once to a populated Shelf', async t => {
+  const page = await openPage(t);
+  const seed = await save(page, 'Existing reference');
+  const origin = page.locator('article[data-item-id="' + seed.id + '"]');
+  await origin.focus();
+  await page.keyboard.press('Shift+s');
+  const shelf = page.locator('[data-wzyrm-part="shelf"]');
+  await shelf.locator('[data-key="item:' + seed.id + '"]').waitFor();
+  const { post } = await uploadImages(page, ['book1.png', 'book2.png']);
+  await page.locator('[data-view-mode="semantic"]').click();
+  const cell = page.locator('[data-semantic-cell="' + post.id + '"]');
+  await cell.hover();
+  await cell.locator('[data-semantic-drag-handle]').dragTo(shelf);
+  await shelf.locator('[data-key="item:' + post.id + '"]').waitFor();
+  assert.equal(await shelf.locator('[data-key]').count(), 2);
+});
+
+test('Space activates the focused Semantic Grid Jump button without opening a preview', async t => {
+  const page = await openPage(t);
+  const { post, card } = await uploadImages(page, ['semantic-space.png']);
+  await page.locator('[data-view-mode="semantic"]').click();
+  const cell = page.locator('[data-semantic-cell="' + post.id + '"]');
+  await cell.click();
+  const jump = cell.getByRole('button', { name: 'Jump to post' });
+  await jump.focus();
+  await jump.press('Space');
+  await card.waitFor();
+  assert.equal(await page.locator('[data-wzyrm-part="lightbox"]').count(), 0);
+  assert.equal(await page.locator('[data-view-mode="stream"]').getAttribute('aria-pressed'), 'true');
+});
 
 test('a clipped preview keeps the extension and the full filename through a resize', async t => {
   const page = await openPage(t);
@@ -3322,6 +3382,25 @@ test('external files drop directly on a sidebar channel or an anchored Alt palet
   assert.equal(await page.locator('[data-staged-file]').count(), 2);
 });
 
+test('an external file dropped on a sidebar thread bypasses the unrelated open draft', async t => {
+  const page = await openPage(t);
+  const response = await page.request.post('/api/v1/channels/notes/threads', { data: { title: 'Client A' } });
+  const thread = await response.json();
+  const input = page.locator('main textarea');
+  await input.fill('Personal draft');
+  const target = '[data-sidebar-thread="' + thread.id + '"]';
+  await dropImage(page, target, { type: 'dragover' });
+  const saved = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/items'));
+  await dropImage(page, target + ' span.truncate');
+  const post = await (await saved).json();
+  assert.equal(post.thread_id, thread.id);
+  assert.equal(post.channel_id, thread.channel_id);
+  assert.equal(post.attachments[0].filename, 'cover.png');
+  assert.equal(post.body, '');
+  assert.equal(await input.inputValue(), 'Personal draft');
+  assert.equal(await page.locator('[data-staged-file]').count(), 0);
+});
+
 test('internal item moves and outgoing files never start external captures', async t => {
   const page = await openPage(t);
   const item = await (await page.request.post('/api/v1/channels/general/items', { data: { body: 'Refile once' } })).json();
@@ -3759,6 +3838,35 @@ async function uploadStudioPad(filename, tag) {
   const source = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body })).json();
   return { source, sampleRate };
 }
+
+test('a region removal or late save leaves a newer sample name intact', { timeout: 15000 }, async t => {
+  const file = 'unfinished-region.wav';
+  const { source } = await uploadStudioPad(file);
+  const page = await openPage(t);
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Audio', exact: true }).click();
+  await page.getByRole('button', { name: 'Open Sample Editor for ' + file }).click();
+  const editor = page.getByRole('dialog', { name: 'Sample Editor' });
+  const save = editor.getByRole('button', { name: 'Save region', exact: true });
+  const name = editor.getByLabel('Region name');
+  await save.click();
+  await name.fill('First take');
+  await save.click();
+  const remove = editor.getByRole('button', { name: 'Remove region First take' });
+  await remove.waitFor();
+  await save.click();
+  await name.fill('Second take');
+  await remove.click();
+  await remove.waitFor({ state: 'detached' });
+  assert.equal(await name.inputValue(), 'Second take');
+  const held = Promise.withResolvers();
+  await page.route('**/items/' + source.id, r => r.request().method() === 'PATCH' ? held.resolve(r) : r.continue());
+  await save.click();
+  const route = await held.promise;
+  await name.fill('Third take');
+  await route.continue();
+  await editor.getByText('Second take', { exact: true }).waitFor();
+  assert.equal(await name.inputValue(), 'Third take');
+});
 
 test('phone Stream keeps both saved cut intervals visible beside Drag Slice for a long filename', async t => {
   const filename = 'North pier rehearsal — microphone number three on the outer breakwater.wav';
@@ -4569,6 +4677,30 @@ test('Tab Dump Back from Everything Grid does not promise a return to its source
     await tile.waitFor();
     await page.waitForURL('**/#lens/everything');
   }
+});
+
+test('Tab Dump exposes touch actions before the first tap and Undo restores the tab', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: true });
+  t.after(() => context.close());
+  const page = await openPage(t, context);
+  const tabs = ['Coast', 'Forest'].map((title, i) => ({ title, url: baseURL + '/touch/' + i }));
+  const result = await page.request.post('/api/v1/channels/general/tab-dumps', { data: { title: 'Touch test', tabs } });
+  const { item } = await result.json();
+  await page.locator(`article[data-item-id="${item.id}"]`).press('Enter');
+  const remove = page.getByRole('button', { name: 'Delete Coast' });
+  for (const width of [390, 720, 1024]) {
+    await page.setViewportSize({ width, height: 750 });
+    await remove.waitFor();
+    assert.ok(await remove.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return button.checkVisibility({ opacityProperty: true }) && button.contains(hit);
+    }), String(width));
+  }
+  await remove.tap();
+  await remove.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Undo', exact: true }).tap();
+  await remove.waitFor();
 });
 
 test('Back restores the live Tab Dump filter, grid, grouping, selection, destination and scroll', async t => {

@@ -35,3 +35,17 @@ export function streamGroups(files: Attachment[]): AttachmentGroup[] {
   }
   return groups;
 }
+
+export function selectAttachmentClick(
+  event: MouseEvent, file: Attachment, scope: Attachment[],
+  toggle?: (file: Attachment) => void,
+  range?: (file: Attachment, scope: Attachment[]) => void,
+  checkbox = false
+) {
+  if (event.shiftKey && range) range(file, scope);
+  else if (toggle && (checkbox || event.metaKey || event.ctrlKey)) toggle(file);
+  else return false;
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
+}

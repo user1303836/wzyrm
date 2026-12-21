@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, focusedThreadItem, historyDirection, isEditableTarget,
+  altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, focusedDrawerRow, focusedThreadItem, formatComboDisplay, normalizeComboString, hasAssignedShortcut, historyDirection, isEditableTarget,
   isEditing, isPlainEnter, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, consumeCaptureEnter
 } from '../src/lib/hotkeys.ts';
 import { isUndoShortcut } from '../src/lib/undo.ts';
@@ -185,4 +185,60 @@ test('macOS Control editing commands stay native while Windows Ctrl+K and Ctrl+F
       assert.ok(matchesHotkey({ ...event, target: button }, combo, true));
     }
   }
+});
+
+test('an explicit shortcut takes precedence over Inspector and hidden Back or Forward aliases', () => {
+  const defaults = defaultHotkeyMap();
+  for (const shiftKey of [false, true]) {
+    const event = key('i', { target: button, shiftKey });
+    const map = mergeHotkeys({ quick_find: shiftKey ? 'Shift+I' : 'I' });
+    assert.equal(hasAssignedShortcut(event, defaults), false);
+    assert.equal(hasAssignedShortcut(event, map), true);
+    assert.equal(matchesHotkey(event, map.quick_find), true);
+  }
+  for (const [direction, alt, mod] of [[-1, 'ArrowLeft', '['], [1, 'ArrowRight', ']']]) {
+    const event = defaults.history_back.startsWith('Mod')
+      ? key(alt, { target: button, altKey: true }) : key(mod, { target: button, metaKey: true });
+    const map = mergeHotkeys({ quick_find: comboFromKeyboardEvent(event) });
+    assert.equal(historyDirection(event, defaults), direction);
+    assert.equal(historyDirection(event, map), null);
+    assert.equal(matchesHotkey(event, map.quick_find), true);
+  }
+});
+
+test('literal plus survives recording, normalization, display, and saved shortcut dispatch', () => {
+  for (const metaKey of [false, true]) {
+    const event = key('+', { target: button, code: 'Equal', shiftKey: true, metaKey });
+    const combo = comboFromKeyboardEvent(event);
+    assert.equal(combo, metaKey ? 'Mod+Plus' : 'Plus');
+    assert.equal(normalizeComboString(metaKey ? 'Mod++' : '+'), combo);
+    const map = mergeHotkeys({ focus_composer: combo });
+    assert.ok(formatComboDisplay(map.focus_composer).endsWith('+'));
+    assert.ok(matchesHotkey(event, map.focus_composer));
+    assert.ok(matchesHotkey({ ...event, shiftKey: false, code: 'NumpadAdd' }, combo));
+    assert.ok(!matchesHotkey({ ...event, key: '=' }, combo));
+  }
+});
+
+test('Shift+Space remains distinct from unmodified Space in the recorder and dispatcher', () => {
+  const event = key(' ', { target: { tagName: 'ARTICLE' }, shiftKey: true });
+  const combo = comboFromKeyboardEvent(event);
+  assert.equal(combo, 'Shift+Space');
+  assert.ok(matchesHotkey(event, combo));
+  assert.ok(!matchesHotkey(event, 'Space'));
+  assert.ok(!matchesHotkey({ ...event, shiftKey: false }, combo));
+});
+
+test('drawer shortcuts identify the focused pinned file, timeline item or empty toolbar', () => {
+  const control = (row, file) => ({ closest: selector => {
+    if (selector.includes('pinned-drawer')) return {};
+    if (selector.includes('data-pinned-file')) return file && { dataset: { pinnedFile: file } };
+    return row && { dataset: row };
+  } });
+  assert.equal(focusedDrawerRow(button), undefined);
+  const pin = focusedDrawerRow(control({ pinnedId: 'wildlife' }, 'photo'));
+  assert.equal(pin.pinned, 'wildlife');
+  assert.equal(pin.attachment, 'photo');
+  assert.equal(focusedDrawerRow(control({ aroundId: 'studio' })).around, 'studio');
+  assert.deepEqual(focusedDrawerRow(control()), { pinned: undefined, around: undefined, attachment: undefined });
 });

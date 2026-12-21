@@ -5,6 +5,7 @@
   import { dismissLayer } from '../lib/layerStack';
   import { onMount, tick, untrack } from 'svelte';
   import type { Attachment, Channel, GridDensity, ImageSignature, Item, SavedViewState, SearchSort, StatusResponse, Tag } from '../lib/types';
+  import { unchangedForm } from '../lib/nameForm';
   import { savedViewState, workspaceState, type QuickFindState, type WorkspaceState } from '../lib/navHistory';
   import { sheetPreferences } from '../lib/contactSheet';
   import {
@@ -57,7 +58,7 @@
     onClose: () => void;
     onSelectChannel: (slug: string) => void | Promise<void>;
     onSelectItem: (item: Item, request: AbortController) => void | Promise<void>;
-    onPinView?: (name: string, query: string, state: SavedViewState) => Promise<void>;
+    onPinView?: (name: string, query: string, state: SavedViewState) => Promise<string>;
   } = $props();
 
   type Action = { label: string; icon: IconName; shortcut?: string; run: (event?: MouseEvent) => void | Promise<void> };
@@ -151,7 +152,10 @@
   const pinQuery = $derived(visual ? '' : search || workspace?.query || '');
   const workspaceFilters = $derived([
     workspace && workspace.typeFilter !== 'all' ? workspace.typeFilter : '',
-    resolveDateFilterParams(workspace?.dateFilter ?? null)?.label
+    resolveDateFilterParams(workspace?.dateFilter ?? null)?.label,
+    pinMode === 'list' && workspace?.library?.filename,
+    pinMode === 'list' && workspace?.library?.extension != null &&
+      (workspace.library.extension ? '.' + workspace.library.extension : 'No extension')
   ].filter(Boolean).join(' · '));
   const devices = $derived.by(() => {
     const names = ['phone', deviceName, ...(recents ?? recentItems).map(it => it.source_device || '')];
@@ -478,6 +482,7 @@
   async function submitView(event: SubmitEvent) {
     event.preventDefault();
     if (busy || !pinQuery || !onPinView) return;
+    const unchanged = unchangedForm(event, () => [pinName, pinQuery, pinMode, pinSort, pinDensity, includeFilters]);
     const name = pinName.trim() || pinQuery.slice(0, 32);
     const executed = rememberedQuery || search;
     busy = true;
@@ -485,15 +490,17 @@
       const base = workspace ?? workspaceState({ kind: 'lens', lens: 'everything' }, 'stream', libraryId);
       const sheet = pinDensity === base.gridDensity ? base.sheet
         : { ...base.sheet, size: sheetPreferences(null, pinDensity).size };
-      await onPinView(name, pinQuery, savedViewState({
+      const message = await onPinView(name, pinQuery, savedViewState({
+        library: includeFilters ? base.library : undefined,
         sheet, filesSort: base.filesSort, viewMode: pinMode, sort: pinSort, gridDensity: pinDensity,
         typeFilter: includeFilters ? base.typeFilter : 'all',
         dateFilter: includeFilters ? base.dateFilter : null
       }));
       rememberSearch(libraryId, executed);
       if (disposed) return;
+      notify(message);
+      if (!unchanged()) return;
       pinning = false;
-      notify(`Saved view "${name}"`);
       input.focus();
     } catch {
       notify('Could not save the view. Try again.');

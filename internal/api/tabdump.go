@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
@@ -325,14 +326,15 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ItemIDs       []string `json:"item_ids"`
-		AttachmentIDs []string `json:"attachment_ids"`
-		Action        string   `json:"action"` // "move" | "tag" | "delete"
-		ChannelSlug   string   `json:"channel_slug"`
-		ChannelID     string   `json:"channel_id"`
-		ClearThread   bool     `json:"clear_thread"`
-		AddTags       []string `json:"add_tags"`
-		RemoveTags    []string `json:"remove_tags"`
+		ItemIDs       []string         `json:"item_ids"`
+		AttachmentIDs []string         `json:"attachment_ids"`
+		Action        string           `json:"action"`
+		ExpectedSeqs  map[string]int64 `json:"expected_seqs"`
+		ChannelSlug   string           `json:"channel_slug"`
+		ChannelID     string           `json:"channel_id"`
+		ClearThread   bool             `json:"clear_thread"`
+		AddTags       []string         `json:"add_tags"`
+		RemoveTags    []string         `json:"remove_tags"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -341,9 +343,9 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	switch action {
-	case "move", "tag", "delete":
+	case "move", "tag", "delete", "delete_if_current":
 	default:
-		writeError(w, http.StatusBadRequest, "action must be move, tag, or delete")
+		writeError(w, http.StatusBadRequest, "action must be move, tag, delete, or delete_if_current")
 		return
 	}
 
@@ -410,6 +412,15 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if action == "delete_if_current" {
+		for _, id := range ids {
+			if req.ExpectedSeqs[id] <= 0 || len(req.ExpectedSeqs) != len(ids) {
+				writeError(w, http.StatusBadRequest, "expected_seqs must contain one revision per item")
+				return
+			}
+		}
+	}
+
 	// Verify per-channel write scope on every target item before mutating any row.
 	items := make([]*model.Item, 0, len(ids))
 	for _, id := range ids {
@@ -425,6 +436,21 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		items = append(items, it)
+	}
+
+	if action == "delete_if_current" {
+		events, err := s.db.SoftDeleteItemsIfCurrent(r.Context(), ids, req.ExpectedSeqs, auth.ActorID, auth.Scopes...)
+		if err != nil {
+			mapDBError(w, err)
+			return
+		}
+		s.publishItemChanges(r.Context(), "", events...)
+		versions := make(map[string]time.Time, len(events))
+		for _, event := range events {
+			versions[event.ItemID] = event.Timestamp
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "affected": len(events), "deletion_versions": versions})
+		return
 	}
 
 	affected := 0

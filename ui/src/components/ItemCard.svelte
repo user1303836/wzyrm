@@ -10,7 +10,7 @@
   import { fromOtherDevice, type DeviceIdentity } from '../lib/transfers';
   import TagInput from './TagInput.svelte';
   import AttachmentTags from './AttachmentTags.svelte';
-  import { streamGroups } from '../lib/feed';
+  import { selectAttachmentClick, streamGroups } from '../lib/feed';
   import { matchedAttachments } from '../lib/tags';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import { fileExtension, formatBytes, formatDuration, formatTimeExact, formatTimeShort } from '../lib/format';
@@ -413,19 +413,12 @@
     setBrowserAttachmentDragData(e, files, workspace);
   }
 
-  function handleImageTileClick(e: MouseEvent, img: Attachment) {
-    if (e.shiftKey && onRangeSelectAttachment) {
-      e.preventDefault();
-      onRangeSelectAttachment(img, images);
-      return;
-    }
-    if ((e.metaKey || e.ctrlKey) && onToggleSelectAttachment) {
-      e.preventDefault();
-      onToggleSelectAttachment(img);
-      return;
-    }
-    onOpenLightbox(img, item);
+  const selectionScope = $derived(groups.flatMap(group => group.files));
+
+  function selectAttachment(e: MouseEvent, file: Attachment, checkbox = false) {
+    return selectAttachmentClick(e, file, selectionScope, onToggleSelectAttachment, onRangeSelectAttachment, checkbox);
   }
+
 </script>
 
 {#snippet tagsFor(file: Attachment, overlay: boolean)}
@@ -855,7 +848,7 @@
               type="button"
               data-preview-id={img.id}
               class:thumbnail-edge={!isSel}
-              onclick={(e) => handleImageTileClick(e, img)}
+              onclick={(e) => { if (!selectAttachment(e, img)) onOpenLightbox(img, item); }}
               class={`w-full block text-left cursor-zoom-in ${intrinsicSvg ? 'relative' : 'absolute inset-0 h-full'}`}
             >
               {#if thumbnail && thumbnail !== failedThumbs[img.id]}
@@ -884,14 +877,7 @@
             <button
               type="button"
               onpointerdown={(e) => e.stopPropagation()}
-              onclick={(e) => {
-                e.stopPropagation();
-                if (e.shiftKey && onRangeSelectAttachment) {
-                  onRangeSelectAttachment(img, images);
-                } else {
-                  onToggleSelectAttachment(img);
-                }
-              }}
+              onclick={(e) => selectAttachment(e, img, true)}
               class={`absolute top-2 left-2 w-[20px] h-[20px] rounded-[5px] border flex items-center justify-center transition cursor-pointer ${
                 isSel
                   ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
@@ -936,10 +922,7 @@
           {#if onToggleSelectAttachment}
             <button
               type="button"
-              onclick={(e) => {
-                e.stopPropagation();
-                onToggleSelectAttachment(vid);
-              }}
+              onclick={(e) => selectAttachment(e, vid, true)}
               class={`absolute top-2 left-2 z-10 w-[20px] h-[20px] rounded-[5px] border flex items-center justify-center transition cursor-pointer ${
                 isSel
                   ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
@@ -1089,7 +1072,7 @@
             auditionActive={auditionActive && firstAudio?.id === aud.id}
             auditionNonce={auditionActive && firstAudio?.id === aud.id ? auditionNonce : 0}
             auditionToggleNonce={auditionActive && firstAudio?.id === aud.id ? auditionToggleNonce : 0}
-            onToggleSelect={onToggleSelectAttachment}
+            onToggleSelect={onToggleSelectAttachment && ((file, e) => selectAttachment(e, file, true))}
             onDownload={onDownloadAttachment}
             {onDragError}
           />
@@ -1114,11 +1097,7 @@
             if (!item._queued) onAttachmentContextMenu?.(e, f, item, openTagEditor);
           }}
           onclick={(e) => {
-            if ((e.metaKey || e.ctrlKey) && onToggleSelectAttachment) {
-              e.preventDefault();
-              onToggleSelectAttachment(f);
-              return;
-            }
+            if (selectAttachment(e, f)) return;
             if (isPDF(f) && !f.source_offline) {
               e.stopPropagation();
               onOpenLightbox(f, item);
@@ -1140,10 +1119,7 @@
             <button
               type="button"
               onpointerdown={(e) => e.stopPropagation()}
-              onclick={(e) => {
-                e.stopPropagation();
-                onToggleSelectAttachment(f);
-              }}
+              onclick={(e) => selectAttachment(e, f, true)}
               class={`w-[18px] h-[18px] rounded-[5px] border flex items-center justify-center shrink-0 transition cursor-pointer ${
                 isSel
                   ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'

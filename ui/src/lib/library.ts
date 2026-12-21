@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store';
+import { isPlainKey } from './hotkeys.ts';
 import type { MusicInfo } from './audioMetadata';
 import type { Attachment, Item, TypeFilter } from './types';
 
@@ -174,4 +175,11 @@ export function createLibraryPager(read: ReadPage, onPage: PageChanged) {
     more: () => { if (!pending) return load(true); },
     retry: () => { if (!pending) return load(failedAppend); }
   };
+}
+
+export function clearLibrarySearch(event: KeyboardEvent, text: string) {
+  if (event.key !== 'Escape' || !text || !isPlainKey(event)) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
 }

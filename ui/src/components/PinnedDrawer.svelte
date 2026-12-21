@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { selectAttachmentClick } from '../lib/feed';
   import { channelLabel } from '../lib/channels';
   import { formatTimeExact } from '../lib/format';
   import { autofocus, focusPanel, rovingList } from '../lib/focus';
@@ -19,6 +20,8 @@
     open,
     channel,
     items,
+    total = null,
+    onMore,
     loading = false,
     error = null,
     selectedIds = new Set<string>(),
@@ -33,12 +36,15 @@
     onUnpin,
     onOpenLightbox,
     onToggleSelectAttachment,
+    onRangeSelectAttachment,
     onDownloadAttachment,
     onDragError
   }: {
     open: boolean;
     channel: Channel | null;
     items: Item[];
+    total?: number | null;
+    onMore?: () => void;
     loading?: boolean;
     error?: string | null;
     selectedIds?: Set<string>;
@@ -53,6 +59,7 @@
     onUnpin: (item: Item) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
+    onRangeSelectAttachment?: (att: Attachment, scope: Attachment[]) => void;
     onDownloadAttachment?: (att: Attachment) => void;
     onDragError?: (msg: string) => void;
   } = $props();
@@ -96,9 +103,9 @@
         <span class="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)] truncate">
           Pinned
         </span>
-        {#if !loading && !error && sortedItems.length}
+        {#if sortedItems.length}
           <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)]">
-            {sortedItems.length}
+            {Math.max(total ?? 0, sortedItems.length)}
           </span>
         {/if}
       </div>
@@ -149,7 +156,7 @@
         </div>
       {:else}
         {#each sortedItems as it (it.id)}
-          <article oncontextmenu={(e) => onItemContextMenu(e, it)} class="group/pin rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] p-2.5 transition space-y-2">
+          <article data-pinned-id={it.id} oncontextmenu={(e) => onItemContextMenu(e, it)} class="group/pin rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] p-2.5 transition space-y-2">
             <div class="flex items-center justify-between gap-2">
               <time class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]"
                 datetime={it.pinned_at || it.created_at} title={formatTimeExact(it.pinned_at || it.created_at)}>
@@ -207,6 +214,7 @@
                   {@const isSel = selectedIds.has(att.id)}
                   <!-- svelte-ignore a11y_no_static_element_interactions -->
                   <div
+                    data-pinned-file={att.id}
                     draggable={!inTauri && !att.source_offline}
                     onpointerenter={() => inTauri && prewarmDragAttachments([att], { eager: true })}
                     onpointerdown={(e) => handleAttachmentPointerDown(e, att)}
@@ -223,10 +231,7 @@
                       <button
                         type="button"
                         onpointerdown={(e) => e.stopPropagation()}
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          onToggleSelectAttachment(att);
-                        }}
+                        onclick={(e) => selectAttachmentClick(e, att, it.attachments ?? [], onToggleSelectAttachment, onRangeSelectAttachment, true)}
                         class={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 transition cursor-pointer ${
                           isSel
                             ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
@@ -244,8 +249,9 @@
                       <button
                         type="button"
                         onclick={(e) => {
-                          if (e.metaKey || e.ctrlKey) onToggleSelectAttachment?.(att);
-                          else onOpenLightbox(att, it);
+                          if (!selectAttachmentClick(e, att, it.attachments ?? [], onToggleSelectAttachment, onRangeSelectAttachment)) {
+                            onOpenLightbox(att, it);
+                          }
                         }}
                         aria-label={`Preview ${att.filename}`}
                         class="w-9 h-9 rounded-sm overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-canvas)] shrink-0 cursor-zoom-in"
@@ -286,6 +292,12 @@
             {/if}
           </article>
         {/each}
+        {#if error}<p class="text-xs text-[var(--status-danger-ink)]" role="alert">{error}</p>{/if}
+        {#if onMore}
+          <button class="header-button w-full justify-center" type="button" disabled={loading} onclick={onMore}>
+            {loading ? 'Loading pins…' : 'Load more pins'}
+          </button>
+        {/if}
       {/if}
     </div>
   </aside>

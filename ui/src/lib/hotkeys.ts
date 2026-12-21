@@ -190,6 +190,7 @@ export function saveHotkeysLocal(map: HotkeyMap): void {
 
 function canonicalKeyName(key: string): string {
   if (key === ' ') return 'Space';
+  if (key === '+') return 'Plus';
   if (key === 'Esc') return 'Escape';
   if (key.length === 1) {
     return key.length === 1 && /[a-z]/i.test(key) ? key.toUpperCase() : key;
@@ -198,7 +199,7 @@ function canonicalKeyName(key: string): string {
 }
 
 export function normalizeComboString(raw: string): string {
-  const parts = raw
+  const parts = raw.trim().replace(/(^|\+)\+$/, '$1Plus')
     .split('+')
     .map((p) => p.trim())
     .filter(Boolean);
@@ -266,7 +267,7 @@ export function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
   if (e.metaKey || e.ctrlKey) parts.push('Mod');
   if (e.altKey) parts.push('Alt');
   if (e.shiftKey) {
-    if (/[a-zA-Z]/.test(k) || k === '?' || k === '.' || k.length > 1) {
+    if (/[a-zA-Z]/.test(k) || k === '?' || k === '.' || k === ' ' || k.length > 1) {
       parts.push('Shift');
     }
   }
@@ -289,6 +290,17 @@ export function isEditing(e: Event): boolean {
   const origin = e.composedPath?.()[0];
   if (origin && origin !== e.target && isEditableTarget(origin)) return true;
   return typeof document !== 'undefined' && document.activeElement !== e.target && isEditableTarget(document.activeElement);
+}
+
+export function focusedDrawerRow(target: EventTarget | null) {
+  const el = target as Element | null;
+  if (!el?.closest?.('[data-wzyrm-part="pinned-drawer"], [data-wzyrm-part="around-time"]')) return;
+  const row = el.closest<HTMLElement>('[data-pinned-id], [data-around-id]');
+  return {
+    pinned: row?.dataset.pinnedId,
+    around: row?.dataset.aroundId,
+    attachment: el.closest<HTMLElement>('[data-pinned-file]')?.dataset.pinnedFile
+  };
 }
 
 export function focusedThreadItem(target: EventTarget | null, parent: Item | null, replies: Item[]) {
@@ -316,9 +328,9 @@ export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = fa
   if (wantMod !== hasMod) return false;
   if (wantAlt !== e.altKey) return false;
 
-  // Special handling for '?' which implies Shift+/ on US keyboards
-  if (wantKey === '?') {
-    if (e.key !== '?') return false;
+  // These symbols may already include Shift, depending on the keyboard layout.
+  if (wantKey === '?' || wantKey === 'Plus') {
+    if (canonicalKeyName(e.key) !== wantKey) return false;
   } else {
     if (wantShift !== e.shiftKey) return false;
     if (canonicalKeyName(eventKey(e)) !== wantKey) return false;
@@ -342,19 +354,24 @@ export function altArrowStep(e: KeyboardEvent, axis: 'horizontal' | 'vertical'):
   return null;
 }
 
+export function hasAssignedShortcut(e: KeyboardEvent, keys: HotkeyMap) {
+  const combo = comboFromKeyboardEvent(e);
+  return !!combo && HOTKEY_DEFS.some(def => keys[def.id] === combo);
+}
+
 export function historyDirection(e: KeyboardEvent, keys: HotkeyMap): -1 | 1 | null {
   if (e.defaultPrevented || isCompositionKey(e) || isEditing(e)) return null;
-  const combo = comboFromKeyboardEvent(e);
-  if (keys.history_back === backCombo && (combo === 'Alt+ArrowLeft' || combo === 'Mod+[')) return -1;
-  if (keys.history_forward === forwardCombo && (combo === 'Alt+ArrowRight' || combo === 'Mod+]')) return 1;
   if (matchesHotkey(e, keys.history_back)) return -1;
   if (matchesHotkey(e, keys.history_forward)) return 1;
+  const combo = comboFromKeyboardEvent(e);
+  if (keys.history_back === backCombo && (combo === 'Alt+ArrowLeft' || combo === 'Mod+[') && !hasAssignedShortcut(e, keys)) return -1;
+  if (keys.history_forward === forwardCombo && (combo === 'Alt+ArrowRight' || combo === 'Mod+]') && !hasAssignedShortcut(e, keys)) return 1;
   return null;
 }
 
 export function formatComboDisplay(combo: string): string {
   if (!combo) return '';
-  const parts = normalizeComboString(combo).split('+');
+  const parts = normalizeComboString(combo).split('+').map(key => key === 'Plus' ? '+' : key);
   if (isMacPlatform) {
     return parts
       .map((p) => {

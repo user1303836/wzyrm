@@ -264,6 +264,7 @@ export interface SavedViewState {
   tile_size?: number;
   group_by_date?: boolean;
   stack_duplicates?: boolean;
+  files_filter?: { filename?: string; extension?: string };
   files_sort?: { key: 'name' | 'kind' | 'size' | 'channel' | 'saved'; dir: 'asc' | 'desc' };
 }
 
@@ -690,7 +691,8 @@ export interface AutoExtractResponse {
 export interface BatchItemsPayload {
   item_ids?: string[];
   attachment_ids?: string[];
-  action: 'move' | 'tag' | 'delete';
+  action: 'move' | 'tag' | 'delete' | 'delete_if_current';
+  expected_seqs?: Record<string, number>;
   channel_slug?: string;
   channel_id?: string;
   clear_thread?: boolean;
@@ -702,6 +704,7 @@ export interface BatchItemsResponse {
   ok: boolean;
   affected: number;
   affected_items?: number;
+  deletion_versions?: Record<string, string>;
 }
 
 export interface AttachmentLocationResponse {

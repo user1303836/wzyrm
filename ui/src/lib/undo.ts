@@ -21,6 +21,10 @@ export class UndoStack {
     this.actions = this.actions.filter(action => !action.key?.startsWith(prefix));
   }
 
+  dismiss(action: UndoAction) {
+    this.actions = this.actions.filter(entry => entry !== action);
+  }
+
   clear() {
     this.actions = [];
   }
@@ -30,7 +34,7 @@ export class UndoStack {
     this.busy = true;
     try {
       await action.run();
-      this.actions = this.actions.filter(entry => entry !== action);
+      this.dismiss(action);
       return true;
     } finally {
       this.busy = false;
@@ -58,5 +62,25 @@ export function priorRoute(item: Item) {
   return {
     ...(moved ? priorLocation({ channel_id: rule.original_channel_id, expires_at: rule.original_expires_at }) : {}),
     remove_rule_tags: rule.added_tags
+  };
+}
+
+export function conditionalDelete(items: Pick<Item, 'id' | 'seq'>[]) {
+  return {
+    action: 'delete_if_current' as const,
+    item_ids: items.map(item => item.id),
+    expected_seqs: Object.fromEntries(items.map(item => [item.id, item.seq]))
+  };
+}
+
+export function tabRestore(ids: string[], versions: Record<string, string> | undefined) {
+  const pending = new Map(ids.map(id => [id, versions?.[id]]));
+  let skipped = 0;
+  return async (restore: (id: string, version: string) => Promise<boolean>) => {
+    for (const [id, version] of pending) {
+      if (!version || !await restore(id, version)) skipped++;
+      pending.delete(id);
+    }
+    return skipped;
   };
 }

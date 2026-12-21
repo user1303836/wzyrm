@@ -2,7 +2,7 @@
   import { isPlainKey } from '../lib/hotkeys';
   import { tick } from 'svelte';
   import { fetchLibraryPage } from '../lib/api';
-  import { createLibraryPager, type LibraryScope, type PageChanged } from '../lib/library';
+  import { clearLibrarySearch, createLibraryPager, type LibraryScope, type PageChanged } from '../lib/library';
   import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import {
     extensionFilters, fileColumns, fileOrder, fileRows, nextFileSort, previewKind,
@@ -56,7 +56,10 @@
   let expanded = $state('');
   let anchor = '';
   let rangeBase: Attachment[] | undefined;
-  const filters = $derived($pager.page ? extensionFilters($pager.page, extension) : []);
+  let filters = $state.raw<ReturnType<typeof extensionFilters>>([]);
+  $effect.pre(() => {
+    if ($pager.page) filters = extensionFilters($pager.page, extension);
+  });
   const rows = $derived(fileRows($pager.page));
   const visible = $derived(rows.map(row => row.file));
   const checked = $derived(visible.filter(file => selectedIds.has(file.id)).length);
@@ -74,6 +77,13 @@
 
   $effect(() => {
     if (expanded && !preview) expanded = '';
+  });
+
+  $effect.pre(() => {
+    if (!selectedIds.size) {
+      anchor = '';
+      rangeBase = undefined;
+    }
   });
 
   function sortBy(column: FileColumn) {
@@ -201,10 +211,13 @@
         <Icon name="search" size={14} />
         <input type="search" aria-label="Search filenames" placeholder="Search filenames" bind:value={filename}
           onkeydown={e => {
-            if (isPlainKey(e) && e.key === 'ArrowDown') {
+            if (clearLibrarySearch(e, filename)) filename = '';
+            else if (isPlainKey(e) && e.key === 'ArrowDown') {
               e.preventDefault();
-              pager.whenReady(() => {
-                if (document.activeElement === e.target && rows.length) reveal(rows[0].file);
+              const search = filename;
+              pager.whenReady(async () => {
+                await tick();
+                if (document.activeElement === e.target && filename === search && rows.length) reveal(rows[0].file);
               });
             }
           }} />

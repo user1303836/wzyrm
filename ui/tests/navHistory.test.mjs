@@ -358,3 +358,16 @@ test('Quiet Mode follows the first visible file within a multi-file capture duri
     assert.equal(viewport.scrollTop, 480);
   }
 });
+
+test('Files views round trip filename, specific or missing extensions, and never page depth', () => {
+  const files = workspaceState({ kind: 'lens', lens: 'file' });
+  for (const extension of ['txt', '', null]) {
+    const saved = savedViewState({ ...files, library: { rows: 200, filename: ' rocket ', extension } });
+    const view_state = JSON.parse(JSON.stringify(saved));
+    assert.deepEqual(workspaceState({ kind: 'view', view: { view_state } }).library,
+      { rows: 0, filename: 'rocket', ...(extension != null && { extension }) });
+  }
+  assert.equal(savedViewState({ ...files, library: { rows: 10, filename: '', extension: null } }).files_filter, undefined);
+  assert.equal(savedViewState({ ...files, viewMode: 'grid', library: { rows: 10, extension: 'txt' } }).files_filter, undefined);
+  assert.equal(savedViewState({ ...files, library: { rows: 10, extension: '' } }).files_filter.extension, '');
+});

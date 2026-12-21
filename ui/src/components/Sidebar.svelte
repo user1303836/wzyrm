@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { autofocus, escape, focusNearest, focusPanel, navigationKey, overlayDrag, restoreFocus, rovingList, showDialog } from '../lib/focus';
   import { openContextMenu, type ContextMenuEntry, type ContextMenuAction } from '../lib/contextMenu';
+  import { nameForm, submitName, unchangedForm } from '../lib/nameForm';
   import { channelLabel } from '../lib/channels';
   import { isMergeableChannel, pruneChannelSelection, updateChannelSelection } from '../lib/channelMerge';
   import { dropChannel, stepChannel, type ChannelGroup, type ChannelMove } from '../lib/channelOrder';
@@ -74,7 +75,7 @@
     onOpenSettings: () => void;
     trashCount: number;
     onOpenTrash: () => void;
-    onCreateChannel: (name: string, icon: string, categoryId: string | null) => Promise<void>;
+    onCreateChannel: (name: string, icon: string, categoryId: string | null) => Promise<string>;
     onCreateCategory: (name: string) => Promise<void>;
     onToggleCategory: (cat: Category) => Promise<void>;
     onRenameCategory: (cat: Category, name: string) => Promise<void>;
@@ -82,7 +83,7 @@
     onDeleteView?: (view: SavedView) => Promise<void>;
     onDropItemOnChannel: (itemId: string, channelSlug: string) => Promise<void>;
     onDropItemsOnChannel?: (itemIds: string[], channelSlug: string) => Promise<void>;
-    onDropFilesOnChannel: (files: File[], channelId: string) => void;
+    onDropFilesOnChannel: (files: File[], channelId: string, threadId?: string) => void;
     onRenameChannel?: (channel: Channel, newName: string) => Promise<void>;
     onReorder: (move: ChannelMove) => void;
     onMergeChannels?: (channels: Channel[]) => void;
@@ -104,11 +105,9 @@
     return focusPanel(rail).destroy;
   });
 
-  let showNewChannel = $state(false);
-  let newChanName = $state('');
+  let channelForm = $state<ReturnType<typeof nameForm>>();
   let newChanCategory = $state<string>('');
-  let showNewCategory = $state(false);
-  let newCatName = $state('');
+  let categoryForm = $state<ReturnType<typeof nameForm>>();
   let tagsExpanded = $state(false);
   let renaming = $state<Channel | Category | null>(null);
   let renameDraft = $state('');
@@ -151,7 +150,7 @@
   }
 
   function editView(view: SavedView) {
-    editingView = view;
+    editingView = { ...view };
     viewName = view.name;
     viewQuery = view.query;
   }
@@ -160,24 +159,24 @@
     e.preventDefault();
     const view = editingView;
     if (!view || !viewName.trim() || !viewQuery.trim() || savingView) return;
+    const unchanged = unchangedForm(e, () => [viewName, viewQuery]);
+    const name = viewName.trim(), query = viewQuery.trim();
     savingView = true;
     try {
-      const saved = await onEditView(view, viewName.trim(), viewQuery.trim());
-      if (saved && view === editingView) editingView = null;
+      const saved = await onEditView(view, name, query);
+      if (saved && view === editingView) editingView = unchanged() ? null : { ...view, name, query };
     } finally {
       savingView = false;
     }
   }
 
   function cancelChannel() {
-    showNewChannel = false;
-    newChanName = '';
+    channelForm = undefined;
     newChanCategory = '';
   }
 
   function cancelCategory() {
-    showNewCategory = false;
-    newCatName = '';
+    categoryForm = undefined;
   }
 
   let prefs = $state.raw(sidebarPrefs(null));
@@ -477,18 +476,21 @@
 
   async function submitChannel(e: SubmitEvent) {
     e.preventDefault();
-    const name = newChanName.trim();
-    if (!name) return;
-    await onCreateChannel(name, '', newChanCategory || null);
+    const form = channelForm;
+    if (!form) return;
+    const library = libraryId;
+    const element = e.currentTarget as HTMLFormElement;
+    const created = await submitName(form, name => onCreateChannel(name, '', newChanCategory || null));
+    if (!created || form !== channelForm || library !== libraryId) return;
+    const focused = element.contains(document.activeElement) || document.activeElement === document.body;
     cancelChannel();
+    if (focused) onSelect({ kind: 'channel', slug: created.result });
   }
 
   async function submitCategory(e: SubmitEvent) {
     e.preventDefault();
-    const name = newCatName.trim();
-    if (!name) return;
-    await onCreateCategory(name);
-    cancelCategory();
+    const form = categoryForm;
+    if (form && await submitName(form, onCreateCategory) && form === categoryForm) cancelCategory();
   }
 
   onMount(() => {
@@ -527,14 +529,17 @@
     }
   }
 
+  function dropFiles(e: DragEvent, channel: Channel, threadId?: string) {
+    if (!e.dataTransfer?.files.length || shouldIgnoreFileDrop(e)) return false;
+    e.preventDefault();
+    onDropFilesOnChannel(Array.from(e.dataTransfer.files), channel.id, threadId);
+    return true;
+  }
+
   async function handleChannelDrop(e: DragEvent, channel: Channel, group?: ChannelGroup) {
     dragOverSlug = null;
     if (group && e.dataTransfer?.types.includes(channelMime)) return reorderTarget(e, group, channel);
-    if (e.dataTransfer?.files.length && !shouldIgnoreFileDrop(e)) {
-      e.preventDefault();
-      onDropFilesOnChannel(Array.from(e.dataTransfer.files), channel.id);
-      return;
-    }
+    if (dropFiles(e, channel)) return;
     const { slug } = channel;
     const rawMulti = e.dataTransfer?.getData('application/x-wzyrm-items');
     if (rawMulti) {
@@ -615,6 +620,8 @@
       class:related={pointerDrag.hoveredSlug === ch.slug}>
       {#each ch.threads as th (th.id)}
         <button type="button" data-sidebar-thread={th.id} data-thread-drop-id={th.id}
+          class:file-target={draggingFiles}
+          ondrop={(event) => dropFiles(event, ch, th.id)}
           data-channel-drop-id={ch.id} data-drop-label={th.title} aria-current={isChannelActive(ch.slug, th.id) ? 'page' : undefined}
           onclick={() => { clearChannelSelection(); onSelect({ kind: 'channel', slug: ch.slug, threadId: th.id }); onCloseMobile(); }}
           class={`w-full h-[26px] px-2 rounded-md text-[12px] flex items-center justify-between gap-2 cursor-pointer ${
@@ -676,6 +683,9 @@
   bind:this={rail}
   inert={mobile && !mobileOpen}
   tabindex="-1"
+  role={mobile && mobileOpen ? 'dialog' : undefined}
+  aria-modal={mobile && mobileOpen ? true : undefined}
+  aria-label="Channels"
   data-wzyrm-part="rail"
   class:dragging={dragging || !!moving}
   style:--sidebar-width={`${prefs.width}px`}
@@ -828,8 +838,9 @@
           <button
             type="button"
             onclick={() => {
-              showNewCategory = !showNewCategory;
-              if (showNewCategory) showNewChannel = false;
+              cancelChannel();
+              if (categoryForm) cancelCategory();
+              else categoryForm = nameForm();
             }}
             class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
             data-tip
@@ -840,8 +851,9 @@
           <button
             type="button"
             onclick={() => {
-              showNewChannel = !showNewChannel;
-              if (showNewChannel) showNewCategory = false;
+              cancelCategory();
+              if (channelForm) cancelChannel();
+              else channelForm = nameForm();
             }}
             class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
             data-tip
@@ -877,11 +889,13 @@
         </div>
       {/if}
 
-      {#if showNewChannel}
+      {#if channelForm}
         <form use:restoreFocus use:escape={cancelChannel} onsubmit={submitChannel} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
           <input
             use:autofocus
-            bind:value={newChanName}
+            bind:value={channelForm.name}
+            readonly={channelForm.busy}
+            aria-label="Channel name"
             placeholder="channel-name"
             required
             class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)]"
@@ -889,6 +903,7 @@
           {#if categories.length > 0}
             <select
               bind:value={newChanCategory}
+              disabled={channelForm.busy}
               class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11px] text-[var(--ink-secondary)] outline-none"
             >
               <option value="">No category</option>
@@ -897,6 +912,7 @@
               {/each}
             </select>
           {/if}
+          {#if channelForm.error}<p role="alert" class="text-xs text-[var(--status-danger-ink)]">{channelForm.error}</p>{/if}
           <div class="flex justify-end gap-1.5">
             <button
               type="button"
@@ -907,6 +923,7 @@
             </button>
             <button
               type="submit"
+              disabled={channelForm.busy || !channelForm.name.trim()}
               class="text-[11px] px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
             >
               Add
@@ -915,15 +932,18 @@
         </form>
       {/if}
 
-      {#if showNewCategory}
+      {#if categoryForm}
         <form use:restoreFocus use:escape={cancelCategory} onsubmit={submitCategory} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
           <input
             use:autofocus
-            bind:value={newCatName}
+            bind:value={categoryForm.name}
+            readonly={categoryForm.busy}
+            aria-label="Category name"
             placeholder="Category name"
             required
             class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)]"
           />
+          {#if categoryForm.error}<p role="alert" class="text-xs text-[var(--status-danger-ink)]">{categoryForm.error}</p>{/if}
           <div class="flex justify-end gap-1.5">
             <button
               type="button"
@@ -934,6 +954,7 @@
             </button>
             <button
               type="submit"
+              disabled={categoryForm.busy || !categoryForm.name.trim()}
               class="text-[11px] px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
             >
               Create
@@ -1260,7 +1281,7 @@
   .thread-list.related { border-color: var(--accent); }
   .thread-list.related button { color: var(--ink-primary); background: var(--accent-soft); }
   .thread-add { display: none; }
-  .nav-row.drop, [data-sidebar-thread]:global([data-workspace-drop-active]), button:global([data-shelf-destination]) {
+  .nav-row.drop, .file-target:hover, [data-sidebar-thread]:global([data-workspace-drop-active]), button:global([data-shelf-destination]) {
     background: var(--accent-soft);
     color: var(--ink-primary);
     outline: 1px solid var(--accent);

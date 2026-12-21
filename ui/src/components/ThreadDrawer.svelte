@@ -19,6 +19,8 @@
     threadId,
     draft,
     replies,
+    onOlder,
+    onNewer,
     loading = false,
     error = null,
     sending,
@@ -51,6 +53,7 @@
     onRemoveAttachmentTag,
     onRetryMedia,
     onToggleSelectAttachment,
+    onRangeSelectAttachment,
     onDownloadAttachment,
     onMoveItem,
     onItemContextMenu,
@@ -61,6 +64,8 @@
     threadId?: string | null;
     draft: Draft | null;
     replies: Item[];
+    onOlder?: () => void;
+    onNewer?: () => void;
     loading?: boolean;
     error?: string | null;
     sending: boolean;
@@ -93,6 +98,7 @@
     onRemoveAttachmentTag: (item: Item, file: Attachment, tag: string) => void;
     onRetryMedia?: (item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
+    onRangeSelectAttachment?: (att: Attachment, scope: Attachment[]) => void;
     onDownloadAttachment?: (att: Attachment) => void;
     onMoveItem?: (itemId: string, targetChannelSlug: string) => void | Promise<void>;
     onItemContextMenu?: (e: MouseEvent, item: Item, triggerEditTags?: () => void) => void;
@@ -201,6 +207,7 @@
             {onRemoveAttachmentTag}
             {onRetryMedia}
             {onToggleSelectAttachment}
+            {onRangeSelectAttachment}
             {onDownloadAttachment}
             {onMoveItem}
             {onItemContextMenu}
@@ -236,6 +243,11 @@
             No replies yet.
           </div>
         {:else}
+          {#if error}<p class="text-xs text-[var(--status-danger-ink)]" role="alert">{error}</p>{/if}
+          {#if onOlder}
+            <button class="header-button w-full justify-center" type="button" disabled={loading}
+              onclick={() => { replyScroll.release(); onOlder?.(); }}>Load earlier replies</button>
+          {/if}
           {#each replies as r (r.id)}
             <ItemCard
               item={r}
@@ -265,6 +277,7 @@
               {onRemoveAttachmentTag}
               {onRetryMedia}
               {onToggleSelectAttachment}
+              {onRangeSelectAttachment}
               {onDownloadAttachment}
               {onMoveItem}
               {onItemContextMenu}
@@ -272,6 +285,10 @@
               {onDragError}
             />
           {/each}
+          {#if onNewer}
+            <button class="header-button w-full justify-center" type="button" disabled={loading}
+              onclick={() => { replyScroll.release(); onNewer?.(); }}>Load newer replies</button>
+          {/if}
         {/if}
       </div>
     </div>
