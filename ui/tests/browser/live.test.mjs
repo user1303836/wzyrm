@@ -4477,6 +4477,48 @@ test('an inherited hub pin has an explicit channel action and an independent dev
   assert.equal(await hasPin(), false);
 });
 
+test('routing rule writes outrun stale lists, preserve new drafts and report failed removal', async t => {
+  const page = await openPage(t);
+  const past = Promise.withResolvers(), send = Promise.withResolvers();
+  let creates = 0;
+  await page.route('**/api/v1/rules', async route => {
+    if (route.request().method() === 'GET') {
+      const response = await route.fetch();
+      past.resolve(() => route.fulfill({ response }));
+    } else {
+      creates++;
+      await send.promise;
+      await route.continue();
+    }
+  });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await settings.getByRole('button', { name: 'Rules', exact: true }).click();
+  const name = settings.getByPlaceholder(/^Rule name/);
+  const text = settings.getByPlaceholder(/^Text contains/);
+  const tags = settings.getByPlaceholder(/^Add tags/);
+  await name.fill('Keep quotes');
+  await text.fill('lake');
+  await tags.fill('atlas');
+  await tags.press('Enter');
+  await tags.press('Enter');
+  await name.fill('Next rule');
+  await text.fill('mountain');
+  await tags.fill('journey');
+  send.resolve();
+  const remove = settings.getByRole('button', { name: 'Delete rule Keep quotes' });
+  await remove.waitFor();
+  await (await past.promise)();
+  await settings.getByRole('button', { name: 'Create Rule' }).waitFor();
+  assert.equal(creates, 1);
+  assert.deepEqual(await Promise.all([name, text, tags].map(el => el.inputValue())), ['Next rule', 'mountain', 'journey']);
+  await page.route('**/api/v1/rules/*', route => route.fulfill({ status: 503 }), { times: 1 });
+  await remove.click();
+  await settings.getByRole('alert').filter({ hasText: 'Routing may still be active' }).waitFor();
+  await remove.click();
+  await remove.waitFor({ state: 'detached' });
+});
+
 test('Settings refuses to save a routing rule that would never match', async t => {
   const page = await openPage(t);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();

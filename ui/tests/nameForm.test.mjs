@@ -51,3 +51,14 @@ test('saved view edits omit unchanged fields to preserve another window’s edit
   assert.deepEqual(savedViewPatch(view, 'Recordings', 'field spring'), { query: 'field spring' });
   assert.deepEqual(savedViewPatch(view, 'Recordings', 'field'), {});
 });
+
+test('a routing rule save preserves the next condition, destination or tags', () => {
+  const fields = ['Quote', '', 'note', '', '', 'lake', 'notes', 'atlas'];
+  const unchanged = unchangedForm({ currentTarget: { isConnected: true } }, () => [...fields]);
+  for (const index of [0, 5, 6, 7]) {
+    const previous = fields[index];
+    fields[index] = 'next';
+    assert.ok(!unchanged());
+    fields[index] = previous;
+  }
+});

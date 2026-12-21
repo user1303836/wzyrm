@@ -3296,6 +3296,7 @@
     try {
       // Only live changes supersede a pending snapshot. The offline cache can arrive first.
       const viewsAtStart = viewRevision;
+      const rulesAtStart = routingRules;
       const boot = retryDelays?.length
         ? await retryTransient(() => fetchBootstrap(signal), {
             delaysMs: retryDelays,
@@ -3319,7 +3320,7 @@
       replaceChannels(boot.channels, { syncCaches: initial });
       if (initial && activeLibraryId) void shelf.syncChannels(currentChannels).catch(() => {});
       if (viewRevision === viewsAtStart) replaceSavedViews(boot.saved_views ?? boot.views ?? []);
-      routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
+      if (initial || routingRules === rulesAtStart) routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
       serverInfo = boot.server_info;
       if (boot.custom_themes) {
         await reconcileCustomThemes(boot.custom_themes, false);
