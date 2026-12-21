@@ -364,6 +364,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/items/{id}/text", s.handleItemText)
 	s.mux.HandleFunc("GET /api/v1/items/{id}/around", s.handleListItemsAround)
 	s.mux.HandleFunc("PATCH /api/v1/items/{id}", s.handleUpdateItem)
+	s.mux.HandleFunc("PATCH /api/v1/items/{id}/at/{seq}", s.handleUpdateItem)
 	s.mux.HandleFunc("DELETE /api/v1/items/{id}", s.handleDeleteItem)
 	s.mux.HandleFunc("POST /api/v1/items/{id}/tags", s.handleModifyItemTags)
 	s.mux.HandleFunc("POST /api/v1/attachments/{id}/tags", s.handleModifyAttachmentTags)

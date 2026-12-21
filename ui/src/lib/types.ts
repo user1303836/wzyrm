@@ -690,7 +690,8 @@ export interface AutoExtractResponse {
 export interface BatchItemsPayload {
   item_ids?: string[];
   attachment_ids?: string[];
-  action: 'move' | 'tag' | 'delete';
+  action: 'move' | 'tag' | 'delete' | 'delete_if_current';
+  expected_seqs?: Record<string, number>;
   channel_slug?: string;
   channel_id?: string;
   clear_thread?: boolean;

@@ -21,6 +21,10 @@ export class UndoStack {
     this.actions = this.actions.filter(action => !action.key?.startsWith(prefix));
   }
 
+  dismiss(action: UndoAction) {
+    this.actions = this.actions.filter(entry => entry !== action);
+  }
+
   clear() {
     this.actions = [];
   }
@@ -30,7 +34,7 @@ export class UndoStack {
     this.busy = true;
     try {
       await action.run();
-      this.actions = this.actions.filter(entry => entry !== action);
+      this.dismiss(action);
       return true;
     } finally {
       this.busy = false;
@@ -58,5 +62,13 @@ export function priorRoute(item: Item) {
   return {
     ...(moved ? priorLocation({ channel_id: rule.original_channel_id, expires_at: rule.original_expires_at }) : {}),
     remove_rule_tags: rule.added_tags
+  };
+}
+
+export function undoCopies(copies: Pick<Item, 'id' | 'seq'>[]) {
+  return {
+    action: 'delete_if_current' as const,
+    item_ids: copies.map(copy => copy.id),
+    expected_seqs: Object.fromEntries(copies.map(copy => [copy.id, copy.seq]))
   };
 }

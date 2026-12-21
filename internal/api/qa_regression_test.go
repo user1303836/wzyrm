@@ -793,3 +793,44 @@ func TestUploadCompletionIsRetryableAfterDisconnect(t *testing.T) {
 		t.Fatalf("completion retry failed: %d %s", retry.Code, retry.Body)
 	}
 }
+
+func TestConditionalUndoPreservesNewerMovesAndEdits(t *testing.T) {
+	srv, database := newTestServer(t)
+	h := srv.Handler()
+	request := func(method, path, body string, status int) model.Item {
+		t.Helper()
+		res := doReq(h, method, "/api/v1/items"+path, strings.NewReader(body), map[string]string{"Content-Type": "application/json"})
+		if res.Code != status {
+			t.Fatalf("%s %s got %d, want %d: %s", method, path, res.Code, status, res.Body.String())
+		}
+		var item model.Item
+		if err := json.Unmarshal(res.Body.Bytes(), &item); err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	a := request("POST", "", `{"channel_slug":"general","body":"first copy"}`, 201)
+	b := request("POST", "", `{"channel_slug":"general","body":"second copy"}`, 201)
+	moved := request("PATCH", "/"+a.ID, `{"channel_slug":"notes"}`, 200)
+	path := fmt.Sprintf("/%s/at/%d", a.ID, moved.Seq)
+	request("PATCH", "/"+a.ID+"/at/0", `{"channel_slug":"general"}`, 400)
+	latest := request("PATCH", "/"+a.ID, `{"channel_slug":"inspo"}`, 200)
+	request("PATCH", path, `{"channel_slug":"general"}`, 409)
+	if got, err := database.GetItem(t.Context(), a.ID); err != nil || got.ChannelSlug != "inspo" {
+		t.Fatalf("stale move changed item: %+v, %v", got, err)
+	}
+	restored := request("PATCH", fmt.Sprintf("/%s/at/%d", a.ID, latest.Seq), `{"channel_slug":"general"}`, 200)
+	edited := request("PATCH", "/"+b.ID, `{"body":"edited elsewhere"}`, 200)
+	batch := func(seq int64) string {
+		return fmt.Sprintf(`{"action":"delete_if_current","item_ids":[%q,%q],"expected_seqs":{%q:%d,%q:%d}}`, a.ID, b.ID, a.ID, restored.Seq, b.ID, seq)
+	}
+	request("POST", "/batch", batch(0), 400)
+	request("POST", "/batch", batch(b.Seq), 409)
+	for _, want := range []model.Item{restored, edited} {
+		if got, err := database.GetItem(t.Context(), want.ID); err != nil || got.Body != want.Body || got.Seq != want.Seq {
+			t.Fatalf("partial or stale undo: %+v, %v", got, err)
+		}
+	}
+	request("POST", "/batch", batch(edited.Seq), 200)
+	request("POST", "/batch", batch(edited.Seq), 409)
+}

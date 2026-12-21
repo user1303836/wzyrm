@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { UndoStack, isUndoShortcut, priorLocation, priorRoute } from '../src/lib/undo.ts';
-import { deleteAttachment, deleteItem, purgeTrash, restoreDeleted } from '../src/lib/api.ts';
+import { UndoStack, isUndoShortcut, priorLocation, priorRoute, undoCopies } from '../src/lib/undo.ts';
+import { deleteAttachment, deleteItem, purgeTrash, restoreDeleted, updateItem, batchItems } from '../src/lib/api.ts';
 
 test('post and attachment undo carry the exact deletion timestamp returned by the hub', async t => {
   const deleted_at = '2026-12-21T17:00:01.123456789Z';
@@ -99,4 +99,33 @@ test('undo restores the original thread and deadline and only removes rule tags'
   });
   assert.deepEqual(priorRoute({ channel_id: 'scratch', routing_applied: rule }), { remove_rule_tags: ['auto'] });
   assert.equal(priorRoute({}), undefined);
+});
+
+test('move and copy Undo send the exact returned revisions without a destructive fallback', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    requests.push([new URL(path, 'http://localhost').pathname, JSON.parse(options.body)]);
+    return Response.json({ error: 'changed' }, { status: 409 });
+  });
+  const back = priorLocation({ channel_id: 'home', thread_id: 'old' });
+  await assert.rejects(updateItem('moved', back, 93), { status: 409 });
+  await assert.rejects(updateItem('moved', back, 0), /revision/);
+  const copies = [{ id: 'first', seq: 71 }, { id: 'second', seq: 72 }];
+  const removal = undoCopies(copies);
+  copies[1].seq++;
+  await assert.rejects(batchItems(removal), { status: 409 });
+  assert.deepEqual(requests, [
+    ['/api/v1/items/moved/at/93', back],
+    ['/api/v1/items/batch', { action: 'delete_if_current', item_ids: ['first', 'second'], expected_seqs: { first: 71, second: 72 } }]
+  ]);
+});
+
+test('dismissing a stale Undo leaves earlier actions for the same item available', () => {
+  const stack = new UndoStack();
+  const first = { key: 'revision:post', run: async () => {} };
+  const second = { ...first };
+  stack.push(first);
+  stack.push(second);
+  stack.dismiss(second);
+  assert.equal(stack.current, first);
 });

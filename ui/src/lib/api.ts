@@ -1210,9 +1210,12 @@ export async function updateItem(
     remove_rule_tags: string[];
     add_ref_ids: string[];
     metadata_patch: Record<string, unknown>;
-  }>
+  }>,
+  atSeq?: number
 ): Promise<Item> {
-  return reqJSON<Item>(`/api/v1/items/${encodeURIComponent(id)}`, {
+  if (atSeq !== undefined && (!Number.isSafeInteger(atSeq) || atSeq < 1)) throw new Error('Missing item revision.');
+  const suffix = atSeq === undefined ? '' : '/at/' + atSeq;
+  return reqJSON<Item>(`/api/v1/items/${encodeURIComponent(id)}${suffix}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch)

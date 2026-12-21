@@ -1174,7 +1174,16 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 		targetChannelID = &targetCh.ID
 	}
 
+	var expectedSeq int64
+	if raw := r.PathValue("seq"); raw != "" {
+		expectedSeq, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || expectedSeq <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid item revision")
+			return
+		}
+	}
 	updated, events, err := s.db.UpdateItem(r.Context(), itemID, db.UpdateItemInput{
+		ExpectedSeq:    expectedSeq,
 		Body:           req.Body,
 		ExpectedBody:   req.ExpectedBody,
 		Pinned:         req.Pinned,

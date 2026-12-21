@@ -15,7 +15,7 @@
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
   import { canPreviewWithSpace, createSpacePreview } from './lib/lightboxPeek';
   import TrashView from './components/TrashView.svelte';
-  import { UndoStack, priorLocation, priorRoute, isUndoShortcut, type UndoAction } from './lib/undo';
+  import { UndoStack, priorLocation, priorRoute, undoCopies, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
     createNavHistory, navFromHash, sameWorkspace, savedViewState, workspaceQuery, workspaceState,
     type NavSnapshot, type QuickFindState, type TabDumpHistory, type WorkspaceState
@@ -1118,6 +1118,10 @@
       if (await undo.undo(action) && revision === connectionRevision && !toast) showToast('Undone');
     } catch (err) {
       if (revision !== connectionRevision) return;
+      if (err instanceof HttpError && err.status === 409 && action.key?.startsWith('revision:')) {
+        undo.dismiss(action);
+        return showToast('The item changed. Nothing was undone.');
+      }
       if (err instanceof HttpError && err.status === 404 && action.key) undo.forget(action.key);
       showToast(err instanceof Error ? err.message : 'Could not undo this change.');
     }
@@ -1225,24 +1229,24 @@
     } catch { showToast('Could not delete post'); }
   }
 
-  async function patchAndRefresh(id: string, patch: Parameters<typeof updateItem>[1]) {
+  async function patchAndRefresh(id: string, patch: Parameters<typeof updateItem>[1], atSeq?: number) {
     const revision = connectionRevision;
-    const updated = await updateItem(id, patch);
+    const updated = await updateItem(id, patch, atSeq);
     if (revision !== connectionRevision) return;
     upsertLocalItem(updated);
     if (activeReplyParent?.id === id) activeReplyParent = updated;
     scheduleTabDumpRefresh();
     arenaViewRef?.refresh();
     refreshLive(null);
+    return updated;
   }
 
   async function keepItem(item: Item) {
     if (!item.expires_at) return;
-    const revision = connectionRevision;
     const expires_at = item.expires_at;
     try {
-      await patchAndRefresh(item.id, { clear_expiry: true });
-      if (revision === connectionRevision) offerUndo('Kept permanently', () => patchAndRefresh(item.id, { expires_at }));
+      const kept = await patchAndRefresh(item.id, { clear_expiry: true });
+      if (kept) offerUndo('Kept permanently', () => patchAndRefresh(item.id, { expires_at }, kept.seq ?? 0), 'revision:' + item.id);
     } catch { showToast('Could not keep this post'); }
   }
 
@@ -1258,10 +1262,10 @@
     if (item.metadata?.derived_kind === 'video_clip' && item.attachments?.some(file => file.kind === 'video')) {
       const id = item.id;
       const action = {
-        key: 'clip:' + id,
+        key: 'revision:clip:' + id,
         run: async () => {
           const revision = connectionRevision;
-          await deleteItem(id);
+          await batchItems(undoCopies([item]));
           if (revision !== connectionRevision) return;
           handleItemRemoved(id);
           scheduleTrashRefresh();
@@ -1289,7 +1293,7 @@
     for (const item of posts) {
       const patch = priorRoute(item);
       if (!patch) continue;
-      const action = { run: () => patchAndRefresh(item.id, patch) };
+      const action = { key: 'revision:' + item.id, run: () => patchAndRefresh(item.id, patch, item.seq ?? 0) };
       undo.push(action);
       routes.set(item.id, action);
     }
@@ -1962,8 +1966,8 @@
         ?? threadReplies.find((x) => x.id === itemId) ?? await fetchItem(itemId);
       if (revision !== connectionRevision || (existing.channel_slug === targetSlug && !existing.thread_id)) return;
       const back = priorLocation(existing);
-      await patchAndRefresh(itemId, { channel_slug: targetSlug, clear_thread: true });
-      if (revision === connectionRevision) offerUndo(`Moved to ${channelLabel(targetSlug)}`, () => patchAndRefresh(itemId, back));
+      const moved = await patchAndRefresh(itemId, { channel_slug: targetSlug, clear_thread: true });
+      if (moved) offerUndo(`Moved to ${channelLabel(targetSlug)}`, () => patchAndRefresh(itemId, back, moved.seq ?? 0), 'revision:' + itemId);
     } catch {
       showToast('Move failed');
     }
@@ -2110,15 +2114,16 @@
       for (const copy of copies) receiveCopy(copy);
       refreshLive(null);
       if (target.kind === 'drawer') refreshLive(target.parentId);
-      const ids = copies.map(copy => copy.id);
+      const removal = undoCopies(copies);
+      const ids = removal.item_ids;
       offerUndo('Added ' + ids.length + (ids.length === 1 ? ' item to ' : ' items to ') + label, async () => {
         if (!current()) return;
-        await batchItems({ action: 'delete', item_ids: ids });
+        await batchItems(removal);
         if (!current()) return;
         for (const id of ids) handleItemRemoved(id);
         if (target.kind === 'drawer') refreshLive(target.parentId);
         refreshLive(null);
-      });
+      }, 'revision:' + ids.join(','));
     }
     try {
       if (target.kind === 'drawer') {
@@ -4724,7 +4729,7 @@
 
   function handleItemRemoved(itemId: string) {
     freshDeviceSaves = freshDeviceSaves.filter(save => save.id !== itemId);
-    undo.forget('clip:' + itemId);
+    undo.forget('revision:clip:' + itemId);
     if (recallId === itemId) recallId = undefined;
     reconcileSource(itemId);
     if (readerLink?.item_id === itemId) readerLink = null;
