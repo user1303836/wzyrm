@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.16] - 2026-12-21
+
+Nested Markdown code fences and nested message lists.
+
+### Fixed
+
+- **Nested Fenced Code Blocks in Markdown Notes:** Preserves inner ```` ``` ```` and tagged code blocks (such as ```` ```json ```` or ```` ```md ````) inside outer Markdown, text, and untagged code fences instead of prematurely closing the outer block and shattering the post into fragments. Applies consistently across full stream cards, compact Grid previews, Reader/inline article formatting, and backend tag, URL, and article-image extraction so links and `#tags` inside nested code blocks stay untouched.
+- **Nested Lists in Messages:** Preserves multi-level indented bullet and numbered lists inside regular messages (including inline `#tag` detection in nested items and distinct nested bullet markers) while keeping equally-indented lists flat.
+
 ## [0.4.15] - 2026-12-20
 
 macOS packaging, inside-out sidecar signing, hardened Terminal installer, and clearer Mac download & first-launch experience.
@@ -272,7 +281,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.15...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.16...HEAD
+[0.4.16]: https://github.com/user1303836/wzyrm/compare/v0.4.15...v0.4.16
 [0.4.15]: https://github.com/user1303836/wzyrm/compare/v0.4.14...v0.4.15
 [0.4.14]: https://github.com/user1303836/wzyrm/compare/v0.4.13...v0.4.14
 [0.4.13]: https://github.com/user1303836/wzyrm/compare/v0.4.12...v0.4.13
