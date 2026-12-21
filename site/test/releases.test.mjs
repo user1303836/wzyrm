@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { checkMacDownload, endpoint, fallback, fileSize, latestRelease, resolveRelease } from '../public/assets/releases.js';
+import { endpoint, fallback, fileSize, latestRelease, repository, resolveRelease } from '../public/assets/releases.js';
 import { release } from './release.mjs';
 
 const keys = ['silicon', 'intel', 'windows', 'msi', 'linux', 'deb', 'android', 'extension', 'checksums'];
@@ -33,30 +32,19 @@ test('the resolver picks the nine public assets by name, regardless of upload or
   assert.equal(fileSize(resolved.assets.extension.size), '71 KB');
 });
 
-test('Mac downloads are checked locally against the selected version, even after a browser rename', async () => {
-  const data = release('0.4.16');
-  for (const [i, bytes] of ['arm', 'x64'].entries()) {
-    data.assets[i].size = bytes.length;
-    data.assets[i].digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
-  }
-  const resolved = resolveRelease(data);
-  const disk = contents => new File([contents], 'wzyrm (1).dmg');
-  for (const [contents, id, chip] of [['arm', 'silicon', 'Apple silicon'], ['x64', 'intel', 'Intel']]) {
-    const match = await checkMacDownload(disk(contents), resolved);
-    assert.ok(match.includes('v0.4.16') && match.includes(chip));
-    assert.ok(match.includes(resolved.assets[id].name));
-    assert.doesNotMatch(match, /wzyrm \(1\)|safe to open/i);
-  }
-  assert.match(await checkMacDownload(disk('bad'), resolved), /doesn’t match.*Don’t open/);
-  assert.match(await checkMacDownload({ size: 1 }, resolved), /doesn’t match/);
-  delete resolved.assets.intel.sha256;
-  assert.match(await checkMacDownload(disk('arm'), resolved), /Apple silicon/);
-  assert.match(await checkMacDownload(disk('x64'), resolved), /unavailable/);
-  resolved.assets.silicon.size = 300 * 1024 * 1024;
-  assert.match(await checkMacDownload({ size: resolved.assets.silicon.size }, resolved), /unavailable/);
+test('adding a standalone install.sh asset leaves the platform catalog unchanged', () => {
+  const data = release();
+  const before = resolveRelease(data);
+  data.assets.unshift({
+    name: 'install.sh', state: 'uploaded', size: 9500,
+    browser_download_url: `${repository}/releases/download/${data.tag_name}/install.sh`
+  });
+  const after = resolveRelease(data);
+  assert.notEqual(after, fallback);
+  assert.deepEqual(after, before);
 });
 
-test('a live response cannot replace a pinned Mac checksum or reuse it for a new release', async () => {
+test('a live response cannot replace a pinned Mac checksum or reuse it for a new release', () => {
   const same = release();
   same.assets[0].digest = 'sha256:' + '0'.repeat(64);
   assert.equal(resolveRelease(same).assets.silicon.sha256, fallback.assets.silicon.sha256);
@@ -65,7 +53,6 @@ test('a live response cannot replace a pinned Mac checksum or reuse it for a new
     newer.assets[0].digest = digest;
     const resolved = resolveRelease(newer);
     assert.equal(resolved.assets.silicon.sha256, undefined);
-    assert.match(await checkMacDownload({ size: newer.assets[0].size }, resolved), /unavailable/);
   }
 });
 

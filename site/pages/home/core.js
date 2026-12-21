@@ -283,13 +283,13 @@ copyMac.onclick = async () => {
     await navigator.clipboard.writeText(installText)
     if (!downloads.open) return
     copyMac.textContent = 'copied'
-    macStep.textContent = 'Copied. Paste in Terminal.'
+    macStep.textContent = 'paste in terminal'
     copyTimer = setTimeout(resetMacCopy, 3000)
   } catch {
     if (!downloads.open) return
     window.getSelection()?.selectAllChildren(macCommand)
     copyMac.textContent = 'copy'
-    macStep.textContent = 'Command selected. Use Copy to finish.'
+    macStep.textContent = 'use copy to finish'
   }
 }
 all('[data-download]').forEach((trigger) => {

@@ -173,26 +173,11 @@ article li::marker { color: var(--muted); }
 article :is(h3, h4) + p { margin-top: 0; }
 article .summary { color: var(--white); }
 article .note { font-size: .93em; color: var(--muted); }
-#mac-check { margin-top: 1.4em; border-top: 1px solid var(--line); }
-#mac-check-help { margin-top: .35em; }
-#mac-image { display: block; margin-top: .75em; max-width: 100%; font-size: .93em; }
-#mac-image::file-selector-button {
-  font: inherit;
-  cursor: pointer;
-  margin-right: .625em;
-  padding: .4em .75em;
-  border: 1px solid var(--muted);
-  border-radius: 4px;
-  background: var(--black);
-  color: var(--white);
-}
-#mac-image::file-selector-button:hover { color: var(--signal); border-color: currentColor; }
-#mac-check [role="status"] { scroll-margin-bottom: 1.5em; color: var(--white); }
-#mac-check [role="status"]:empty { display: none; }
 #mac-installer { scroll-margin-top: var(--rail); }
-:is(#mac .command, #first-launch ~ .command) code { -webkit-user-select: all; user-select: all; }
+:is(#mac, #mac-installer) .command pre { text-wrap: balance; }
+:is(#mac, #mac-installer) .command code { -webkit-user-select: all; user-select: all; }
 @media (max-width: 430px) {
-  :is(#mac .command, #first-launch ~ .command) pre {
+  :is(#mac, #mac-installer) .command pre {
     font-size: clamp(11.5px, 3vw, 13px);
     min-height: 44px;
   }
