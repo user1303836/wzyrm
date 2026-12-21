@@ -179,6 +179,50 @@ export function mergeHotkeys(override?: Partial<Record<string, unknown>> | null)
   return out;
 }
 
+export function createHotkeySync(initial: HotkeyMap, publish: (map: HotkeyMap, failed?: boolean) => void) {
+  let confirmed = initial;
+  let pending = 0;
+  let revision = 0;
+  let session = 0;
+  let tail = Promise.resolve();
+  return {
+    get revision() { return revision; },
+    receive(map: HotkeyMap, since = revision) {
+      if (pending || since !== revision) return;
+      confirmed = map;
+      publish(map);
+    },
+    save(map: HotkeyMap, write: (map: HotkeyMap) => Promise<unknown>) {
+      const current = session;
+      revision++;
+      pending++;
+      publish(map);
+      tail = tail.then(async () => {
+        if (current !== session) return;
+        try {
+          await write(map);
+          if (current === session) confirmed = map;
+        } catch {
+          if (current === session && pending === 1) publish(confirmed, true);
+        } finally {
+          if (current === session) {
+            pending--;
+            revision++;
+          }
+        }
+      });
+      return tail;
+    },
+    reset() {
+      session++;
+      revision++;
+      pending = 0;
+      tail = Promise.resolve();
+      publish(confirmed);
+    }
+  };
+}
+
 export function saveHotkeysLocal(map: HotkeyMap): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(map));

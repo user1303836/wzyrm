@@ -110,6 +110,7 @@
     autoTagMax = 2,
     autoTagVocabularyOnly = false,
     hotkeys,
+    hotkeyError = '',
     channels = [],
     routingRules = [],
     serverInfo,
@@ -169,6 +170,7 @@
     autoTagMax?: number;
     autoTagVocabularyOnly?: boolean;
     hotkeys: HotkeyMap;
+    hotkeyError?: string;
     channels?: Channel[];
     routingRules?: RoutingRule[];
     serverInfo: ServerInfo | null;
@@ -1865,6 +1867,9 @@
             {onToast}
           />
         {:else if activeTab === 'hotkeys'}
+          {#if hotkeyError}
+            <div role="alert" class="text-xs text-[var(--status-danger-ink)]">{hotkeyError}</div>
+          {/if}
           {#if inTauri}
             <div class="pb-3 border-b border-[var(--border-hairline)]">
               <p class="text-[11.5px] text-[var(--ink-muted)] mb-1">System shortcuts</p>

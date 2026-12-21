@@ -189,7 +189,7 @@
     type ThemeMode
   } from './lib/theme';
   import {
-    focusedDrawerRow, focusedThreadItem,
+    createHotkeySync, focusedDrawerRow, focusedThreadItem,
     formatComboDisplay,
     hasAssignedShortcut,
     historyDirection,
@@ -362,7 +362,15 @@
   const initialTheme = loadSavedTheme();
   let themeMode = $state<ThemeMode>(initialTheme);
   let resolvedTheme = $state<BuiltinThemeId>(auxiliaryWindow ? paintTheme(initialTheme) : applyTheme(initialTheme));
-  let hotkeys = $state<HotkeyMap>(loadSavedHotkeys());
+  const localHotkeys = loadSavedHotkeys();
+  let hotkeys = $state<HotkeyMap>(localHotkeys);
+  let hotkeyError = $state('');
+  const hotkeySync = createHotkeySync(localHotkeys, (map, failed) => {
+    hotkeys = map;
+    saveHotkeysLocal(map);
+    hotkeyError = failed ? 'Could not save shortcuts. Previous shortcuts restored. Try again.' : '';
+    if (failed && !settingsOpen) showToast(hotkeyError);
+  });
   let mediaPrefsReady = $state(false);
   let autoDownloadMedia = $state<boolean>(true);
   let autoDownloadDirectFiles = $state(true);
@@ -1164,6 +1172,7 @@
   }
 
   function resetRecovery() {
+    hotkeySync.reset();
     cancelPendingSaves();
     libraryRestore = undefined;
     pendingMoves = [];
@@ -1501,7 +1510,16 @@
     if (themeMode === mode) resolvedTheme = applyTheme(mode, { customAppearance: meta?.appearance, customCss });
   }
 
-  function applyPrefsObject(prefs?: UserPrefs | null, mediaAtStart = mediaRevision) {
+  function refreshPrefs() {
+    const since = hotkeySync.revision;
+    const revision = connectionRevision;
+    const mediaAtStart = mediaRevision;
+    return fetchPrefs().then(prefs => {
+      if (revision === connectionRevision) applyPrefsObject(prefs, mediaAtStart, since);
+    }).catch(() => {});
+  }
+
+  function applyPrefsObject(prefs?: UserPrefs | null, mediaAtStart = mediaRevision, keysAtStart = hotkeySync.revision) {
     if (!prefs || typeof prefs !== 'object') return;
     if (isValidThemeMode(prefs.theme)) {
       themeMode = prefs.theme;
@@ -1512,8 +1530,7 @@
       }
     }
     if (prefs.hotkeys && typeof prefs.hotkeys === 'object') {
-      hotkeys = mergeHotkeys(prefs.hotkeys);
-      saveHotkeysLocal(hotkeys);
+      hotkeySync.receive(mergeHotkeys(prefs.hotkeys), keysAtStart);
     }
     if (!pendingMediaWrites && mediaAtStart === mediaRevision) {
       if (typeof prefs.auto_download_media === 'boolean') autoDownloadMedia = prefs.auto_download_media;
@@ -1704,9 +1721,7 @@
   }
 
   function handleUpdateHotkeys(next: HotkeyMap) {
-    hotkeys = next;
-    saveHotkeysLocal(next);
-    persistPrefs({ hotkeys: next });
+    void hotkeySync.save(next, hotkeys => updatePrefs({ hotkeys }));
   }
 
   function toggleSidebar() {
@@ -3297,6 +3312,7 @@
       // Only live changes supersede a pending snapshot. The offline cache can arrive first.
       const viewsAtStart = viewRevision;
       const rulesAtStart = routingRules;
+      const keysAtStart = hotkeySync.revision;
       const boot = retryDelays?.length
         ? await retryTransient(() => fetchBootstrap(signal), {
             delaysMs: retryDelays,
@@ -3340,7 +3356,7 @@
         autoTagVocabularyOnly = boot.status.hub.auto_tag_vocabulary_only;
       }
 
-      if (boot.prefs) applyPrefsObject(boot.prefs, mediaAtStart);
+      if (boot.prefs) applyPrefsObject(boot.prefs, mediaAtStart, keysAtStart);
       latestSeq = Math.max(latestSeq, boot.latest_seq);
       isOffline = false;
       browserNeedsPairing = false;
@@ -3366,7 +3382,7 @@
   async function refreshMissingBootstrapData(boot: BootstrapResponse) {
     await Promise.all([
       boot.status ? null : refreshStatus(),
-      boot.prefs ? null : fetchPrefs().then(applyPrefsObject).catch(() => {}),
+      boot.prefs ? null : refreshPrefs(),
       boot.custom_themes && !isCustomThemeMode(themeMode) ? null : refreshCustomThemesList(),
       refreshOfflinePins(),
       refreshStorageMigration(),
@@ -5181,7 +5197,7 @@
       if (ev.payload && typeof ev.payload === 'object') {
         applyPrefsObject(ev.payload as UserPrefs);
       } else {
-        fetchPrefs().then(applyPrefsObject).catch(() => {});
+        refreshPrefs();
       }
       return;
     }
@@ -5908,7 +5924,7 @@
               if (boot) {
                 void flushOfflineQueue();
                 loadFeed(activeNav, { silent: items.length > 0 });
-                if (!boot.prefs) fetchPrefs().then(applyPrefsObject).catch(() => {});
+                if (!boot.prefs) refreshPrefs();
               }
             });
           } else {
@@ -7479,6 +7495,7 @@
       {autoTagMax}
       {autoTagVocabularyOnly}
       {hotkeys}
+      {hotkeyError}
       {channels}
       {routingRules}
       {serverInfo}

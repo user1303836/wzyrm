@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, focusedDrawerRow, focusedThreadItem, formatComboDisplay, normalizeComboString, hasAssignedShortcut, historyDirection, isEditableTarget,
+  altArrowStep, createHotkeySync, comboFromKeyboardEvent, defaultHotkeyMap, focusedDrawerRow, focusedThreadItem, formatComboDisplay, normalizeComboString, hasAssignedShortcut, historyDirection, isEditableTarget,
   isEditing, isPlainEnter, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, consumeCaptureEnter
 } from '../src/lib/hotkeys.ts';
 import { isUndoShortcut } from '../src/lib/undo.ts';
@@ -241,4 +241,44 @@ test('drawer shortcuts identify the focused pinned file, timeline item or empty 
   assert.equal(pin.attachment, 'photo');
   assert.equal(focusedDrawerRow(control({ aroundId: 'studio' })).around, 'studio');
   assert.deepEqual(focusedDrawerRow(control()), { pinned: undefined, around: undefined, attachment: undefined });
+});
+
+test('shortcut maps persist in order, ignore late snapshots and roll back to the last confirmed binding', async () => {
+  const calls = [], published = [];
+  const sync = createHotkeySync('9', (map, failed) => published.push([map, !!failed]));
+  const snapshot = sync.revision;
+  const held = Promise.withResolvers();
+  const write = async map => {
+    calls.push(map);
+    if (map === '8') await held.promise;
+    if (map === '6') throw new Error('503');
+  };
+  const first = sync.save('8', write);
+  const second = sync.save('7', write);
+  await Promise.resolve();
+  sync.receive('9');
+  assert.deepEqual(calls, ['8']);
+  held.resolve();
+  await Promise.all([first, second]);
+  sync.receive('9', snapshot);
+  assert.deepEqual(published, [['8', false], ['7', false]]);
+  await sync.save('6', write);
+  assert.deepEqual(calls, ['8', '7', '6']);
+  assert.deepEqual(published.at(-1), ['7', true]);
+});
+
+test('a hub switch cancels queued shortcut writes and ignores late failures', async () => {
+  const published = [];
+  const sync = createHotkeySync('old', value => published.push(value));
+  const pending = Promise.withResolvers();
+  const writes = [];
+  sync.save('first', () => pending.promise);
+  const last = sync.save('second', async value => writes.push(value));
+  await Promise.resolve();
+  sync.reset();
+  sync.receive('new hub');
+  pending.reject(new Error('offline'));
+  await last;
+  assert.deepEqual(writes, []);
+  assert.equal(published.at(-1), 'new hub');
 });
