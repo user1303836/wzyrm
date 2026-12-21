@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { isPlainKey } from '../lib/hotkeys';
+  import { isPlainEnter, isPlainKey, preventRepeatedEnter } from '../lib/hotkeys';
   import { onDestroy, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { HttpError, postShelfReference } from '../lib/api';
@@ -88,7 +88,7 @@
 </script>
 
 <ShelfPopover {anchor} label="Save as Reference" {busy} {onClose}>
-  <form onsubmit={e => { e.preventDefault(); if (!short.current || saveMode) void send(); }}>
+  <div class="send-panel">
     <header>
       {#if short.current}
         <div class="modes">
@@ -107,9 +107,8 @@
         <Icon name="search" size={14} />
         <input use:autofocus type="search" placeholder="Find a channel or thread" aria-label="Find a channel or thread"
           disabled={busy} bind:value={query} onkeydown={e => {
-            if (!isPlainKey(e)) return;
-            if (e.key === 'ArrowDown') { e.preventDefault(); list?.querySelector('button')?.focus(); }
-            if (e.key === 'Enter') { e.preventDefault(); if (rows.length) void send(rows[0]); }
+            if (isPlainKey(e) && e.key === 'ArrowDown') { e.preventDefault(); list?.querySelector('button')?.focus(); }
+            if (isPlainEnter(e)) { e.preventDefault(); if (rows.length) void send(rows[0]); }
           }} />
       </label>
       <div class="destinations" use:rovingList={'button'} bind:this={list}>
@@ -117,7 +116,7 @@
           {@const name = channelLabel(row.channel)}
           <button type="button" disabled={busy || changed} class:thread={!!row.thread}
             aria-label={`Send to ${name}${row.thread ? ' / ' + row.thread.title : ''}`}
-            onclick={() => send(row)}>
+            onkeydown={preventRepeatedEnter} onclick={() => send(row)}>
             <Icon name={row.thread ? 'reply' : row.channel.kind === 'scratchpad' ? 'inbox' : 'hash'} size={15} />
             <bdi>{row.thread?.title || channelLabel(row.channel, false)}</bdi>
             {#if row.thread}<span class="source">{name}</span>{/if}
@@ -130,9 +129,9 @@
       </div>
     {/if}
     {#if !short.current || saveMode}
-      <div class="save">
+      <form class="save" onsubmit={e => { e.preventDefault(); void send(); }}>
         {#if !short.current}<label for="shelf-note"><Icon name="bookmark" size={14} /> Save as Reference</label>{/if}
-        <input id="shelf-note" disabled={busy} aria-label="Optional note" placeholder="Optional note" bind:value={note} />
+        <input id="shelf-note" disabled={busy} aria-label="Optional note" placeholder="Optional note" bind:value={note} onkeydown={preventRepeatedEnter} />
         <div class="footer">
           <select disabled={busy} bind:value={destination} aria-label="Destination channel">
             {#if !chosen}<option disabled value={destination}>Choose a channel</option>{/if}
@@ -140,18 +139,18 @@
               <option value={channel.id}>{channelLabel(channel)}</option>
             {/each}
           </select>
-          <button type="submit" class="primary" disabled={busy || changed || !chosen || !entries.length}>{busy ? 'Saving…' : 'Save'}</button>
+          <button type="submit" class="primary" disabled={busy || changed || !chosen || !entries.length} onkeydown={preventRepeatedEnter}>{busy ? 'Saving…' : 'Save'}</button>
         </div>
-      </div>
+      </form>
     {/if}
     {#if changed || error || (!chosen && (!short.current || saveMode))}
       <p role="alert">{changed ? 'Shelf changed. Reopen Send to review the items.' : error || 'Choose a channel without automatic expiry.'}</p>
     {/if}
-  </form>
+  </div>
 </ShelfPopover>
 
 <style>
-  form { display: flex; flex-direction: column; width: min(322px, calc(100vw - 16px)); max-height: min(520px, calc(100dvh - 16px)); }
+  .send-panel { display: flex; flex-direction: column; width: min(322px, calc(100vw - 16px)); max-height: min(520px, calc(100dvh - 16px)); }
   header, label, button, .footer { display: flex; align-items: center; gap: 7px; }
   header { padding: 10px 10px 9px 14px; }
   strong { font-size: 14px; font-weight: 600; letter-spacing: -.015em; }

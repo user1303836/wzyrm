@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, historyDirection, isEditableTarget,
-  isEditing, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, consumeCaptureEnter
+  isEditing, isPlainEnter, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, consumeCaptureEnter
 } from '../src/lib/hotkeys.ts';
 import { isUndoShortcut } from '../src/lib/undo.ts';
 import { dismissLayer } from '../src/lib/layerStack.ts';
@@ -13,6 +13,15 @@ const button = { tagName: 'BUTTON' };
 const key = (key, options = {}) => ({
   key, target: editor, altKey: false, shiftKey: false, metaKey: false, ctrlKey: false,
   preventDefault() { this.defaultPrevented = true; }, ...options
+});
+
+test('Shelf destination search sends only on a fresh unmodified Enter', () => {
+  assert.ok(isPlainEnter(key('Enter')));
+  assert.ok(!isPlainEnter(key('Tab')));
+  for (const flag of ['shiftKey', 'altKey', 'metaKey', 'ctrlKey', 'isComposing', 'repeat', 'defaultPrevented']) {
+    assert.equal(isPlainEnter(key('Enter', { [flag]: true })), false);
+  }
+  assert.equal(isPlainEnter(key('Enter', { keyCode: 229 })), false);
 });
 
 test('a held picker Enter cannot send a newly focused draft or insert a newline', () => {

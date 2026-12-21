@@ -1584,6 +1584,32 @@ test('switching libraries retires the previous inspector and ignores late status
   assert.equal(await page.evaluate(() => localStorage.wzyrm_library_id), 'second-library');
 });
 
+test('Shelf destination search cannot implicitly submit the other channel form', async t => {
+  const page = await openForArrivals(t);
+  const shelf = page.locator('[data-wzyrm-part="shelf"]');
+  const arrival = page.locator('[data-wzyrm-part="incoming"]');
+  await save(page, 'Reference to send', { source_device: 'Office Phone' });
+  await arrival.getByRole('button', { name: 'Add to Shelf' }).click();
+  await shelf.getByRole('button', { name: /Save as Reference/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'Save as Reference' });
+  const search = dialog.getByRole('searchbox');
+  const posts = [];
+  page.on('request', req => {
+    if (req.method() === 'POST' && /\/channels\/[^/]+\/items$/.test(req.url())) posts.push(req.url());
+  });
+  for (const query of ['notes', 'unmatched-destination', 'notes']) {
+    await search.fill(query);
+    await search.press('Shift+Enter');
+    assert.equal(await search.evaluate(input => input.form), null);
+    assert.ok(await dialog.isVisible());
+  }
+  const posted = page.waitForResponse(r => posts.includes(r.url()) && r.request().method() === 'POST');
+  await search.press('Enter');
+  const result = await (await posted).json();
+  assert.equal(result.channel_slug, 'notes');
+  assert.equal(posts.length, 1);
+});
+
 test('browser Shelf drag reorders the saved references even after pointer cancellation', async t => {
   const page = await openForArrivals(t);
   const shelf = page.locator('[data-wzyrm-part="shelf"]');
