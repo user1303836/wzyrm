@@ -1,5 +1,5 @@
 import { dismissLayer } from './layerStack.ts';
-import { isCompositionKey, isEditing } from './hotkeys.ts';
+import { isCompositionKey, isEditing, isPlainKey } from './hotkeys.ts';
 import { overlayDrag } from './nativeWindow.ts';
 
 export { overlayDrag };
@@ -12,8 +12,7 @@ export function focusNearest(row: HTMLElement) {
 }
 
 export function navigationKey(event: KeyboardEvent) {
-  if (event.defaultPrevented || isCompositionKey(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-      isEditing(event) || (event.target instanceof Element &&
+  if (!isPlainKey(event) || isEditing(event) || (event.target instanceof Element &&
       event.target.closest('audio, video, [role="slider"], [role="menu"], [role="listbox"]'))) return;
   return event.key;
 }

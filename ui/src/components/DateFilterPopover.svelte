@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { isCompositionKey } from '../lib/hotkeys';
+  import { isCompositionKey, isPlainKey } from '../lib/hotkeys';
   import { showDialog } from '../lib/focus';
   import { dismissLayer } from '../lib/layerStack';
   import { untrack } from 'svelte';
@@ -156,6 +156,7 @@
       return;
     }
     if (event.target instanceof HTMLInputElement) {
+      if (!isPlainKey(event)) return;
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         void calendar?.focusDay();

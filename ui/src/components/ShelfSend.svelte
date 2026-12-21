@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isPlainKey } from '../lib/hotkeys';
   import { onDestroy, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { HttpError, postShelfReference } from '../lib/api';
@@ -106,7 +107,7 @@
         <Icon name="search" size={14} />
         <input use:autofocus type="search" placeholder="Find a channel or thread" aria-label="Find a channel or thread"
           disabled={busy} bind:value={query} onkeydown={e => {
-            if (e.isComposing) return;
+            if (!isPlainKey(e)) return;
             if (e.key === 'ArrowDown') { e.preventDefault(); list?.querySelector('button')?.focus(); }
             if (e.key === 'Enter') { e.preventDefault(); if (rows.length) void send(rows[0]); }
           }} />

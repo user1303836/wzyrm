@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, historyDirection, isEditableTarget,
-  isEditing, matchesHotkey, mergeHotkeys, submitsCapture
+  isEditing, isPlainKey, matchesHotkey, mergeHotkeys, submitsCapture
 } from '../src/lib/hotkeys.ts';
 import { isUndoShortcut } from '../src/lib/undo.ts';
 import { dismissLayer } from '../src/lib/layerStack.ts';
@@ -29,6 +29,17 @@ test('IME confirmation and cancellation never submit, dismiss, record or navigat
   assert.equal(submitsCapture(key('Enter', { keyCode: 13 })), true);
   assert.equal(submitsCapture(key('Enter', { shiftKey: true })), false);
   assert.equal(submitsCapture(key('Enter', { defaultPrevented: true })), false);
+});
+
+test('search fields only hand plain navigation keys to their result lists', () => {
+  for (const name of ['ArrowUp', 'ArrowDown', 'Enter']) {
+    assert.equal(isPlainKey(key(name)), true);
+    for (const state of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey', 'isComposing', 'defaultPrevented']) {
+      assert.equal(isPlainKey(key(name, { [state]: true })), false);
+    }
+    assert.equal(isPlainKey(key(name, { keyCode: 229 })), false);
+    assert.equal(isPlainKey(key(name, { metaKey: true, shiftKey: true })), false);
+  }
 });
 
 test('Quick Capture keeps the destination during paragraph movement and selection', () => {

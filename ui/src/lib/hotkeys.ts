@@ -232,6 +232,11 @@ export function isCompositionKey(event: KeyboardEvent) {
   return event.isComposing || event.keyCode === 229 || event.key === 'Process';
 }
 
+export function isPlainKey(event: KeyboardEvent) {
+  return !event.defaultPrevented && !isCompositionKey(event) &&
+    !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+}
+
 export function submitsCapture(event: KeyboardEvent) {
   return event.key === 'Enter' && !event.shiftKey && !event.defaultPrevented && !isCompositionKey(event);
 }

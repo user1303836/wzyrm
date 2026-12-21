@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isPlainKey } from '../lib/hotkeys';
   import { tick } from 'svelte';
   import { fetchLibraryPage } from '../lib/api';
   import { createLibraryPager, type LibraryScope, type PageChanged } from '../lib/library';
@@ -200,7 +201,7 @@
         <Icon name="search" size={14} />
         <input type="search" aria-label="Search filenames" placeholder="Search filenames" bind:value={filename}
           onkeydown={e => {
-            if (e.key === 'ArrowDown') {
+            if (isPlainKey(e) && e.key === 'ArrowDown') {
               e.preventDefault();
               pager.whenReady(() => {
                 if (document.activeElement === e.target && rows.length) reveal(rows[0].file);
