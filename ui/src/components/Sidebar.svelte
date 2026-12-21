@@ -6,7 +6,7 @@
   import { isMergeableChannel, pruneChannelSelection, updateChannelSelection } from '../lib/channelMerge';
   import { dropChannel, stepChannel, type ChannelGroup, type ChannelMove } from '../lib/channelOrder';
   import {
-    clampSidebarWidth, isUnusedStarter, lenses, lensRows, lensTile, moveLens, sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, type SidebarPrefs
+    clampSidebarWidth, inlineRename, isUnusedStarter, lenses, lensRows, lensTile, moveLens, sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, type SidebarPrefs
   } from '../lib/sidebar';
   import type { Category, Channel, GlobalLens, NavTarget, SavedView, Tag } from '../lib/types';
   import { formatTTL } from '../lib/format';
@@ -143,15 +143,11 @@
   function commitInlineRename() {
     const target = renaming;
     renaming = null;
-    const next = renameDraft.trim();
-    if (!target || !next) return;
-    if ('slug' in target) {
-      if (next === target.name && next === target.slug) return;
-      void onRenameChannel?.(target, next);
-    } else {
-      if (next === target.name) return;
-      void onRenameCategory(target, next);
-    }
+    if (!target) return;
+    const next = inlineRename(target, renameDraft);
+    if (!next) return;
+    if ('slug' in target) void onRenameChannel?.(target, next);
+    else void onRenameCategory(target, next);
   }
 
   function editView(view: SavedView) {

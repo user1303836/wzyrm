@@ -1219,7 +1219,7 @@ func (s *Server) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publishItemChanges(r.Context(), "", ev)
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted_at": ev.Timestamp})
 }
 
 type modifyTagsRequest struct {

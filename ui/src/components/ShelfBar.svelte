@@ -9,7 +9,7 @@
   import { rovingList } from '../lib/focus';
   import { formatBytes } from '../lib/format';
   import { isCompositionKey, isEditing } from '../lib/hotkeys';
-  import { dismissLayer } from '../lib/layerStack';
+  import { blocksWorkspaceInput, dismissLayer } from '../lib/layerStack';
   import { useMediaTools } from '../lib/mediaTools.svelte';
   import {
     beginNativePointerDrag, isTauri, openShelfWindow, prepareDragFiles, setBrowserAttachmentDragData, showSavedItem
@@ -231,12 +231,12 @@
     const events = new AbortController();
     const options = { signal: events.signal, capture: true };
     window.addEventListener('pointerdown', e => {
-      if (detached || el.contains(e.target as Node) || document.querySelector('dialog[open]') ||
+      if (detached || el.contains(e.target as Node) || blocksWorkspaceInput('shelf') ||
         (e.target instanceof Element && e.target.closest('[data-wzyrm-part="action-toast"]'))) return;
       close(false);
     }, options);
     window.addEventListener('keydown', e => {
-      if (isCompositionKey(e) || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (isCompositionKey(e) || e.defaultPrevented || blocksWorkspaceInput('shelf')) return;
       if (dismissLayer(e, [track?.pendingMove(), picked.length > 0 && clearSelection, !!query && (() => query = ''),
         kind !== 'all' && (() => kind = 'all'), !detached && close])) return;
       if (!el.contains(e.target as Node) || isEditing(e) || e.altKey || !(e.metaKey || e.ctrlKey)) return;

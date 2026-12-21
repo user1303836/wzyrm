@@ -1,3 +1,11 @@
+import { isInteractiveControl } from './hotkeys.ts';
+
+export function canPreviewWithSpace(target: EventTarget | null) {
+  const el = target as Element | null;
+  if (el?.closest?.('video[controls], audio[controls]')) return false;
+  return !!el?.matches?.('[data-preview-id]') || !isInteractiveControl(el);
+}
+
 export function createSpacePreview<T>(open: (target: T, peek: boolean) => void, dismiss: () => void) {
   let pending: { timer: ReturnType<typeof setTimeout>; target: T } | undefined;
   let peeking = false;

@@ -83,13 +83,14 @@ func (d *DB) DeleteAttachment(ctx context.Context, id, actorID string, scopes ..
 	if len(item.Attachments) == 0 && strings.TrimSpace(item.Body) == "" && len(item.Refs) == 0 && len(item.Links) == 0 && item.ReplyThreadID == nil {
 		ev, err = d.softDeleteItemTx(ctx, tx, parent, actorID)
 	} else {
-		if _, err := tx.ExecContext(ctx, `UPDATE attachments SET deleted_at=? WHERE id=?`, formatSortableTime(time.Now()), id); err != nil {
+		deleted := time.Now().UTC()
+		if _, err := tx.ExecContext(ctx, `UPDATE attachments SET deleted_at=? WHERE id=?`, formatSortableTime(deleted), id); err != nil {
 			return nil, view, err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM offline_pins WHERE target_kind='attachment' AND target_id=?`, id); err != nil {
 			return nil, view, err
 		}
-		ev, err = d.recordItemChangeTx(ctx, tx, item, actorID, "item.updated")
+		ev, err = d.recordItemChangeTx(ctx, tx, item, actorID, "item.updated", deleted)
 	}
 	if err != nil {
 		return nil, view, err
@@ -97,13 +98,13 @@ func (d *DB) DeleteAttachment(ctx context.Context, id, actorID string, scopes ..
 	return ev, view, tx.Commit()
 }
 
-func (d *DB) recordItemChangeTx(ctx context.Context, tx *sql.Tx, item *model.Item, actorID, eventType string) (*model.Event, error) {
+func (d *DB) recordItemChangeTx(ctx context.Context, tx *sql.Tx, item *model.Item, actorID, eventType string, at time.Time) (*model.Event, error) {
 	seq, err := d.nextSeqTx(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
 	item.Seq = seq
-	item.UpdatedAt = time.Now().UTC()
+	item.UpdatedAt = at
 	if _, err := tx.ExecContext(ctx, `UPDATE items SET seq=?, updated_at=? WHERE id=?`, seq, item.UpdatedAt.Format(time.RFC3339Nano), item.ID); err != nil {
 		return nil, err
 	}
@@ -214,7 +215,7 @@ func (d *DB) BatchModifyAttachmentTags(ctx context.Context, ids, addTags, remove
 	}
 	events := make([]model.Event, len(items))
 	for i := range items {
-		ev, err := d.recordItemChangeTx(ctx, tx, &items[i], actorID, "item.updated")
+		ev, err := d.recordItemChangeTx(ctx, tx, &items[i], actorID, "item.updated", time.Now().UTC())
 		if err != nil {
 			return nil, nil, err
 		}

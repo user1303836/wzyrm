@@ -833,5 +833,5 @@ func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 	s.reconcileViews(ctx, []db.ViewAttachmentInfo{view})
 	updated, _ := ev.Payload.(*model.Item)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item_id": ev.ItemID, "item": updated, "item_deleted": ev.Type == "item.deleted", "cleanup_pending": false})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item_id": ev.ItemID, "item": updated, "item_deleted": ev.Type == "item.deleted", "deleted_at": ev.Timestamp, "cleanup_pending": false})
 }

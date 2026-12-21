@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/media"
 )
 
@@ -18,12 +19,17 @@ func (s *Server) handleListTrash(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	entries, total, err := s.db.ListTrash(r.Context(), auth.Scopes, r.URL.Query().Get("count_only") == "true")
+	countOnly := r.URL.Query().Get("count_only") == "true"
+	entries, total, err := s.db.ListTrash(r.Context(), auth.Scopes, countOnly)
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": entries, "total_count": total})
+	data := map[string]any{"items": entries, "total_count": total}
+	if !countOnly {
+		data["version"] = db.TrashVersion(entries)
+	}
+	writeJSON(w, http.StatusOK, data)
 }
 
 func (s *Server) handleRestore(kind string) http.HandlerFunc {
@@ -32,7 +38,12 @@ func (s *Server) handleRestore(kind string) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		item, ev, err := s.db.Restore(r.Context(), kind, r.PathValue("id"), auth.ActorID, auth.Scopes...)
+		query := r.URL.Query()
+		if query.Has("version") && query.Get("version") == "" {
+			writeError(w, http.StatusBadRequest, "Missing Trash version")
+			return
+		}
+		item, ev, err := s.db.RestoreVersion(r.Context(), kind, r.PathValue("id"), auth.ActorID, query.Get("version"), auth.Scopes...)
 		if err != nil {
 			mapDBError(w, err)
 			return
@@ -59,8 +70,13 @@ func (s *Server) handlePurgeTrash(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "expected item or attachment")
 		return
 	}
+	query := r.URL.Query()
+	if query.Has("version") && query.Get("version") == "" {
+		writeError(w, http.StatusBadRequest, "Missing Trash version")
+		return
+	}
 	defer s.store.BeginRemoval()()
-	result, err := s.db.PurgeTrash(r.Context(), kind, r.PathValue("id"), auth.Scopes...)
+	result, err := s.db.PurgeTrashVersion(r.Context(), kind, r.PathValue("id"), query.Get("version"), auth.Scopes...)
 	if err != nil {
 		mapDBError(w, err)
 		return

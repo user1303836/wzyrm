@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { itemTitle, matchParts, matchingAttachments, queryOwnsKey, quickFindResults, rememberUse, resultSwatches, searchTerms, splitByDevice, usedTargets, youtubeAt } from '../src/lib/quickFind.ts';
+import { itemTitle, matchParts, matchingAttachments, queryOwnsKey, quickFindJump, quickFindResults, rememberUse, resultSwatches, searchTerms, splitByDevice, usedTargets, youtubeAt } from '../src/lib/quickFind.ts';
 import { altArrowStep } from '../src/lib/hotkeys.ts';
 
 test('Quick Find never changes the preview or removes filters on text navigation commands', () => {
@@ -179,4 +179,25 @@ test('file tag matches keep the entire subset in Quick Find, including cached re
   assert.deepEqual(files(hit, '#pick'), ['b', 'c']);
   assert.deepEqual(files({ ...hit, matched_attachment_ids: ['c'] }, '#pick'), ['c']);
   assert.deepEqual(files({ ...hit, match_context: { source: 'ocr', attachment_id: 'c' } }, '#pick marble'), ['c']);
+});
+
+test('editing a filter cancels a queued Enter before search results arrive', () => {
+  const jump = quickFindJump();
+  jump.queue();
+  jump.cancel();
+  assert.equal(jump.take(), false);
+  jump.queue();
+  assert.equal(jump.take(), true);
+  assert.equal(jump.take(), false);
+});
+
+test('editing the next query cancels a thread lookup that could focus the reply composer', () => {
+  const jump = quickFindJump();
+  const lookup = jump.start();
+  jump.cancel();
+  assert.equal(lookup.signal.aborted, true);
+  const next = jump.start();
+  const latest = jump.start();
+  assert.equal(next.signal.aborted, true);
+  assert.equal(latest.signal.aborted, false);
 });

@@ -5,7 +5,8 @@
 </script>
 
 <script lang="ts">
-  import { submitsCapture } from '../lib/hotkeys';
+  import { consumeCaptureEnter, preventRepeatedEnter } from '../lib/hotkeys';
+  import { copyTextWithFallback } from '../lib/assetActions';
   import { stripFade } from '../lib/stripFade';
   import { preserveSuffix } from '../lib/filename';
   import ProgressFill from './ProgressFill.svelte';
@@ -61,6 +62,8 @@
   }
 
   const body = $derived($draft.body);
+  const draftWarning = $derived(draft.warning);
+  let copyResult = $state<{ body: string; copied: boolean }>();
   const stagedFiles = $derived($draft.files);
   const placeholder = $derived(reply ? 'Write a reply...' : 'Drop anything...');
   const action = $derived(reply ? 'Reply' : 'Save');
@@ -362,16 +365,24 @@
     textareaEl?.focus();
   }
 
+  async function copyDraft() {
+    const text = body;
+    const copied = await copyTextWithFallback(text);
+    if (body !== text) return;
+    copyResult = { body: text, copied };
+    if (!copied) {
+      textareaEl?.focus();
+      textareaEl?.select();
+    }
+  }
+
   async function handleSubmit() {
     textareaEl?.focus();
     await draft.submit(onSubmit, true);
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    if (submitsCapture(e)) {
-      e.preventDefault();
-      handleSubmit();
-    }
+    if (consumeCaptureEnter(e)) void handleSubmit();
   }
 
   function handlePaste(e: ClipboardEvent) {
@@ -511,6 +522,19 @@
       </StagedAttachments>
     {/if}
 
+    {#if $draftWarning && body}
+      <div class="draft-warning" role="alert">
+        <span>
+          {#if $draftWarning === 'conflict'}Another window saved a different draft. Copy this text before leaving.
+          {:else if $draftWarning === 'limit'}This draft is too long to recover in full. Copy it before leaving.
+          {:else}Couldn’t save this draft on this device. Copy it before leaving.{/if}
+        </span>
+        <button type="button" onclick={copyDraft}>
+          {copyResult?.body === body ? (copyResult.copied ? 'Copied' : 'Copy manually') : 'Copy text'}
+        </button>
+      </div>
+    {/if}
+
     <div class="composer-row">
       <input
         bind:this={fileInput}
@@ -583,7 +607,7 @@
           <ChannelDestPicker {channels} {channel} onPick={(ch) => { onPick(ch); void tick().then(focus); }} />
         {/if}
         {#if !mobile.current || hasDraft}
-          <button type="button" class="send" disabled={!hasDraft} onclick={handleSubmit}
+          <button type="button" class="send" disabled={!hasDraft} onclick={handleSubmit} onkeydown={preventRepeatedEnter}
             data-tip={offline && !reply ? 'Save to Outbox' : action} data-shortcut="Enter" aria-label={action} aria-busy={sending && !hasDraft}>
             {action}
           </button>
@@ -598,6 +622,21 @@
 </div>
 
 <style>
+  .draft-warning {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px 0;
+    font-size: 12px;
+    color: var(--ink-secondary);
+  }
+  .draft-warning button {
+    flex: none;
+    color: var(--accent);
+    cursor: pointer;
+    font-weight: 500;
+  }
   .composer-row {
     display: flex;
     align-items: flex-end;

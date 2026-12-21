@@ -333,6 +333,64 @@ test('a rejected save keeps the draft and staged file until a successful retry',
   await page.locator('article').getByText('keep.txt', { exact: true }).first().waitFor();
 });
 
+test('Transfers previews and reloads the edited caption with its original file', async t => {
+  const page = await openPage(t);
+  const input = page.locator('main textarea');
+  const transfers = page.locator('[data-outbox-trigger]');
+  const row = page.locator('[data-outbox-item]').filter({ hasText: 'needed.txt' });
+  await input.fill('Original caption');
+  await page.locator('main input[type=file]').setInputFiles({
+    name: 'needed.txt', mimeType: 'text/plain', buffer: Buffer.from('file')
+  });
+  await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 1 });
+  await input.press('Enter');
+  await page.getByText(/Couldn't save/).waitFor();
+  await input.fill('Edited caption');
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await transfers.click();
+  await row.getByText('Edited caption', { exact: true }).waitFor();
+  await page.reload();
+  await page.locator('[data-channel-drop-slug="general"]').click();
+  await page.getByRole('button', { name: 'Destination #general' }).waitFor();
+  assert.equal(await input.inputValue(), '');
+  await transfers.click();
+  await row.getByText('Edited caption', { exact: true }).waitFor();
+  const sent = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await row.getByRole('button', { name: 'Retry' }).click();
+  const post = await (await sent).json();
+  assert.equal(post.body, 'Edited caption');
+  assert.equal(post.attachments[0].filename, 'needed.txt');
+  await transfers.waitFor({ state: 'detached' });
+});
+
+test('corrected retries keep the caption with its file and leave no stale text transfer', async t => {
+  const page = await openPage(t);
+  const input = page.locator('main textarea');
+  const transfers = page.locator('[data-outbox-trigger]');
+  for (const kind of ['document', 'text']) {
+    await input.fill('old ' + kind);
+    if (kind === 'document') {
+      await page.locator('main input[type=file]').setInputFiles({
+        name: 'document.txt', mimeType: 'text/plain', buffer: Buffer.from('document')
+      });
+    }
+    await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 1 });
+    await input.press('Enter');
+    const retry = page.locator('[data-wzyrm-part="action-toast"]').getByRole('button', { name: 'Retry' });
+    await retry.waitFor();
+    await transfers.waitFor();
+    await input.fill('corrected ' + kind);
+    const saved = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+    if (kind === 'document') await retry.click();
+    else await input.press('Enter');
+    const item = await (await saved).json();
+    assert.equal(item.body, 'corrected ' + kind);
+    if (kind === 'document') assert.equal(item.attachments[0].filename, 'document.txt');
+    await transfers.waitFor({ state: 'detached' });
+    assert.equal(await input.inputValue(), '');
+  }
+});
+
 test('reordering, splitting and recombining a rejected capture leave no duplicate transfers', async t => {
   const page = await openPage(t);
   const input = page.locator('main textarea');
@@ -1164,6 +1222,31 @@ async function find(page, query) {
   return input;
 }
 
+test('Quick Find keeps Pin view typing out of a delayed reply jump', { timeout: 12000 }, async t => {
+  const page = await openPage(t);
+  const parent = await save(page, 'A conversation about invoices');
+  const response = await page.request.post('/api/v1/channels/general/threads', { data: { parent_item_id: parent.id } });
+  const thread_id = (await response.json()).id;
+  const reply = await save(page, 'invoicejumpcheck', { thread_id });
+  const input = await find(page, reply.body);
+  const held = Promise.withResolvers();
+  await page.route(url => url.pathname.endsWith('/threads') && url.searchParams.has('archived'), r => held.resolve(r), { times: 1 });
+  await input.press('Enter');
+  const route = await held.promise;
+  const snapshot = await route.fetch();
+  await page.getByRole('button', { name: 'Pin view', exact: true }).click();
+  const name = page.getByLabel('View name', { exact: true });
+  await name.fill('Invoices');
+  await route.fulfill({ response: snapshot });
+  await page.locator('form.pin button[type=submit]:enabled').waitFor();
+  await page.keyboard.type(' for review', { delay: 20 });
+  assert.equal(await name.inputValue(), 'Invoices for review');
+  assert.equal(await name.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press('Enter');
+  await page.getByText('Saved view "Invoices for review"', { exact: true }).waitFor();
+  assert.equal(await page.locator('[data-drawer-thread]').count(), 0);
+});
+
 test('Quick Find opens direct and nested replies with their parent and keeps channel saves separate', async t => {
   const page = await openPage(t);
   let parent = await save(page, 'Review the recordings');
@@ -1554,6 +1637,32 @@ test('switching libraries retires the previous inspector and ignores late status
   await (await oldResponse).finished();
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await page.evaluate(() => localStorage.wzyrm_library_id), 'second-library');
+});
+
+test('Shelf destination search cannot implicitly submit the other channel form', async t => {
+  const page = await openForArrivals(t);
+  const shelf = page.locator('[data-wzyrm-part="shelf"]');
+  const arrival = page.locator('[data-wzyrm-part="incoming"]');
+  await save(page, 'Reference to send', { source_device: 'Office Phone' });
+  await arrival.getByRole('button', { name: 'Add to Shelf' }).click();
+  await shelf.getByRole('button', { name: /Save as Reference/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'Save as Reference' });
+  const search = dialog.getByRole('searchbox');
+  const posts = [];
+  page.on('request', req => {
+    if (req.method() === 'POST' && /\/channels\/[^/]+\/items$/.test(req.url())) posts.push(req.url());
+  });
+  for (const query of ['notes', 'unmatched-destination', 'notes']) {
+    await search.fill(query);
+    await search.press('Shift+Enter');
+    assert.equal(await search.evaluate(input => input.form), null);
+    assert.ok(await dialog.isVisible());
+  }
+  const posted = page.waitForResponse(r => posts.includes(r.url()) && r.request().method() === 'POST');
+  await search.press('Enter');
+  const result = await (await posted).json();
+  assert.equal(result.channel_slug, 'notes');
+  assert.equal(posts.length, 1);
 });
 
 test('browser Shelf drag reorders the saved references even after pointer cancellation', async t => {
@@ -2333,6 +2442,29 @@ test('a chosen destination survives both renames and a deleted target requires a
   await choose('kpop');
   const post = await submitImage(page, general.id);
   assert.equal(post.body, 'My photo');
+});
+
+test('a one-time destination ends on submit even while the request is pending', { timeout: 12000 }, async t => {
+  const page = await openPage(t);
+  const text = page.locator('main textarea');
+  const home = page.getByRole('button', { name: 'Destination #general' });
+  const notes = await (await page.request.get('/api/v1/channels/notes')).json();
+  await text.fill('Redirect this once');
+  await home.click();
+  const search = page.getByRole('combobox', { name: 'Find a channel' });
+  await search.fill('notes');
+  await search.press('Enter');
+  const held = Promise.withResolvers();
+  await page.route('**/api/v1/channels/' + notes.id + '/items', route => held.resolve(route), { times: 1 });
+  await text.press('Enter');
+  const request = await held.promise;
+  await home.waitFor();
+  await text.fill('Back to general');
+  await request.continue();
+  await request.request().response();
+  const next = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await text.press('Enter');
+  assert.equal((await (await next).json()).body, 'Back to general');
 });
 
 test('a rejected destination keeps the file and note for a single retry in another channel', async t => {
@@ -4606,6 +4738,28 @@ test('Trash distinguishes single-file posts sharing a caption in the list and co
       await trash.getByRole('button', { name: 'Cancel' }).click();
     }
   }
+});
+
+test('a delayed Undo cannot restore a later deletion of a revised post', { timeout: 12000 }, async t => {
+  const page = await openPage(t);
+  const note = await save(page, 'Original deletion');
+  const path = '/api/v1/items/' + note.id;
+  const card = page.locator(`main article[data-item-id="${note.id}"]`);
+  const undo = page.locator('[data-wzyrm-part="action-toast"]').getByRole('button', { name: 'Undo' });
+  await card.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete entire post', exact: true }).click();
+  const pending = Promise.withResolvers();
+  await page.route('**' + path + '/restore*', route => pending.resolve(route), { times: 1 });
+  await undo.click();
+  const held = await pending.promise;
+  assert.ok((await page.request.post(path + '/restore')).ok());
+  assert.ok((await page.request.patch(path, { data: { body: 'Revised deletion' } })).ok());
+  assert.ok((await page.request.delete(path)).ok());
+  await held.continue();
+  assert.equal((await held.request().response()).status(), 409);
+  const trash = await (await page.request.get('/api/v1/trash')).json();
+  assert.equal(trash.items.find(item => item.id === note.id)?.body, 'Revised deletion');
+  await page.getByText(/This deletion changed/).waitFor();
 });
 
 test('Trash dismisses a permanent deletion when a second window restores its target', async t => {

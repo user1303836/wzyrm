@@ -1,21 +1,23 @@
 <script lang="ts">
   import { showDialog } from '../lib/focus';
+  import { preventRepeatedEnter } from '../lib/hotkeys';
   import { channelLabel } from '../lib/channels';
   import { preserveSuffix } from '../lib/filename';
   import { formatTimeExact } from '../lib/format';
   import type { TrashEntry } from '../lib/types';
   import Icon from './Icon.svelte';
 
-  let { entries, error, onRestore, onPurge, onRefresh, onClose }: {
+  let { entries, version, error, onRestore, onPurge, onRefresh, onClose }: {
     entries: TrashEntry[] | null;
+    version: string;
     error: string;
     onRestore: (entry: TrashEntry) => Promise<void>;
-    onPurge: (entry?: TrashEntry) => Promise<void>;
+    onPurge: (version: string, entry?: TrashEntry) => Promise<void>;
     onRefresh: () => void;
     onClose: () => void;
   } = $props();
 
-  let confirm = $state.raw<TrashEntry | 'all' | null>(null);
+  let confirm = $state.raw<{ version: string; entry?: TrashEntry } | null>(null);
   let busy = $state(false);
   let notice = $state('');
   const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -25,12 +27,24 @@
     return entry.body?.trim() || entry.filename || 'Untitled post';
   }
 
+  function ask(entry?: TrashEntry) {
+    if (!version) {
+      notice = 'Update your hub to delete items permanently.';
+      return;
+    }
+    notice = '';
+    confirm = { version: entry?.deleted_at ?? version, entry };
+  }
+
   $effect(() => {
-    const target = confirm;
-    if (!target) return;
-    if (target === 'all' ? !entries?.length : !entries?.some(entry =>
+    if (!confirm || busy) return;
+    const target = confirm.entry;
+    if (!target ? confirm.version !== version || !entries?.length : !entries?.some(entry =>
       entry.kind === target.kind && entry.id === target.id && entry.deleted_at === target.deleted_at
-    )) confirm = null;
+    )) {
+      confirm = null;
+      notice = 'Trash changed. Review it before deleting again.';
+    }
   });
 
   async function act(operation: () => Promise<void>) {
@@ -87,18 +101,19 @@
             <button class="restore" disabled={busy || !!confirm || entry.parent_deleted}
               onclick={() => act(() => onRestore(entry))}>{entry.parent_deleted ? 'Restore post first' : 'Restore'}</button>
             <button class="danger" disabled={busy || !!confirm} title="Delete permanently"
-              aria-label="Delete permanently" onclick={() => confirm = entry}><Icon name="trash" size={14} /></button>
+              aria-label="Delete permanently" onclick={() => ask(entry)}><Icon name="trash" size={14} /></button>
           </li>
         {/each}
       </ul>
       <footer>
         {#if confirm}
           {@const choice = confirm}
-          <span>{choice === 'all' ? 'Permanently delete everything in Trash?' : `Permanently delete “${label(choice)}”?`}</span>
+          <span>{choice.entry ? `Permanently delete “${label(choice.entry)}”?` : 'Permanently delete everything in Trash?'}</span>
           <button disabled={busy} onclick={() => confirm = null}>Cancel</button>
-          <button class="danger" disabled={busy} onclick={() => act(() => onPurge(choice === 'all' ? undefined : choice))}>Delete permanently</button>
+          <button class="danger" disabled={busy} onkeydown={preventRepeatedEnter}
+            onclick={() => act(() => onPurge(choice.version, choice.entry))}>Delete permanently</button>
         {:else}
-          <button class="danger" disabled={busy} onclick={() => confirm = 'all'}>Empty Trash</button>
+          <button class="danger" disabled={busy} onclick={() => ask()}>Empty Trash</button>
         {/if}
       </footer>
     {/if}

@@ -163,6 +163,7 @@
     class="fixed inset-0 z-50 bg-[var(--bg-overlay)] flex items-center justify-center p-4"
     role="dialog"
     aria-modal="true"
+    data-history-overlay
     aria-label={link.title || link.domain}
   >
     <button type="button" aria-label="Close" onclick={onClose} use:overlayDrag class="fixed inset-0 cursor-default"></button>

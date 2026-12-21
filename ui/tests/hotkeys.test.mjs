@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, historyDirection, isEditableTarget,
-  isEditing, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, submitsCapture
+  altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, focusedThreadItem, historyDirection, isEditableTarget,
+  isEditing, isPlainEnter, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, consumeCaptureEnter
 } from '../src/lib/hotkeys.ts';
 import { isUndoShortcut } from '../src/lib/undo.ts';
 import { dismissLayer } from '../src/lib/layerStack.ts';
@@ -11,7 +11,38 @@ import { isTagDelimiter } from '../src/lib/tags.ts';
 const editor = { tagName: 'TEXTAREA' };
 const button = { tagName: 'BUTTON' };
 const key = (key, options = {}) => ({
-  key, target: editor, altKey: false, shiftKey: false, metaKey: false, ctrlKey: false, ...options
+  key, target: editor, altKey: false, shiftKey: false, metaKey: false, ctrlKey: false,
+  preventDefault() { this.defaultPrevented = true; }, ...options
+});
+
+test('thread shortcuts resolve the article containing focus, including a reply descendant', () => {
+  const parent = { id: 'root' }, reply = { id: 'response' };
+  const target = itemId => ({ closest: selector => selector.includes('thread-drawer') ? { dataset: { itemId } } : null });
+  assert.equal(focusedThreadItem(target(reply.id), parent, [reply]), reply);
+  assert.equal(focusedThreadItem(target(parent.id), parent, [reply]), parent);
+  assert.equal(focusedThreadItem(target('other'), parent, [reply]), undefined);
+  assert.equal(focusedThreadItem(button, parent, [reply]), undefined);
+});
+
+test('Shelf destination search sends only on a fresh unmodified Enter', () => {
+  assert.ok(isPlainEnter(key('Enter')));
+  assert.ok(!isPlainEnter(key('Tab')));
+  for (const flag of ['shiftKey', 'altKey', 'metaKey', 'ctrlKey', 'isComposing', 'repeat', 'defaultPrevented']) {
+    assert.equal(isPlainEnter(key('Enter', { [flag]: true })), false);
+  }
+  assert.equal(isPlainEnter(key('Enter', { keyCode: 229 })), false);
+});
+
+test('a held picker Enter cannot send a newly focused draft or insert a newline', () => {
+  const held = key('Enter', { repeat: true });
+  assert.equal(consumeCaptureEnter(held), false);
+  assert.equal(held.defaultPrevented, true);
+  const fresh = key('Enter');
+  assert.equal(consumeCaptureEnter(fresh), true);
+  assert.equal(fresh.defaultPrevented, true);
+  const line = key('Enter', { repeat: true, shiftKey: true });
+  assert.equal(consumeCaptureEnter(line), false);
+  assert.ok(!line.defaultPrevented);
 });
 
 test('holding Enter cannot advance through two confirmation steps', () => {
@@ -51,7 +82,7 @@ test('reassignment survives preference round trips without restoring the old own
 test('IME confirmation and cancellation never submit, dismiss, record or navigate', () => {
   for (const stage of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
     const enter = key('Enter', stage);
-    assert.equal(submitsCapture(enter), false);
+    assert.equal(consumeCaptureEnter(enter), false);
     assert.equal(isTagDelimiter(enter), false);
     assert.equal(comboFromKeyboardEvent(enter), null);
     assert.equal(dismissLayer(key('Escape', stage), [() => assert.fail('dismissed')]), false);
@@ -60,9 +91,9 @@ test('IME confirmation and cancellation never submit, dismiss, record or navigat
     const back = key('ArrowLeft', { ...stage, altKey: true, target: button });
     assert.equal(historyDirection(back, defaultHotkeyMap()), null);
   }
-  assert.equal(submitsCapture(key('Enter', { keyCode: 13 })), true);
-  assert.equal(submitsCapture(key('Enter', { shiftKey: true })), false);
-  assert.equal(submitsCapture(key('Enter', { defaultPrevented: true })), false);
+  assert.equal(consumeCaptureEnter(key('Enter', { keyCode: 13 })), true);
+  assert.equal(consumeCaptureEnter(key('Enter', { shiftKey: true })), false);
+  assert.equal(consumeCaptureEnter(key('Enter', { defaultPrevented: true })), false);
 });
 
 test('search fields only hand plain navigation keys to their result lists', () => {

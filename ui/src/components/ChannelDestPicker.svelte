@@ -61,7 +61,7 @@
     if (!isPlainKey(e) || !['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;
     e.preventDefault();
     if (e.key === 'Enter') {
-      if (matches[index]) choose(matches[index]);
+      if (!e.repeat && matches[index]) choose(matches[index]);
     } else void highlight(index + (e.key === 'ArrowDown' ? 1 : -1));
   }
 </script>

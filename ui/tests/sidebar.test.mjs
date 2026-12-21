@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { channelLabel, displayChannels } from '../src/lib/channels.ts';
 import { parseBodySegments } from '../src/lib/format.ts';
-import { clampSidebarWidth, isUnusedStarter, lensRows, lensTile, moveLens, sidebarPrefs, toggleEntry } from '../src/lib/sidebar.ts';
+import { clampSidebarWidth, inlineRename, isUnusedStarter, lensRows, lensTile, moveLens, sidebarPrefs, toggleEntry } from '../src/lib/sidebar.ts';
 
 test('Field tiles show one wide anchor and two rows with stable names and icons', () => {
   const rows = lensRows(sidebarPrefs(null).order);
@@ -106,4 +106,12 @@ test('only unused starter channels fold into More channels', () => {
   for (const change of [
     { name: 'Audio' }, { created_at: 'later' }, { item_count: 1 }, { threads: [{}] }, { category_id: 'c' }
   ]) assert.equal(isUnusedStarter({ ...audio, ...change }, general), false);
+});
+
+test('leaving a channel name unchanged preserves its custom slug on blur and Enter', () => {
+  const channel = { name: 'Reference Library', slug: 'ref' };
+  for (const input of [channel.name, ' Reference Library ', '  ']) assert.equal(inlineRename(channel, input), null);
+  assert.equal(inlineRename(channel, ' New Library '), 'New Library');
+  assert.equal(inlineRename(channel, 'ref'), 'ref');
+  assert.equal(inlineRename({ name: 'Work' }, 'Work'), null);
 });

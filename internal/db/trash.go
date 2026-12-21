@@ -2,10 +2,12 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/model"
@@ -91,6 +93,21 @@ const trashTargets = `
 	SELECT 'attachment', a.id, a.item_id, i.channel_id, a.deleted_at
 	FROM attachments a JOIN items i ON i.id=a.item_id WHERE a.deleted_at IS NOT NULL`
 
+const trashOrder = " ORDER BY t.deleted_at DESC, t.id DESC, t.kind"
+
+func addTrashVersion(h hash.Hash, kind, id string, deleted time.Time) {
+	fmt.Fprintf(h, "%q %q %s\n", kind, id, formatSortableTime(deleted))
+}
+
+// TrashVersion names the ordered deletion set returned by ListTrash.
+func TrashVersion(entries []TrashEntry) string {
+	h := sha256.New()
+	for _, entry := range entries {
+		addTrashVersion(h, entry.Kind, entry.ID, entry.DeletedAt)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
 func (d *DB) ListTrash(ctx context.Context, scopes []string, countOnly bool) ([]TrashEntry, int, error) {
 	source := " FROM (" + trashTargets + ") t JOIN channels c ON c.id=t.channel_id"
 	var args []any
@@ -119,8 +136,7 @@ func (d *DB) ListTrash(ctx context.Context, scopes []string, countOnly bool) ([]
 			SELECT f.item_id, MIN(f.filename) AS filename, COUNT(*) AS n
 			FROM items p JOIN attachments f ON f.item_id=p.id
 			WHERE p.deleted_at IS NOT NULL AND f.deleted_at IS NULL GROUP BY f.item_id
-		) files ON t.kind='item' AND files.item_id=t.item_id
-		ORDER BY t.deleted_at DESC, t.id DESC`, args...)
+		) files ON t.kind='item' AND files.item_id=t.item_id`+trashOrder, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -139,6 +155,10 @@ func (d *DB) ListTrash(ctx context.Context, scopes []string, countOnly bool) ([]
 }
 
 func (d *DB) Restore(ctx context.Context, kind, id, actorID string, scopes ...string) (*model.Item, *model.Event, error) {
+	return d.RestoreVersion(ctx, kind, id, actorID, "", scopes...)
+}
+
+func (d *DB) RestoreVersion(ctx context.Context, kind, id, actorID, expected string, scopes ...string) (*model.Item, *model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 	tx, err := d.sql.BeginTx(ctx, nil)
@@ -147,11 +167,11 @@ func (d *DB) Restore(ctx context.Context, kind, id, actorID string, scopes ...st
 	}
 	defer tx.Rollback()
 
-	var itemID, slug string
+	var itemID, slug, deleted string
 	var parentDeleted bool
-	err = tx.QueryRowContext(ctx, `SELECT t.item_id, c.slug, i.deleted_at IS NOT NULL
+	err = tx.QueryRowContext(ctx, `SELECT t.item_id, c.slug, i.deleted_at IS NOT NULL, t.deleted_at
 		FROM (`+trashTargets+`) t JOIN channels c ON c.id=t.channel_id JOIN items i ON i.id=t.item_id
-		WHERE t.kind=? AND t.id=?`, kind, id).Scan(&itemID, &slug, &parentDeleted)
+		WHERE t.kind=? AND t.id=?`, kind, id).Scan(&itemID, &slug, &parentDeleted, &deleted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}
@@ -164,6 +184,9 @@ func (d *DB) Restore(ctx context.Context, kind, id, actorID string, scopes ...st
 	}
 	if err := checkItemWrite(scopes, slug); err != nil {
 		return nil, nil, err
+	}
+	if expected != "" && parseTime(deleted).Format(time.RFC3339Nano) != expected {
+		return nil, nil, fmt.Errorf("%w: This deletion changed. Check Recently Deleted.", ErrConflict)
 	}
 	eventType := "item.updated"
 	if kind == "item" {
@@ -186,7 +209,7 @@ func (d *DB) Restore(ctx context.Context, kind, id, actorID string, scopes ...st
 	if err != nil {
 		return nil, nil, err
 	}
-	ev, err := d.recordItemChangeTx(ctx, tx, item, actorID, eventType)
+	ev, err := d.recordItemChangeTx(ctx, tx, item, actorID, eventType, time.Now().UTC())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -201,6 +224,11 @@ type PurgeResult struct {
 
 // The caller holds the storage removal lock until orphaned blobs have been deleted.
 func (d *DB) PurgeTrash(ctx context.Context, kind, id string, scopes ...string) (PurgeResult, error) {
+	return d.PurgeTrashVersion(ctx, kind, id, "", scopes...)
+}
+
+// A guarded purge compares the confirmed deletion(s) under the same lock as removal.
+func (d *DB) PurgeTrashVersion(ctx context.Context, kind, id, expected string, scopes ...string) (PurgeResult, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 	var result PurgeResult
@@ -214,11 +242,13 @@ func (d *DB) PurgeTrash(ctx context.Context, kind, id string, scopes ...string) 
 	if err != nil {
 		return result, err
 	}
-	q := "SELECT t.kind, t.id, c.slug FROM (" + trashTargets + ") t JOIN channels c ON c.id=t.channel_id"
+	q := "SELECT t.kind, t.id, c.slug, t.deleted_at FROM (" + trashTargets + ") t JOIN channels c ON c.id=t.channel_id"
 	var args []any
 	if kind != "" || id != "" {
 		q += " WHERE t.kind=? AND t.id=?"
 		args = append(args, kind, id)
+	} else if expected != "" {
+		q += trashOrder
 	}
 	rows, err := tx.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -226,13 +256,22 @@ func (d *DB) PurgeTrash(ctx context.Context, kind, id string, scopes ...string) 
 	}
 	defer rows.Close()
 	items, files := []string{}, []string{}
+	h := sha256.New()
+	var version string
 	for rows.Next() {
-		var k, target, slug string
-		if err := rows.Scan(&k, &target, &slug); err != nil {
+		var k, target, slug, deleted string
+		if err := rows.Scan(&k, &target, &slug, &deleted); err != nil {
 			return result, err
 		}
 		if err := checkItemWrite(scopes, slug); err != nil {
 			return result, err
+		}
+		if expected != "" {
+			if kind == "" {
+				addTrashVersion(h, k, target, parseTime(deleted))
+			} else {
+				version = parseTime(deleted).Format(time.RFC3339Nano)
+			}
 		}
 		if k == "item" {
 			items = append(items, target)
@@ -242,6 +281,14 @@ func (d *DB) PurgeTrash(ctx context.Context, kind, id string, scopes ...string) 
 	}
 	if err := rows.Err(); err != nil {
 		return result, err
+	}
+	if expected != "" {
+		if kind == "" {
+			version = fmt.Sprintf("%x", h.Sum(nil))
+		}
+		if version != expected {
+			return result, fmt.Errorf("%w: Trash changed. Review it before deleting again.", ErrConflict)
+		}
 	}
 	result.Count = len(items) + len(files)
 	if result.Count == 0 {

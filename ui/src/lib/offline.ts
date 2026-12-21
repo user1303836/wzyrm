@@ -358,6 +358,26 @@ export async function enqueueOfflineDrop(drop: QueuedDrop): Promise<QueuedDrop> 
   return (await stageOfflineDrops([drop]))[0];
 }
 
+export async function reviseRejectedDrop(drop: QueuedDrop, body: string) {
+  if (drop.memoryOnly && sessionDrops.has(drop.id)) return holdInMemory({ ...drop, body }, drop.memoryOnly);
+  let revised: QueuedDrop | undefined;
+  await writeTransaction(STORE_OUTBOX, store => {
+    const request = store.get(drop.id);
+    request.onsuccess = () => {
+      const current = request.result as QueuedDrop | undefined;
+      if (current?.state !== 'needs_attention' || current.sentItemId || current.libraryId !== drop.libraryId ||
+          current.channelId !== drop.channelId || current.body !== drop.body || current.createdAt !== drop.createdAt) return;
+      revised = { ...current, body };
+      store.put(revised);
+    };
+  });
+  if (revised) {
+    persisted.set(drop.id, revised);
+    signalChange();
+  }
+  return revised;
+}
+
 export async function updateOfflineDrop(drop: QueuedDrop): Promise<QueuedDrop> {
   if (drop.memoryOnly && flushingMemory) await flushingMemory;
   return drop.memoryOnly && sessionDrops.has(drop.id) ? holdInMemory(drop, drop.memoryOnly) : enqueueOfflineDrop(drop);

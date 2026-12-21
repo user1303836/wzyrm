@@ -6,14 +6,14 @@
   import { onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { autofocus, escape, focusNearest, focusPanel, gridNeighbor, navigationKey, overlayDrag, restoreFocus, showDialog } from './lib/focus';
-  import { dismissLayer } from './lib/layerStack';
+  import { blocksWorkspaceInput, dismissLayer } from './lib/layerStack';
   import { installTooltips } from './lib/tooltip';
   import { installEdgeScroll } from './lib/edgeScroll';
   import { captureFeedAnchor, createFeedScroll, feedEdges, hasFeedWindow, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
   import { provideMediaTools } from './lib/mediaTools.svelte';
   import { clearFileTypeIconCache } from './lib/fileIcons';
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
-  import { createSpacePreview } from './lib/lightboxPeek';
+  import { canPreviewWithSpace, createSpacePreview } from './lib/lightboxPeek';
   import TrashView from './components/TrashView.svelte';
   import { UndoStack, priorLocation, priorRoute, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
@@ -189,13 +189,13 @@
     type ThemeMode
   } from './lib/theme';
   import {
+    focusedThreadItem,
     formatComboDisplay,
     historyDirection,
     HOTKEY_DEFS,
     isCompositionKey,
     isEditableTarget,
     isEditing,
-    isInteractiveControl,
     loadSavedHotkeys,
     matchesHotkey,
     mergeHotkeys,
@@ -549,6 +549,7 @@
   let newThreadTitle = $state('');
 
   type ToastOptions = {
+    undoKey?: string;
     actionLabel?: string;
     onAction?: () => void;
     secondary?: { label: string; run: () => void };
@@ -561,6 +562,7 @@
   let trashOpen = $state(false);
   let trashCount = $state(0);
   let trashEntries = $state.raw<TrashEntry[] | null>(null);
+  let trashVersion = $state('');
   let trashError = $state('');
   let trashRequest: AbortController | undefined;
   let trashTimer: ReturnType<typeof setTimeout>;
@@ -1105,7 +1107,7 @@
   function offerUndo(message: string, run: UndoAction['run'], key?: string, label = 'Undo') {
     const action = { run, key };
     undo.push(action);
-    showToast(message, { actionLabel: label, onAction: () => void performUndo(action), durationMs: 7000 });
+    showToast(message, { undoKey: key, actionLabel: label, onAction: () => void performUndo(action), durationMs: 7000 });
   }
 
   async function performUndo(action = undo.current) {
@@ -1135,7 +1137,10 @@
       const result = await listTrash(!full, request.signal);
       if (request.signal.aborted) return;
       trashCount = result.total_count;
-      if (full) trashEntries = result.items;
+      if (full) {
+        trashEntries = result.items;
+        trashVersion = result.version ?? '';
+      }
       trashError = '';
     } catch (err) {
       if (!request.signal.aborted && full) trashError = err instanceof Error ? err.message : 'Could not load Recently Deleted.';
@@ -1157,11 +1162,24 @@
     toast = null;
   }
 
-  async function restoreFromTrash({ kind, id }: Pick<TrashEntry, 'kind' | 'id'>) {
+  function forgetTrashUndo(kind: TrashKind, id: string) {
+    const key = `trash:${kind}:${id}`;
+    undo.forget(key);
+    if (toast?.undoKey === key) toast = null;
+  }
+
+  async function restoreFromTrash({ kind, id, deleted_at }: Pick<TrashEntry, 'kind' | 'id' | 'deleted_at'>) {
     const revision = connectionRevision;
-    const restored = await restoreDeleted(kind, id);
+    const restored = await restoreDeleted(kind, id, deleted_at).catch(err => {
+      if (revision === connectionRevision && err instanceof HttpError && (err.status === 404 || err.status === 409)) {
+        forgetTrashUndo(kind, id);
+        void refreshTrash();
+        throw new Error('This deletion changed. Check Recently Deleted.');
+      }
+      throw err;
+    });
     if (revision !== connectionRevision) return;
-    undo.forget(`trash:${kind}:${id}`);
+    forgetTrashUndo(kind, id);
     upsertLocalItem(restored);
     scheduleTabDumpRefresh();
     arenaViewRef?.refresh();
@@ -1169,9 +1187,15 @@
     await refreshTrash();
   }
 
-  async function permanentlyDelete(entry?: TrashEntry) {
+  async function permanentlyDelete(version: string, entry?: TrashEntry) {
     const revision = connectionRevision;
-    const result = await purgeTrash(entry);
+    const result = await purgeTrash(version, entry).catch(async err => {
+      if (revision === connectionRevision && err instanceof HttpError && err.status === 409) {
+        await refreshTrash();
+        throw new Error('Trash changed. Review it before deleting again.');
+      }
+      throw err;
+    });
     if (revision !== connectionRevision) return;
     undo.forget(entry ? `trash:${entry.kind}:${entry.id}` : 'trash:');
     if (entry?.kind === 'item') {
@@ -1183,8 +1207,9 @@
     if (result.cleanup_pending) trashError = 'Deleted from Trash. Some storage files could not be cleaned up.';
   }
 
-  function deleted(message: string, kind: TrashKind, id: string) {
-    offerUndo(message, () => restoreFromTrash({ kind, id }), `trash:${kind}:${id}`);
+  function deleted(message: string, kind: TrashKind, id: string, version?: string) {
+    if (version) offerUndo(message, () => restoreFromTrash({ kind, id, deleted_at: version }), `trash:${kind}:${id}`);
+    else showToast(message + '. Restore it in Recently Deleted.');
     scheduleTrashRefresh();
     void refreshOfflinePins();
     void refreshBootstrap();
@@ -1193,10 +1218,10 @@
   async function deletePost(item: Item) {
     const revision = connectionRevision;
     try {
-      await deleteItem(item.id);
+      const result = await deleteItem(item.id);
       if (revision !== connectionRevision) return;
       handleItemRemoved(item.id);
-      deleted('Deleted post', 'item', item.id);
+      deleted('Deleted post', 'item', item.id, result.deleted_at);
     } catch { showToast('Could not delete post'); }
   }
 
@@ -1807,8 +1832,8 @@
       else if (result.item) upsertLocalItem(result.item);
       else refreshLive(result.item_id);
       if (inspectedTarget?.itemId === result.item_id) inspectedTarget = null;
-      if (result.item_deleted) deleted('Deleted post', 'item', result.item_id);
-      else deleted(`Removed ${att.filename}`, 'attachment', att.id);
+      if (result.item_deleted) deleted('Deleted post', 'item', result.item_id, result.deleted_at);
+      else deleted(`Removed ${att.filename}`, 'attachment', att.id, result.deleted_at);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not remove file');
     }
@@ -2926,7 +2951,7 @@
         const next = remaining.get(old.id);
         if (old.libraryId === library && (next?.channelId !== old.channelId ||
             (old.state === 'editing') !== (next?.state === 'editing'))) {
-          transferDrafts.release(old.id);
+          transferDrafts.release(old);
           draftFor.discard(old.id);
         }
       }
@@ -3993,7 +4018,7 @@
     return channelHub === getEffectiveHubUrl() && (getStoredLibraryId() ?? activeLibraryId) === activeLibraryId;
   }
 
-  async function flushOfflineQueue(opts?: { includeFailed?: boolean; targetIds?: string[] }) {
+  async function flushOfflineQueue(opts?: { includeFailed?: boolean; targetIds?: string[]; reviewed?: QueuedDrop[] }) {
     const library = activeLibraryId;
     if (flushingQueue || changingDrop || !library) return;
     if (!channels.length || !channelsAreCurrent()) {
@@ -4009,6 +4034,7 @@
     }
 
     async function flush() {
+      if (opts?.includeFailed) await transferDrafts.flush(opts.targetIds);
       const queued = await readOutbox(library);
       if (revision !== connectionRevision || library !== activeLibraryId) return;
       offlineDrops = queued;
@@ -4024,11 +4050,21 @@
       for (const drop of candidates) {
         if (!isCurrent()) return;
         try {
+          if (opts?.reviewed && !opts.reviewed.some(row => row.id === drop.id && row.body === drop.body &&
+              row.channelId === drop.channelId && row.threadId === drop.threadId)) {
+            showToast('Transfer changed. Review it before retrying.');
+            continue;
+          }
           const target = currentChannels.resolve(drop.channelId);
           if (!target && !drop.sentItemId) throw new HttpError(404, unavailableDestination);
           offlineDrops = offlineDrops.map(row => row.id === drop.id ? { ...row, uploading: true } : row);
+          const correction = transferDrafts.retryBody(drop.id);
+          if (correction !== undefined && correction !== drop.body) {
+            showToast('The draft changed. Save it from the composer.');
+            continue;
+          }
           const saved = await duringUpload([drop.id], () => sendDrop(drop, { isCurrent }));
-          transferDrafts.release(drop.id);
+          transferDrafts.release(drop);
           if (saved && isCurrent()) {
             confirmedCapture(wasEmpty, saved);
             upsertLocalItem(saved);
@@ -4070,15 +4106,20 @@
     }
 
     async function edit() {
+      await transferDrafts.flush([id]);
       await draftFor.flush(id);
       const drop = (await readOutbox(library)).find(d => d.id === id);
       if (!drop || drop.uploading || revision !== connectionRevision) return;
+      const correction = transferDrafts.retryBody(id);
+      if (correction !== undefined && correction !== drop.body) {
+        return showToast('The draft changed. Review it before updating this transfer.');
+      }
       const channel = currentChannels.resolve(target ?? drop.channelId);
       if (action === 'change') {
         if (drop.sentItemId) return;
         if (!channel || channel.id !== target) return showToast('Choose an available channel in Transfers.');
         const moved = await updateOfflineDrop(changeDestination(drop, channel));
-        transferDrafts.release(id);
+        transferDrafts.release(drop);
         draftFor.discard(id);
         draftFor.recover(moved);
         return;
@@ -4087,7 +4128,7 @@
         if (drop.sentItemId) return;
         if (!channel) return showToast('Choose an available channel in Transfers.');
         const editing = await editOfflineDrop(drop);
-        transferDrafts.release(id);
+        transferDrafts.release(drop);
         const draft = draftFor.recover(editing);
         if (!draft || revision !== connectionRevision) return;
         const threadId = editing.threadId ?? null;
@@ -4102,7 +4143,7 @@
         return;
       }
       await removeOfflineDrop(id);
-      transferDrafts.release(id);
+      transferDrafts.release(drop);
       draftFor.discard(id);
       if (revision !== connectionRevision) return;
       offerUndo('Discarded queued item', async () => {
@@ -4266,22 +4307,23 @@
     void jumpToResult(item);
   }
 
-  function jumpToResult(item: Item) {
+  function jumpToResult(item: Item, request?: AbortController) {
     aroundAnchor = null;
     inspectedTarget = null;
     activeReplyParent = null;
     pinnedDrawerOpen = false;
-    return jumpToItem(item);
+    return jumpToItem(item, false, request);
   }
 
-  async function openSearchResult(item: Item, match = item.match_context) {
+  async function openSearchResult(item: Item, match = item.match_context, request?: AbortController) {
     const att = item.attachments?.find(file => file.id === match?.attachment_id);
     if (match?.source === 'transcript' && att?.kind !== 'video') {
       const url = youtubeAt(item, match);
       if (url && await openExternalUrl(url)) return;
     }
     const library = activeLibraryId;
-    await jumpToResult(item);
+    if (request?.signal.aborted) return;
+    await jumpToResult(item, request);
     if (!match || focusedItemId !== item.id || activeLibraryId !== library) return;
     if ((match.source === 'ocr' && att?.kind === 'image') ||
         (match.source === 'transcript' && match.timestamp_ms != null && att?.kind === 'video')) {
@@ -4326,15 +4368,15 @@
     }
   }
 
-  async function jumpToItem(item: Item, initial = false) {
+  async function jumpToItem(item: Item, initial = false, intent?: AbortController) {
     item = currentChannels.item(item);
     freshDeviceSaves = freshDeviceSaves.filter(save => save.id !== item.id);
     if (!quickFind) rememberOpened(activeLibraryId, item.id);
     const origin = item.metadata?.arena_parent_id;
     if (item.actor_id === 'system:arena' && item.thread_id && typeof origin === 'string') {
       const library = activeLibraryId;
-      const parent = await fetchItem(origin).catch(() => null);
-      if (library !== activeLibraryId) return;
+      const parent = await fetchItem(origin, intent?.signal).catch(() => null);
+      if (intent?.signal.aborted || library !== activeLibraryId) return;
       const collection = parent && arenaCollections(parent).find((c) =>
         c.thread_id === item.thread_id && c.slug === item.metadata?.arena_channel_slug);
       if (parent && collection) {
@@ -4350,10 +4392,11 @@
     if (channel && item.thread_id && !channel.threads?.some(thread => thread.id === item.thread_id)) {
       // Bootstrap lists standalone threads only. Replies belong in their parent's drawer.
       overlayRequest?.abort();
-      const request = overlayRequest = new AbortController();
+      const request = overlayRequest = intent ?? new AbortController();
       const library = activeLibraryId;
       try {
         const threads = await fetchChannelThreads(channel.id, request.signal);
+        if (request.signal.aborted || library !== activeLibraryId) return;
         const thread = threads.find(row => row.id === item.thread_id);
         if (!thread) throw new Error('Missing thread');
         if (thread.parent_item_id) {
@@ -4413,11 +4456,11 @@
     await tick();
   }
 
-  async function handleSendDrop(posts: CapturePost[]) {
+  function handleSendDrop(posts: CapturePost[]) {
     const target = capture;
-    const saved = await saveToChannel(posts, destination, target.threadId, false, target.draft);
-    if (saved === posts.length && capture === target && !target.draft.hasContent) pickedCapture = undefined;
-    return saved;
+    const channel = destination;
+    if (channel && channelsAreCurrent()) pickedCapture = undefined;
+    return saveToChannel(posts, channel, target.threadId, false, target.draft);
   }
 
   function dropOnChannel(files: File[], channelId: string) {
@@ -4443,6 +4486,7 @@
     const revision = connectionRevision;
     const scroll = feedScroll;
     const wasEmpty = emptyBeforeSave;
+    const redirected = !reply && (channel.id !== homeChannelId || threadId !== defaultCapture.threadId);
     const isCurrent = () => revision === connectionRevision && channelsAreCurrent();
     let saved = 0;
     let queued: QueuedDrop | undefined;
@@ -4456,7 +4500,7 @@
         onThread: id => { if (isCurrent() && reply && activeReplyParent?.id === reply.id) activeReplyThreadId = id; },
         onProgress: p => { if (isCurrent()) uploadProgress = p; },
         onStaged: drops => {
-          for (const id of replaced) transferDrafts.release(id, true);
+          for (const id of replaced) transferDrafts.submitted(id);
           const warning = drops.find(d => d.memoryOnly)?.memoryOnly;
           if (!warning) draft?.staged(posts);
           if (!isCurrent()) return;
@@ -4468,17 +4512,18 @@
         const post = posts[i];
         if ('channelSlug' in result) {
           queued = result;
-          if (draft && result.state === 'needs_attention') {
+          // A redirected draft can share the home editor. Leave its rejection in Transfers.
+          if (draft && !redirected && result.state === 'needs_attention') {
             transferDrafts.hold(result.id, draft, post);
-            if (!result.memoryOnly) draft.storedInTransfers(post);
+            draft.storedInTransfers(post, result);
           } else {
             saved++;
-            transferDrafts.release(result.id, true);
+            transferDrafts.submitted(result.id);
           }
           if (isCurrent() && result.state === 'queued') isOffline = true;
         } else {
           saved++;
-          if (post.transferId) transferDrafts.release(post.transferId, true);
+          if (post.transferId) transferDrafts.submitted(post.transferId);
           if (isCurrent()) {
             confirmedCapture(wasEmpty, result);
             upsertLocalItem(result);
@@ -4884,6 +4929,10 @@
 
   async function handleWSEvent(ev: WSEvent) {
     if (ev.seq > latestSeq) latestSeq = ev.seq;
+    if (ev.restored && ev.item_id) {
+      forgetTrashUndo('item', ev.item_id);
+      for (const file of ev.payload?.attachments ?? []) forgetTrashUndo('attachment', file.id);
+    }
     if (ev.type === 'trash.updated' || ev.type === 'item.deleted' || ev.type === 'item.updated' ||
         (ev.type === 'item.created' && trashCount)) scheduleTrashRefresh();
 
@@ -5399,7 +5448,10 @@
     if (!direction) return;
     if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target instanceof Element &&
         e.target.closest('[data-staged-file], [data-wzyrm-part="shelf"], [data-wzyrm-part="quick-find"]')) return;
-    if (settingsOpen || onboardingOpen || addDeviceOpen || document.querySelector('dialog[open]:not([data-wzyrm-part="lightbox"])')) return;
+    if (blocksWorkspaceInput('history')) {
+      if (e.altKey || e.metaKey || e.ctrlKey) e.preventDefault();
+      return;
+    }
     if (navigation.go(direction)) {
       e.preventDefault();
       e.stopPropagation();
@@ -5408,7 +5460,7 @@
 
   function handleHistoryMouse(e: MouseEvent) {
     if (e.defaultPrevented || (e.button !== 3 && e.button !== 4)) return;
-    if (navigation.go(e.button === 3 ? -1 : 1)) e.preventDefault();
+    if (blocksWorkspaceInput('history') || navigation.go(e.button === 3 ? -1 : 1)) e.preventDefault();
   }
 
   function stepFocusedItem(e: KeyboardEvent) {
@@ -5526,30 +5578,34 @@
       }
     }
 
+    const threadItem = focusedThreadItem(e.target, activeReplyParent, threadReplies);
+    const threadFile = threadItem && e.target instanceof HTMLElement
+      ? threadItem.attachments?.find(file => file.id === (e.target as HTMLElement).dataset.previewId) : undefined;
     if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena &&
         matchesHotkey(e, hotkeys.add_to_shelf) &&
         !(e.target instanceof Element && e.target.closest('[data-wzyrm-part="shelf"]'))) {
       const focused = feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:focus');
-      const hover = pointToPreview && feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:hover');
-      const fileId = (hover || focused)?.dataset.previewId;
-      const item = fileId
+      const hover = pointToPreview ? feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:hover') : null;
+      const fileId = threadItem ? threadFile?.id : (focused || hover)?.dataset.previewId;
+      const item = threadItem ?? (fileId
         ? (semanticView ? semanticItems : filteredItems).find(row => row.attachments?.some(att => att.id === fileId))
-        : (semanticView ? semanticItems : filteredItems).find(row => row.id === (browseFile?.item_id ?? focusedItemId));
-      if (selectedAttachments.length || item) {
+        : (semanticView ? semanticItems : filteredItems).find(row => row.id === (browseFile?.item_id ?? focusedItemId)));
+      if (selectedEntries.length || item) {
         e.preventDefault();
         if (e.repeat) return;
-        if (selectedAttachments.length) void keepSelectionOnShelf();
+        if (selectedEntries.length) void keepSelectionOnShelf();
+        else if (threadItem) void keepOnShelf(threadItem, threadFile);
         else if (item) void keepOnShelf(item, fileId ? item.attachments?.find(att => att.id === fileId) : browseFile);
         return;
       }
     }
 
-    if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
+    if (!threadItem && !editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
       e.preventDefault();
       return;
     }
     if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena && !activeTabDumpId &&
-        semanticView && semanticRef?.handleKey(e)) {
+        !threadItem && semanticView && semanticRef?.handleKey(e)) {
       e.preventDefault();
       return;
     }
@@ -5558,10 +5614,10 @@
       return;
     }
 
-    const fileControl = e.target instanceof HTMLElement && e.target.closest('[data-file-row] button');
-    const tile = e.key === ' ' && !e.shiftKey && !fileControl && feedViewportEl
-      ? (pointToPreview && feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover')) ||
-        feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus')
+    const previewKey = e.key === ' ' && !e.shiftKey && canPreviewWithSpace(e.target) && canPreviewWithSpace(document.activeElement);
+    const tile = previewKey && !threadItem && feedViewportEl
+      ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus') ||
+        (pointToPreview ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover') : null)
       : null;
     if (browseRef && !tile?.matches('[data-file-row]') && !modalActive && !e.altKey && !e.metaKey && !e.ctrlKey && e.target instanceof HTMLElement &&
         (!editing || e.target.matches('[data-file-row] input[type="checkbox"]'))) {
@@ -5574,13 +5630,12 @@
     }
 
     if (
-      e.key === ' ' &&
+      previewKey &&
       !e.metaKey &&
       !e.ctrlKey &&
       !e.altKey &&
       !editing &&
       !document.activeElement?.closest('[role="dialog"]') &&
-      (tile || (!isInteractiveControl(e.target) && !isInteractiveControl(document.activeElement))) &&
       !quickFind &&
       !settingsOpen &&
       !addDeviceOpen &&
@@ -5597,8 +5652,8 @@
         goBack();
         return;
       }
-      const id = tile?.dataset.previewId;
-      const focused = (id && streamItems.find(it => it.attachments?.some(file => file.id === id))) || toolbarItem;
+      const id = threadFile?.id ?? tile?.dataset.previewId;
+      const focused = threadItem || (id && streamItems.find(it => it.attachments?.some(file => file.id === id))) || toolbarItem;
       if (focused) {
         const files = matchedAttachments(focused);
         const audio = files.find((a) => a.kind === 'audio');
@@ -5608,7 +5663,7 @@
           files.find(a => a.kind === 'file' || a.kind === 'document');
         const readable = focused.links?.find(articleSource);
 
-        if (isAudioAuditionContext && audio) {
+        if (!threadItem && isAudioAuditionContext && audio) {
           e.preventDefault();
           auditionToggleNonce += 1;
           return;
@@ -5625,7 +5680,8 @@
         }
         if (audio) {
           e.preventDefault();
-          auditionToggleNonce += 1;
+          if (threadItem) spacePreview.press({ att: audio, item: threadItem });
+          else auditionToggleNonce += 1;
           return;
         }
       }
@@ -5647,10 +5703,10 @@
         inspectedTarget = null;
         return;
       }
-      const target = toolbarItem;
+      const target = threadItem ?? toolbarItem;
       if (target) {
         e.preventDefault();
-        openInspector(target, toolbarFile?.id);
+        openInspector(target, threadItem ? threadFile?.id : toolbarFile?.id);
         return;
       }
     }
@@ -6093,6 +6149,7 @@
     };
     function syncDeviceSettings(event: StorageEvent) {
       updates.sync(event);
+      draftFor.storageChanged(event.key);
       if (event.key === firstRunKey && event.newValue !== 'captured') recallId = undefined;
       if (event.key === outboxSignal) void refreshOfflineDrops(true);
       if (event.key === handoffSetting) acceptHandoffs = acceptsHandoffs();
@@ -6105,7 +6162,7 @@
     function warnUnpersisted(event: BeforeUnloadEvent) {
       void capture.draft.flush();
       void replyDraft?.flush();
-      void protectOutbox(event, !!(saving || sendingReplies || changingDrop || $activeRecordings))?.then(() => refreshOfflineDrops());
+      void protectOutbox(event, !!(saving || sendingReplies || changingDrop || $activeRecordings || draftFor.unsafeToClose()))?.then(() => refreshOfflineDrops());
     }
     window.addEventListener('beforeunload', warnUnpersisted);
     window.addEventListener('storage', syncDeviceSettings);
@@ -7193,8 +7250,8 @@
       }}
       onOpenHotkeys={() => openSettings('hotkeys')}
       onReconnectStorage={handleReconnectStorage}
-      onRetryAllOutbox={() => flushOfflineQueue({ includeFailed: true })}
-      onRetryOutboxItem={(id) => flushOfflineQueue({ includeFailed: true, targetIds: [id] })}
+      onRetryAllOutbox={() => flushOfflineQueue({ includeFailed: true, reviewed: offlineDrops })}
+      onRetryOutboxItem={(id) => flushOfflineQueue({ includeFailed: true, targetIds: [id], reviewed: offlineDrops })}
       onDiscardOutboxItem={id => editTransfer(id, 'discard')}
       onRestoreOutboxItem={id => editTransfer(id, 'restore')}
       onChangeOutboxDestination={(id, target) => editTransfer(id, 'change', target)}
@@ -7202,7 +7259,7 @@
   </div>
 
   {#if trashOpen}
-    <TrashView entries={trashEntries} error={trashError} onRefresh={refreshTrash} onRestore={restoreFromTrash}
+    <TrashView entries={trashEntries} version={trashVersion} error={trashError} onRefresh={refreshTrash} onRestore={restoreFromTrash}
       onPurge={permanentlyDelete} onClose={() => { trashOpen = false; trashEntries = null; }} />
   {/if}
 
@@ -7225,7 +7282,7 @@
         deviceName={device.name}
         onClose={goBack}
         onSelectChannel={(slug) => selectAndFocusComposer({ kind: 'channel', slug })}
-        onSelectItem={openSearchResult}
+        onSelectItem={(item, request) => openSearchResult(item, item.match_context, request)}
         onPinView={handlePinView}
       />
     {/key}

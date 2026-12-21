@@ -1,3 +1,5 @@
+import type { Item } from './types';
+
 export type HotkeyActionId =
   | 'history_back'
   | 'history_forward'
@@ -237,12 +239,18 @@ export function isPlainKey(event: KeyboardEvent) {
     !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 }
 
+export function isPlainEnter(event: KeyboardEvent) {
+  return event.key === 'Enter' && !event.repeat && isPlainKey(event);
+}
+
 export function preventRepeatedEnter(event: KeyboardEvent) {
   if (event.key === 'Enter' && event.repeat) event.preventDefault();
 }
 
-export function submitsCapture(event: KeyboardEvent) {
-  return event.key === 'Enter' && !event.shiftKey && !event.defaultPrevented && !isCompositionKey(event);
+export function consumeCaptureEnter(event: KeyboardEvent) {
+  if (event.key !== 'Enter' || event.shiftKey || event.defaultPrevented || isCompositionKey(event)) return false;
+  event.preventDefault();
+  return !event.repeat;
 }
 
 export function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
@@ -280,9 +288,16 @@ export function isEditing(e: Event): boolean {
   return typeof document !== 'undefined' && document.activeElement !== e.target && isEditableTarget(document.activeElement);
 }
 
+export function focusedThreadItem(target: EventTarget | null, parent: Item | null, replies: Item[]) {
+  if (!parent) return;
+  const id = (target as Element | null)?.closest?.<HTMLElement>('[data-wzyrm-part="thread-drawer"] article[data-item-id]')?.dataset.itemId;
+  if (!id) return;
+  return id === parent.id ? parent : replies.find(reply => reply.id === id);
+}
+
 export function isInteractiveControl(target: EventTarget | null): boolean {
   return !!(target as Element | null)?.closest?.(
-    'button, a, summary, input, textarea, select, [role="button"], [role="switch"], [role="checkbox"], [role="slider"], [role="link"], [role="menuitem"], [role="tab"], [role="radio"]'
+    'button, a, summary, input, textarea, select, video[controls], audio[controls], [role="button"], [role="switch"], [role="checkbox"], [role="slider"], [role="link"], [role="menuitem"], [role="tab"], [role="radio"]'
   );
 }
 
