@@ -186,7 +186,7 @@ func (d *DB) Restore(ctx context.Context, kind, id, actorID string, scopes ...st
 	if err != nil {
 		return nil, nil, err
 	}
-	ev, err := d.recordItemChangeTx(ctx, tx, item, actorID, eventType)
+	ev, err := d.recordItemChangeTx(ctx, tx, item, actorID, eventType, time.Now().UTC())
 	if err != nil {
 		return nil, nil, err
 	}
