@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { autofocus, escape, focusNearest, focusPanel, navigationKey, overlayDrag, restoreFocus, rovingList, showDialog } from '../lib/focus';
   import { openContextMenu, type ContextMenuEntry, type ContextMenuAction } from '../lib/contextMenu';
+  import { nameForm, submitName } from '../lib/nameForm';
   import { channelLabel } from '../lib/channels';
   import { isMergeableChannel, pruneChannelSelection, updateChannelSelection } from '../lib/channelMerge';
   import { dropChannel, stepChannel, type ChannelGroup, type ChannelMove } from '../lib/channelOrder';
@@ -74,7 +75,7 @@
     onOpenSettings: () => void;
     trashCount: number;
     onOpenTrash: () => void;
-    onCreateChannel: (name: string, icon: string, categoryId: string | null) => Promise<void>;
+    onCreateChannel: (name: string, icon: string, categoryId: string | null) => Promise<string>;
     onCreateCategory: (name: string) => Promise<void>;
     onToggleCategory: (cat: Category) => Promise<void>;
     onRenameCategory: (cat: Category, name: string) => Promise<void>;
@@ -104,11 +105,9 @@
     return focusPanel(rail).destroy;
   });
 
-  let showNewChannel = $state(false);
-  let newChanName = $state('');
+  let channelForm = $state<ReturnType<typeof nameForm>>();
   let newChanCategory = $state<string>('');
-  let showNewCategory = $state(false);
-  let newCatName = $state('');
+  let categoryForm = $state<ReturnType<typeof nameForm>>();
   let tagsExpanded = $state(false);
   let renaming = $state<Channel | Category | null>(null);
   let renameDraft = $state('');
@@ -170,14 +169,12 @@
   }
 
   function cancelChannel() {
-    showNewChannel = false;
-    newChanName = '';
+    channelForm = undefined;
     newChanCategory = '';
   }
 
   function cancelCategory() {
-    showNewCategory = false;
-    newCatName = '';
+    categoryForm = undefined;
   }
 
   let prefs = $state.raw(sidebarPrefs(null));
@@ -477,18 +474,21 @@
 
   async function submitChannel(e: SubmitEvent) {
     e.preventDefault();
-    const name = newChanName.trim();
-    if (!name) return;
-    await onCreateChannel(name, '', newChanCategory || null);
+    const form = channelForm;
+    if (!form) return;
+    const library = libraryId;
+    const element = e.currentTarget as HTMLFormElement;
+    const created = await submitName(form, name => onCreateChannel(name, '', newChanCategory || null));
+    if (!created || form !== channelForm || library !== libraryId) return;
+    const focused = element.contains(document.activeElement) || document.activeElement === document.body;
     cancelChannel();
+    if (focused) onSelect({ kind: 'channel', slug: created.result });
   }
 
   async function submitCategory(e: SubmitEvent) {
     e.preventDefault();
-    const name = newCatName.trim();
-    if (!name) return;
-    await onCreateCategory(name);
-    cancelCategory();
+    const form = categoryForm;
+    if (form && await submitName(form, onCreateCategory) && form === categoryForm) cancelCategory();
   }
 
   onMount(() => {
@@ -833,8 +833,9 @@
           <button
             type="button"
             onclick={() => {
-              showNewCategory = !showNewCategory;
-              if (showNewCategory) showNewChannel = false;
+              cancelChannel();
+              if (categoryForm) cancelCategory();
+              else categoryForm = nameForm();
             }}
             class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
             data-tip
@@ -845,8 +846,9 @@
           <button
             type="button"
             onclick={() => {
-              showNewChannel = !showNewChannel;
-              if (showNewChannel) showNewCategory = false;
+              cancelCategory();
+              if (channelForm) cancelChannel();
+              else channelForm = nameForm();
             }}
             class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
             data-tip
@@ -882,11 +884,13 @@
         </div>
       {/if}
 
-      {#if showNewChannel}
+      {#if channelForm}
         <form use:restoreFocus use:escape={cancelChannel} onsubmit={submitChannel} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
           <input
             use:autofocus
-            bind:value={newChanName}
+            bind:value={channelForm.name}
+            readonly={channelForm.busy}
+            aria-label="Channel name"
             placeholder="channel-name"
             required
             class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)]"
@@ -894,6 +898,7 @@
           {#if categories.length > 0}
             <select
               bind:value={newChanCategory}
+              disabled={channelForm.busy}
               class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11px] text-[var(--ink-secondary)] outline-none"
             >
               <option value="">No category</option>
@@ -902,6 +907,7 @@
               {/each}
             </select>
           {/if}
+          {#if channelForm.error}<p role="alert" class="text-xs text-[var(--status-danger-ink)]">{channelForm.error}</p>{/if}
           <div class="flex justify-end gap-1.5">
             <button
               type="button"
@@ -912,6 +918,7 @@
             </button>
             <button
               type="submit"
+              disabled={channelForm.busy || !channelForm.name.trim()}
               class="text-[11px] px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
             >
               Add
@@ -920,15 +927,18 @@
         </form>
       {/if}
 
-      {#if showNewCategory}
+      {#if categoryForm}
         <form use:restoreFocus use:escape={cancelCategory} onsubmit={submitCategory} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
           <input
             use:autofocus
-            bind:value={newCatName}
+            bind:value={categoryForm.name}
+            readonly={categoryForm.busy}
+            aria-label="Category name"
             placeholder="Category name"
             required
             class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)]"
           />
+          {#if categoryForm.error}<p role="alert" class="text-xs text-[var(--status-danger-ink)]">{categoryForm.error}</p>{/if}
           <div class="flex justify-end gap-1.5">
             <button
               type="button"
@@ -939,6 +949,7 @@
             </button>
             <button
               type="submit"
+              disabled={categoryForm.busy || !categoryForm.name.trim()}
               class="text-[11px] px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
             >
               Create

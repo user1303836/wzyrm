@@ -15,6 +15,7 @@
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
   import { canPreviewWithSpace, createSpacePreview } from './lib/lightboxPeek';
   import TrashView from './components/TrashView.svelte';
+  import { nameForm, submitName } from './lib/nameForm';
   import { UndoStack, priorLocation, priorRoute, undoCopies, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
     createNavHistory, navFromHash, sameWorkspace, savedViewState, workspaceQuery, workspaceState,
@@ -546,8 +547,7 @@
   let autoOpenedOnboarding = $state(false);
   let startingLocalHubOnBoot = $state(inTauri && isLoopbackHub(getEffectiveHubUrl()));
   let slowLocalBoot = $state(false);
-  let showNewThread = $state(false);
-  let newThreadTitle = $state('');
+  let threadForm = $state<ReturnType<typeof nameForm>>();
 
   type ToastOptions = {
     undoKey?: string;
@@ -925,7 +925,7 @@
     quietShortcut: formatComboDisplay(hotkeys.toggle_quiet),
     dateOpen: !!dateTarget,
     filteredByDate: !!resolvedDateFilter,
-    threadOpen: showNewThread,
+    threadOpen: !!threadForm,
     tabsOpen: tabDumpModalOpen,
     inspecting: !!inspectedTarget,
     plugins: pluginActions.length > 0,
@@ -2914,8 +2914,7 @@
         activeReplyThreadId = activeTabDumpId = focusedItemId = null;
         pinnedDrawerOpen = false;
         dateTarget = viewDraft = null;
-        showNewThread = false;
-        newThreadTitle = '';
+        threadForm = undefined;
         readerLink = lightboxEntry = restoreLoop = null;
         for (const key of Object.keys(downloads)) delete downloads[key];
         offlineDrops = [];
@@ -3887,7 +3886,7 @@
         break;
       case 'thread':
         closeDrawers();
-        showNewThread = !showNewThread;
+        threadForm = threadForm ? undefined : nameForm();
         break;
       case 'tabs':
         tabDumpModalChannelId = null;
@@ -4282,7 +4281,7 @@
     activeTabDumpId = null;
     libraryRestore = restore?.library;
     applyWorkspace(workspace);
-    showNewThread = false;
+    threadForm = undefined;
     focusedItemId = restore?.focusedItemId ?? jump?.id ?? null;
     clearSelection();
     loadingFeed = workspace.viewMode !== 'semantic';
@@ -5354,20 +5353,24 @@
 
   async function handleCreateStandaloneThread(e: SubmitEvent) {
     e.preventDefault();
-    if (!activeChannel || !newThreadTitle.trim()) return;
+    const form = threadForm;
+    if (!activeChannel || !form) return;
     const channelId = activeChannel.id;
+    const revision = connectionRevision;
+    const element = e.currentTarget as HTMLFormElement;
     if (!channelsAreCurrent()) return showToast('Reconnect to your library before saving.');
-    try {
-      const th = await createThread(channelId, { title: newThreadTitle.trim() });
-      newThreadTitle = '';
-      showNewThread = false;
-      await refreshBootstrap();
-      const channel = currentChannels.resolve(channelId);
-      if (channel) await selectAndFocusComposer({ kind: 'channel', slug: channel.slug, threadId: th.id });
-      else showToast('The original channel is unavailable.');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not create the thread.');
-    }
+    const created = await submitName(form, async title => {
+      const thread = await createThread(channelId, { title });
+      if (revision === connectionRevision) await refreshBootstrap();
+      return thread;
+    });
+    if (!created || form !== threadForm || revision !== connectionRevision) return;
+    const focused = element.contains(document.activeElement) || document.activeElement === document.body;
+    threadForm = undefined;
+    if (!focused || activeChannel?.id !== channelId) return;
+    const channel = currentChannels.resolve(channelId);
+    if (channel) await selectAndFocusComposer({ kind: 'channel', slug: channel.slug, threadId: created.result.id });
+    else showToast('The original channel is unavailable.');
   }
 
   async function handleGlobalApprovePairing() {
@@ -5518,7 +5521,7 @@
       settingsOpen && (() => { settingsOpen = false; storageInitialAction = 'none'; }),
       (quickFind || lightboxEntry || readerLink) && goBack,
       !quietMode && mobileSidebarOpen && (() => mobileSidebarOpen = false),
-      !quietMode && showNewThread && (() => { showNewThread = false; newThreadTitle = ''; }),
+      !quietMode && threadForm && (() => { threadForm = undefined; }),
       !hiddenDrawer && (aroundAnchor || inspectedTarget || activeReplyParent || pinnedDrawerOpen) && closeDrawers,
       (semanticView ? semanticRef?.escapeLayer() : browseRef?.escapeLayer()),
       quietMode && toggleQuietMode,
@@ -6313,7 +6316,7 @@
         onCreateChannel={async (name, icon, categoryId) => {
           const ch = await createChannel({ name, icon, category_id: categoryId });
           await refreshBootstrap();
-          await selectAndFocusComposer({ kind: 'channel', slug: ch.slug });
+          return ch.slug;
         }}
         onCreateCategory={async (name) => {
           await createCategory(name);
@@ -6545,33 +6548,38 @@
           </dialog>
         {/if}
 
-        {#if showNewThread && activeChannel && !quietMode}
+        {#if threadForm && activeChannel && !quietMode}
           <form
             use:restoreFocus
-            use:escape={() => { showNewThread = false; newThreadTitle = ''; }}
+            use:escape={() => { threadForm = undefined; }}
             onsubmit={handleCreateStandaloneThread}
             class="px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 flex items-center gap-2 shrink-0"
           >
             <input
               use:autofocus
-              bind:value={newThreadTitle}
+              bind:value={threadForm.name}
+              readonly={threadForm.busy}
               placeholder="Thread name" aria-label="Thread name"
               required
               class="flex-1 max-w-sm px-2.5 py-1 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
             />
             <button
               type="submit"
+              disabled={threadForm.busy || !threadForm.name.trim()}
               class="text-xs px-3 py-1 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
             >
               Create
             </button>
             <button
               type="button"
-              onclick={() => { showNewThread = false; newThreadTitle = ''; }}
+              onclick={() => { threadForm = undefined; }}
               class="text-xs px-2 py-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
               Cancel
             </button>
+            {#if threadForm.error}
+              <span role="alert" class="text-xs text-[var(--status-danger-ink)]">{threadForm.error}</span>
+            {/if}
           </form>
         {/if}
 
