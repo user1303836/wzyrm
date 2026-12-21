@@ -4423,11 +4423,11 @@
     await tick();
   }
 
-  async function handleSendDrop(posts: CapturePost[]) {
+  function handleSendDrop(posts: CapturePost[]) {
     const target = capture;
-    const saved = await saveToChannel(posts, destination, target.threadId, false, target.draft);
-    if (saved === posts.length && capture === target && !target.draft.hasContent) pickedCapture = undefined;
-    return saved;
+    const channel = destination;
+    if (channel && channelsAreCurrent()) pickedCapture = undefined;
+    return saveToChannel(posts, channel, target.threadId, false, target.draft);
   }
 
   function dropOnChannel(files: File[], channelId: string) {
@@ -4453,6 +4453,7 @@
     const revision = connectionRevision;
     const scroll = feedScroll;
     const wasEmpty = emptyBeforeSave;
+    const redirected = !reply && (channel.id !== homeChannelId || threadId !== defaultCapture.threadId);
     const isCurrent = () => revision === connectionRevision && channelsAreCurrent();
     let saved = 0;
     let queued: QueuedDrop | undefined;
@@ -4478,7 +4479,8 @@
         const post = posts[i];
         if ('channelSlug' in result) {
           queued = result;
-          if (draft && result.state === 'needs_attention') {
+          // A redirected draft can share the home editor. Leave its rejection in Transfers.
+          if (draft && !redirected && result.state === 'needs_attention') {
             transferDrafts.hold(result.id, draft, post);
             if (!result.memoryOnly) draft.storedInTransfers(post);
           } else {

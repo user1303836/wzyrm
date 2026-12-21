@@ -2335,6 +2335,29 @@ test('a chosen destination survives both renames and a deleted target requires a
   assert.equal(post.body, 'My photo');
 });
 
+test('a one-time destination ends on submit even while the request is pending', { timeout: 12000 }, async t => {
+  const page = await openPage(t);
+  const text = page.locator('main textarea');
+  const home = page.getByRole('button', { name: 'Destination #general' });
+  const notes = await (await page.request.get('/api/v1/channels/notes')).json();
+  await text.fill('Redirect this once');
+  await home.click();
+  const search = page.getByRole('combobox', { name: 'Find a channel' });
+  await search.fill('notes');
+  await search.press('Enter');
+  const held = Promise.withResolvers();
+  await page.route('**/api/v1/channels/' + notes.id + '/items', route => held.resolve(route), { times: 1 });
+  await text.press('Enter');
+  const request = await held.promise;
+  await home.waitFor();
+  await text.fill('Back to general');
+  await request.continue();
+  await request.request().response();
+  const next = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await text.press('Enter');
+  assert.equal((await (await next).json()).body, 'Back to general');
+});
+
 test('a rejected destination keeps the file and note for a single retry in another channel', async t => {
   const page = await openPage(t);
   const notes = await (await page.request.get('/api/v1/channels/notes')).json();

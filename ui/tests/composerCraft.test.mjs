@@ -210,6 +210,25 @@ test('redirecting a capture carries files and text without mixing in a pre-exist
   assert.equal(middle.redirect(end), end);
 });
 
+test('redirected submit releases its draft synchronously for a second independent capture', async t => {
+  storage(t);
+  const open = createDrafts();
+  const home = open('A', 'channel:general');
+  home.set(value('first'));
+  const selected = home.redirect(open('A', 'channel:notes'));
+  const hold = Promise.withResolvers();
+  const pending = selected.submit(posts => {
+    assert.equal(posts[0].body, 'first');
+    return hold.promise;
+  });
+  assert.equal(selected.hasContent, false);
+  home.set(value('second'));
+  hold.resolve(1);
+  assert.equal(await pending, true);
+  assert.deepEqual(home.value, value('second'));
+  assert.deepEqual(selected.value, value(''));
+});
+
 test('late success keeps newer edits, late failure restores the right draft, and concurrent submission is ignored', async t => {
   storage(t);
   const open = createDrafts();
