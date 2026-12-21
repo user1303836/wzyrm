@@ -3779,6 +3779,35 @@ async function uploadStudioPad(filename, tag) {
   return { source, sampleRate };
 }
 
+test('a region removal or late save leaves a newer sample name intact', { timeout: 15000 }, async t => {
+  const file = 'unfinished-region.wav';
+  const { source } = await uploadStudioPad(file);
+  const page = await openPage(t);
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Audio', exact: true }).click();
+  await page.getByRole('button', { name: 'Open Sample Editor for ' + file }).click();
+  const editor = page.getByRole('dialog', { name: 'Sample Editor' });
+  const save = editor.getByRole('button', { name: 'Save region', exact: true });
+  const name = editor.getByLabel('Region name');
+  await save.click();
+  await name.fill('First take');
+  await save.click();
+  const remove = editor.getByRole('button', { name: 'Remove region First take' });
+  await remove.waitFor();
+  await save.click();
+  await name.fill('Second take');
+  await remove.click();
+  await remove.waitFor({ state: 'detached' });
+  assert.equal(await name.inputValue(), 'Second take');
+  const held = Promise.withResolvers();
+  await page.route('**/items/' + source.id, r => r.request().method() === 'PATCH' ? held.resolve(r) : r.continue());
+  await save.click();
+  const route = await held.promise;
+  await name.fill('Third take');
+  await route.continue();
+  await editor.getByText('Second take', { exact: true }).waitFor();
+  assert.equal(await name.inputValue(), 'Third take');
+});
+
 test('phone Stream keeps both saved cut intervals visible beside Drag Slice for a long filename', async t => {
   const filename = 'North pier rehearsal — microphone number three on the outer breakwater.wav';
   const { source } = await uploadStudioPad(filename);
