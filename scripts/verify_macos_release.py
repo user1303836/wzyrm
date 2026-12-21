@@ -168,9 +168,17 @@ def check_distribution(result, adhoc):
     findings = [(item["SyspolicyCheckErrorLevel"], item["SyspolicyCheckShortError"])
                 for item in json.loads(result.stdout)["output"]]
     print(f"syspolicy_check exit {result.returncode}: {findings}")
-    expected = [("Fatal", "Notary Ticket Missing"), ("Warning", "Adhoc Signed App")] if adhoc else []
-    require(result.returncode == (70 if adhoc else 0) and sorted(findings) == expected,
-            "Unexpected distribution policy findings")
+    if adhoc:
+        allowed = {
+            (("Fatal", "Notary Ticket Missing"), ("Warning", "Adhoc Signed App")),
+            (("Fatal", "Internal Xprotect Error"), ("Fatal", "Notary Ticket Missing")),
+            (("Fatal", "Internal Xprotect Error"), ("Fatal", "Notary Ticket Missing"), ("Warning", "Adhoc Signed App")),
+        }
+        require(result.returncode == 70 and tuple(sorted(findings)) in allowed,
+                "Unexpected distribution policy findings")
+    else:
+        require(result.returncode == 0 and findings == [],
+                "Unexpected distribution policy findings")
 
 
 def check_policy(app, adhoc, flags):

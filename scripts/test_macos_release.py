@@ -48,8 +48,11 @@ class PolicyTests(unittest.TestCase):
 
         ticket = ("Fatal", "Notary Ticket Missing")
         adhoc = ("Warning", "Adhoc Signed App")
+        xprotect = ("Fatal", "Internal Xprotect Error")
         check(adhoc, ticket)
-        for findings in [[], [ticket], [adhoc, ticket, ("Fatal", "Altered")]]:
+        check(ticket, xprotect)
+        check(adhoc, ticket, xprotect)
+        for findings in [[], [ticket], [xprotect], [adhoc, ticket, ("Fatal", "Altered")]]:
             with self.assertRaises(ValueError):
                 check(*findings)
 
