@@ -333,6 +333,34 @@ test('a rejected save keeps the draft and staged file until a successful retry',
   await page.locator('article').getByText('keep.txt', { exact: true }).first().waitFor();
 });
 
+test('corrected retries keep the caption with its file and leave no stale text transfer', async t => {
+  const page = await openPage(t);
+  const input = page.locator('main textarea');
+  const transfers = page.locator('[data-outbox-trigger]');
+  for (const kind of ['document', 'text']) {
+    await input.fill('old ' + kind);
+    if (kind === 'document') {
+      await page.locator('main input[type=file]').setInputFiles({
+        name: 'document.txt', mimeType: 'text/plain', buffer: Buffer.from('document')
+      });
+    }
+    await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 1 });
+    await input.press('Enter');
+    const retry = page.locator('[data-wzyrm-part="action-toast"]').getByRole('button', { name: 'Retry' });
+    await retry.waitFor();
+    await transfers.waitFor();
+    await input.fill('corrected ' + kind);
+    const saved = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+    if (kind === 'document') await retry.click();
+    else await input.press('Enter');
+    const item = await (await saved).json();
+    assert.equal(item.body, 'corrected ' + kind);
+    if (kind === 'document') assert.equal(item.attachments[0].filename, 'document.txt');
+    await transfers.waitFor({ state: 'detached' });
+    assert.equal(await input.inputValue(), '');
+  }
+});
+
 test('reordering, splitting and recombining a rejected capture leave no duplicate transfers', async t => {
   const page = await openPage(t);
   const input = page.locator('main textarea');

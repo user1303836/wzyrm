@@ -4037,8 +4037,11 @@
           const target = currentChannels.resolve(drop.channelId);
           if (!target && !drop.sentItemId) throw new HttpError(404, unavailableDestination);
           offlineDrops = offlineDrops.map(row => row.id === drop.id ? { ...row, uploading: true } : row);
-          const saved = await duringUpload([drop.id], () => sendDrop(drop, { isCurrent }));
-          transferDrafts.release(drop.id);
+          const saved = await duringUpload([drop.id], () => {
+            drop.body = transferDrafts.retryBody(drop.id) ?? drop.body;
+            return sendDrop(drop, { isCurrent });
+          });
+          transferDrafts.release(drop.id, false, drop.body);
           if (saved && isCurrent()) {
             confirmedCapture(wasEmpty, saved);
             upsertLocalItem(saved);

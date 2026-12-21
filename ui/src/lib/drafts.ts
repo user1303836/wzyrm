@@ -112,6 +112,7 @@ export class Draft {
   private changed = false;
   private onTransfer?: TransferChanged;
   private queuedPost?: CapturePost;
+  private rejected?: CapturePost;
   private timer?: ReturnType<typeof setTimeout>;
   private stored: string;
   private subscribers = 0;
@@ -205,12 +206,23 @@ export class Draft {
   }
 
   set(value: DraftValue) {
+    if (this.rejected && ((!value.body.trim() && !value.files.length) ||
+        this.rejected.files.length !== value.files.length ||
+        this.rejected.files.some((file, i) => value.files[i] !== file))) this.rejected = undefined;
     this.queuedPost = undefined;
     this.changed = !!this.editing;
     if (value.files.length < 2) value.split = false;
     this.state.set(value);
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.flush(), 200);
+  }
+
+  corrects(post: CapturePost) {
+    return this.rejected === post;
+  }
+
+  forgetRejection(post: CapturePost) {
+    if (this.rejected === post) this.rejected = undefined;
   }
 
   storedInTransfers(post: CapturePost) {
@@ -394,6 +406,8 @@ export class Draft {
     const original = this.value;
     const posts = planPosts(original.body, original.files, original.split);
     if (!posts.length) return false;
+    if (this.rejected?.transferId && posts.length === 1) posts[0].transferId = this.rejected.transferId;
+    this.rejected = undefined;
     this.queuedPost = undefined;
     const editing = this.editing;
     const allowedChannels = [...this.editingAllowedChannels];
@@ -429,6 +443,10 @@ export class Draft {
       }
       // Requests can finish out of order. Restore failed captures in submission order.
       if (this.pending.length && this.pending.every(entry => entry.failed)) {
+        const [only] = this.pending;
+        if (this.pending.length === 1 && only.posts.length === 1 && !this.hasContent) {
+          this.rejected = only.posts[0];
+        }
         const restored = this.pending.reduceRight((draft, entry) => combine(entry.value, draft), this.value);
         this.pending = [];
         this.state.set(restored);
@@ -557,7 +575,14 @@ export class TransferDrafts {
   private held = new Map<string, { draft: Draft; post: CapturePost }>();
 
   hold(id: string, draft: Draft, post: CapturePost) {
+    post.transferId = id;
     this.held.set(id, { draft, post });
+  }
+
+  retryBody(id: string) {
+    const held = this.held.get(id);
+    if (!held || !held.draft.corrects(held.post)) return;
+    return held.draft.value.body.trim();
   }
 
   remapDraft(from: Draft, to: Draft) {
@@ -596,17 +621,21 @@ export class TransferDrafts {
     return replaced;
   }
 
-  release(id: string, submitted = false) {
+  release(id: string, submitted = false, sentBody?: string) {
     const held = this.held.get(id);
     this.held.delete(id);
-    if (!held || submitted) return;
+    if (!held) return;
     const { draft, post } = held;
+    const corrected = draft.corrects(post);
+    draft.forgetRejection(post);
+    if (submitted) return;
     const value = draft.value;
+    if (corrected && sentBody !== undefined && value.body.trim() !== sentBody) return;
     const files = value.files.filter(file => !post.files.includes(file));
     if (post.files.length && files.length === value.files.length) return;
     let body = value.body;
     if (!post.files.length || post.files.includes(value.files[0])) {
-      if (body.trim() === post.body) {
+      if (body.trim() === (sentBody ?? post.body)) {
         body = value.split && files.length ? planPosts(body, value.files, true)[1]?.body ?? '' : '';
       } else if (body.startsWith(post.body + '\n')) body = body.slice(post.body.length + 1);
     }

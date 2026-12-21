@@ -187,6 +187,49 @@ test('retrying a split in Transfers removes only the retried file and keeps the 
   assert.deepEqual(draft.value, { body: 'new work', files: [], split: false });
 });
 
+test('correcting a rejected post keeps one transfer through toast retry or composer submission', async () => {
+  for (const files of [[], [new File(['document'], 'document.txt')]]) {
+    const held = new TransferDrafts();
+    const draft = createDrafts()(null, 'channel');
+    draft.set({ body: 'old', files, split: false });
+    await draft.submit(async posts => {
+      held.hold('retry', draft, posts[0]);
+      return 0;
+    });
+    draft.set({ ...draft.value, body: 'corrected' });
+    assert.equal(held.retryBody('retry'), 'corrected');
+    if (files.length) {
+      held.release('retry', false, 'corrected');
+      assert.equal(draft.hasContent, false);
+    } else {
+      await draft.submit(async posts => {
+        assert.equal(posts[0].transferId, 'retry');
+        assert.equal(posts[0].body, 'corrected');
+        held.release('retry', true);
+        return 1;
+      });
+    }
+    assert.equal(held.retryBody('retry'), undefined);
+  }
+});
+
+test('clearing a rejected text draft detaches the next unrelated submission', async () => {
+  const held = new TransferDrafts();
+  const draft = createDrafts()(null, 'channel');
+  draft.set({ body: 'old', files: [], split: false });
+  await draft.submit(async posts => {
+    held.hold('old', draft, posts[0]);
+    return 0;
+  });
+  draft.set({ ...draft.value, body: '' });
+  draft.set({ ...draft.value, body: 'new' });
+  assert.equal(held.retryBody('old'), undefined);
+  await draft.submit(async posts => {
+    assert.equal(retryId(held, draft, posts[0]), undefined);
+    return 1;
+  });
+});
+
 test('editing a rejected caption retries the same attachments without claiming another capture', () => {
   const held = new TransferDrafts();
   const draft = createDrafts()(null, 'channel');
