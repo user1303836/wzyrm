@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.18] - 2026-12-21
+
+UX & data-safety reliability pass (Wave 2) — guards Trash purges and Undo restores with version checks, protects multi-tab and failed-transfer drafts, eliminates accidental Enter submissions and stale Quick Find jumps, and fixes keyboard focus across overlays, threads, and media controls.
+
+### Fixed
+
+- **Version-Guarded Trash Purges & Undo Restores (`UX-031`, `UX-035`):** Ties permanent deletions and Undo/Trash restores to exact deletion timestamps verified inside the SQLite transaction (`409` on stale state), preventing a delayed purge or stale Undo toast from erasing newer Trash items or restoring a superseded deletion from another device.
+- **Draft & Failed-Transfer Safety (`UX-012`, `UX-036`, `UX-037`, `UX-039`, `UX-046`, `UX-047`, `UX-055`):** Prevents a stale browser tab from deleting a newer tab's draft on send, warns with **Copy text** and unload protection when drafts hit the storage limit or fail to save, consumes one-time composer destinations immediately at send time, keeps corrected captions synced inside IndexedDB transfers across reloads, Transfers previews, destination changes, Restore, Discard, and Retry.
+- **Accidental Send & Quick Find Focus Guards (`UX-038`, `UX-044`, `UX-053`, `UX-054`, `UX-059`):** Consumes held/repeated `Enter` across channel/destination pickers so selecting a destination never immediately submits a draft, isolates Shelf destination search from `Shift+Enter` reference submission, and cancels queued or in-flight Quick Find jumps whenever you type a new query, open a filter menu, focus Pin view, or interact elsewhere.
+- **Overlay, Panel, Thread & Media Keyboard Focus (`UX-019`, `UX-020`, `UX-025`, `UX-026`, `UX-028`, `UX-033`, `UX-040`, `UX-045`, `UX-048`, `UX-049`):** Keeps keyboard/mouse Back behind active menus and dialogs, stops Shelf `Escape` from firing underneath Quick Find or Settings, delegates `Tab` cleanly into Quick Find filter menus and nested Reader figure dialogs, moves focus into responsive Inspector drawers, targets the focused Thread reply for `Space` / `Shift+S` / `I`, honors keyboard focus over hovered thumbnails and preserves `Space` play/pause on focused inline videos, includes marquee-selected notes in `Shift+S` Keep on Shelf, and stops untouched inline channel renames from altering custom slugs.
+
+### Improved
+
+- **GitHub-Hosted macOS Installer & Streamlined Mac Setup:** Moves canonical `install.sh` to the repository root, automatically stamps and publishes `install.sh` alongside `SHA256SUMS.txt` on every GitHub Release (`curl -fsSL https://github.com/user1303836/wzyrm/releases/latest/download/install.sh | sh`), and simplifies the macOS download view on `wzyrm.com` to a single copyable command.
+
 ## [0.4.17] - 2026-12-21
 
 UX & keyboard reliability pass (Wave 1) — protects native text editing and IME across all editors, hardens note-editing and Quick Capture recovery, and prevents accidental destructive confirmations.
@@ -293,7 +308,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.17...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.18...HEAD
+[0.4.18]: https://github.com/user1303836/wzyrm/compare/v0.4.17...v0.4.18
 [0.4.17]: https://github.com/user1303836/wzyrm/compare/v0.4.16...v0.4.17
 [0.4.16]: https://github.com/user1303836/wzyrm/compare/v0.4.15...v0.4.16
 [0.4.15]: https://github.com/user1303836/wzyrm/compare/v0.4.14...v0.4.15
