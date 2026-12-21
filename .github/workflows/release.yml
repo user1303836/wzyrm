@@ -610,7 +610,7 @@ jobs:
           ---
 
           ### Install & Verify
-          - **macOS 13 or later** — [Check your download and follow the Mac setup guide](https://wzyrm.com/docs/#first-launch). Choose Apple silicon (`aarch64`) or Intel (`x64`). If macOS reports damage, malware, or offers no approval option, stop. Keep your security settings unchanged and report the exact alert, macOS version, filename and SHA-256.
+          - **macOS 13 or later** — Install via Terminal (`curl -fsSL https://wzyrm.com/install.sh | sh`, inspect at https://wzyrm.com/install.sh) or download the `.dmg` for Apple silicon (`aarch64`) / Intel (`x64`) and follow the [Mac setup guide](https://wzyrm.com/docs/#first-launch). If macOS reports damage, malware, or offers no approval option, stop and keep your security settings unchanged.
           - **Android:** Sideload `wzyrm-android-*.apk` directly on Android 10–16. Coming from v0.3.0–v0.3.2? Finish pending Android transfers and verify them on the hub before uninstalling the preview. Uninstalling removes local data. Install the new APK and pair again.
           - **Browser Extension:** Unzip `wzyrm-browser-extension-*.zip` and click **Load unpacked** in `chrome://extensions` (or `about:debugging` in Firefox).
           - **Docker / NAS (`linux/amd64`, `linux/arm64`):** `docker pull ghcr.io/user1303836/wzyrm:latest` (see `docker-compose.yml`).
