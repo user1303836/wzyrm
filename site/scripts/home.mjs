@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { basename, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Script } from 'node:vm'
 import { icons } from '../public/vendor/lucide.mjs'
 import { fallback, fileSize } from '../public/assets/releases.js'
 import { commandHTML, macInstallCommand, macScriptSource, siteHeader } from '../pages/layout.mjs'
@@ -63,7 +64,8 @@ function library(asset) {
 
 function scripts() {
   const shared = ['voiceMemo', 'lightboxPeek', 'contactSheet'].map((name) => {
-    const code = stripTypeScriptTypes(read('../../../ui/src/lib/' + name + '.ts')).replace(/^export /gm, '')
+    const code = stripTypeScriptTypes(read('../../../ui/src/lib/' + name + '.ts'))
+      .replace(/^export (?=(?:async )?function\b|class\b|const\b)/gm, '')
     if (name !== 'contactSheet') return code
     return `const contactSheet = (() => {
       ${code}
@@ -108,6 +110,7 @@ export function home(dir) {
   function asset(ext, data) {
     const hash = createHash('sha256').update(data).digest('hex').slice(0, 24)
     const path = 'media/' + hash + ext
+    if (ext === '.js') new Script(data, { filename: path })
     writeFileSync(join(dir, path), data)
     return '/' + path
   }

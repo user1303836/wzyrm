@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { Script } from 'node:vm';
+import vm from 'node:vm';
 import { docs } from '../pages/docs.mjs';
 import { chapters } from '../pages/guide.mjs';
 import { origin, siteHeader } from '../pages/layout.mjs';
@@ -20,7 +20,8 @@ function checkMacInstaller(markup) {
   assert.ok(markup.includes(`href="${macSource}" target="_blank" rel="noreferrer"`));
   assert.equal(markup.match(/<button[^>]*aria-label="Copy Mac install command"/g)?.length, 1);
   assert.match(markup, /terminal/i);
-  assert.doesNotMatch(markup, /type="file"|data-asset="(?:silicon|intel|checksums)"|gatekeeper|open anyway|sha-?256|xattr -|spctl -/i);
+  assert.doesNotMatch(markup, /type="file"|data-asset="(?:silicon|intel|checksums)"|sha-?256|xattr -|spctl -/i);
+  assert.doesNotMatch(markup, /gatekeeper|open anyway|signing|certificate|notari[sz]|damage|malware/i);
 }
 
 test('the site builds a complete homepage from the tracked sources', t => {
@@ -42,8 +43,8 @@ test('the site builds a complete homepage from the tracked sources', t => {
   const downloads = html.match(/<dialog id="downloads"[\s\S]*?<\/dialog>/)[0];
   checkMacInstaller(downloads);
   assert.match(downloads, /id="macStep" role="status"/);
-  assert.doesNotMatch(downloads, /\.dmg|macInstall|#first-launch/i);
-  assert.ok(downloads.includes(`direct downloads <span data-release>${fallback.tag}</span>`));
+  assert.doesNotMatch(downloads, /\.dmg|macInstall|#first-launch|direct downloads/i);
+  assert.ok(downloads.includes(`<h2 id="dlHeading">wzyrm <span data-release>${fallback.tag}</span></h2>`));
   const otherPlatforms = ['windows', 'linux', 'deb', 'android', 'extension'];
   assert.deepEqual([...downloads.matchAll(/data-asset="(\w+)"/g)].map(match => match[1]), otherPlatforms);
   for (const id of otherPlatforms) {
@@ -65,9 +66,13 @@ test('the site builds a complete homepage from the tracked sources', t => {
     assert.equal(path.slice(7, 31), hash);
     return bytes;
   }
-  const scripts = [...html.matchAll(/<script [^>]*src="([^"]+)"/g)];
+  const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"[^>]*>/g)];
   assert.equal(scripts.length, 2);
-  for (const [, path] of scripts) new Script(asset(path).toString(), { filename: path });
+  for (const [tag, path] of scripts) {
+    assert.match(tag, /\bdefer\b/);
+    assert.doesNotMatch(tag, /\btype="module"/);
+    new vm.Script(asset(path).toString(), { filename: path });
+  }
   asset(clip.poster);
   for (const file of Object.values(files)) {
     assert.equal(asset(file.src).length, file.size);

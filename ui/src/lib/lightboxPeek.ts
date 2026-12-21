@@ -1,4 +1,8 @@
-import { isInteractiveControl } from './hotkeys.ts';
+export function isInteractiveControl(target: EventTarget | null): boolean {
+  return !!(target as Element | null)?.closest?.(
+    'button, a, summary, input, textarea, select, video[controls], audio[controls], [role="button"], [role="switch"], [role="checkbox"], [role="slider"], [role="link"], [role="menuitem"], [role="tab"], [role="radio"]'
+  );
+}
 
 export function canPreviewWithSpace(target: EventTarget | null) {
   const el = target as Element | null;

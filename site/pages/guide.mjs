@@ -63,7 +63,7 @@ const quickStart = {
     topic('first-launch', 'Mac first launch', `
       <div id="mac-installer" tabindex="-1">${installMac}</div>
       <p class="note">Downloaded a <code>.dmg</code> from <a href="${latest}">GitHub Releases</a>?
-      Open it and drag wzyrm to Applications. Stop if macOS reports damage or malware.</p>`,
+      Open it and drag wzyrm to Applications.</p>`,
     'mac install terminal disk image apple silicon intel')
   ]
 };
