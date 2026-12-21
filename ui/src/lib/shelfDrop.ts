@@ -1,5 +1,5 @@
 import { fetchItem } from './api';
-import { isInternalMoveDragActive, updateDragPreview, watchDragReset } from './dragPreview';
+import { isInternalMoveDragActive, isWorkspaceDragActive, updateDragPreview, watchDragReset } from './dragPreview';
 import { checkNativeOutboundDragActive, isOutboundDragActive, isTauri, onFileDragStarted, shouldIgnoreFileDrop } from './native';
 import { shelfCarryType } from './shelfCarry';
 import { shelfEntry, type ShelfTarget } from './shelf';
@@ -136,6 +136,11 @@ export function watchShelfDrops({ library, detached, show, receive, save }: Drop
         data.types.includes(shelfCarryType)) return;
     const files = Array.from(data.files);
     const ids = data.getData('application/x-wzyrm-attachment');
+    // The local workspace listener carries the original post grouping for this drag.
+    if (ids && !detached && isWorkspaceDragActive()) {
+      source = undefined;
+      return;
+    }
     const matches = source && (ids ? ids === source.ids
       : isTauri() && isOutboundDragActive() && files.length === source.names.length && files.every((f, i) => f.name === source!.names[i]));
     if (source && matches) {

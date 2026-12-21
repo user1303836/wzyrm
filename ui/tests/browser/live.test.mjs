@@ -942,6 +942,23 @@ async function uploadImages(page, names) {
   return { card, post };
 }
 
+test('one Semantic Grid drag adds a grouped post once to a populated Shelf', async t => {
+  const page = await openPage(t);
+  const seed = await save(page, 'Existing reference');
+  const origin = page.locator('article[data-item-id="' + seed.id + '"]');
+  await origin.focus();
+  await page.keyboard.press('Shift+s');
+  const shelf = page.locator('[data-wzyrm-part="shelf"]');
+  await shelf.locator('[data-key="item:' + seed.id + '"]').waitFor();
+  const { post } = await uploadImages(page, ['book1.png', 'book2.png']);
+  await page.locator('[data-view-mode="semantic"]').click();
+  const cell = page.locator('[data-semantic-cell="' + post.id + '"]');
+  await cell.hover();
+  await cell.locator('[data-semantic-drag-handle]').dragTo(shelf);
+  await shelf.locator('[data-key="item:' + post.id + '"]').waitFor();
+  assert.equal(await shelf.locator('[data-key]').count(), 2);
+});
+
 test('Space activates the focused Semantic Grid Jump button without opening a preview', async t => {
   const page = await openPage(t);
   const { post, card } = await uploadImages(page, ['semantic-space.png']);
