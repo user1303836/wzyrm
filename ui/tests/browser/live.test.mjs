@@ -1164,6 +1164,31 @@ test('selection tags stay on three of nine images in Stream, Grid and Quick Find
     rows.map(row => row.dataset.attachmentId)), ids);
 });
 
+test('Pin and tag failures can retry the exact action without clearing newer input', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'Filing retry #category');
+  const card = page.locator('article[data-item-id="' + post.id + '"]');
+  const retry = page.locator('[data-wzyrm-part="action-toast"]').getByRole('button', { name: 'Retry' });
+  const endpoint = '/api/v1/items/' + post.id;
+  const fail = route => route.fulfill({ status: 503, json: { error: 'No connection' } });
+  await card.waitFor();
+  await page.route(endpoint, fail, { times: 1 });
+  await cardAction(page, card, 'Pin');
+  await retry.click();
+  await card.getByRole('button', { name: 'Unpin', exact: true }).waitFor({ state: 'attached' });
+  await page.route(endpoint + '/tags', fail, { times: 1 });
+  await cardAction(page, card, 'Edit tags');
+  const input = card.getByRole('textbox', { name: 'Tag name' });
+  await input.fill('atlas,journey');
+  await input.press('Enter');
+  await retry.waitFor();
+  await input.fill('new draft');
+  await retry.click();
+  await card.getByRole('button', { name: 'Tag atlas', exact: true }).waitFor();
+  await card.getByRole('button', { name: 'Tag journey', exact: true }).waitFor();
+  assert.equal(await input.inputValue(), 'new draft');
+});
+
 test('Inspector edits one file, post tags cover siblings and a saved search follows changes', async t => {
   const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
   t.after(() => context.close());

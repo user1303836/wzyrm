@@ -4930,7 +4930,9 @@
         });
       }
       refreshLive(null);
-    }).catch(() => showToast('Could not update tags'));
+    }).catch(() => {
+      if (revision === connectionRevision) offerFilingRetry('Could not update tags', () => changeTags(target, add, remove, file));
+    });
   }
 
   function removeAttachmentTag(item: Item, file: Attachment, tag: string) {
@@ -4955,12 +4957,27 @@
     }
   }
 
+  function offerFilingRetry(message: string, retry: () => void) {
+    const revision = connectionRevision;
+    showToast(message, {
+      actionLabel: 'Retry', durationMs: 10000,
+      onAction: () => { if (revision === connectionRevision) retry(); }
+    });
+  }
+
   async function handleTogglePin(target: Item) {
-    const updated = await updateItem(target.id, { pinned: !target.pinned });
-    upsertLocalItem(updated);
-    refreshBootstrap();
-    if (pinnedDrawerOpen) {
-      loadPinnedForActiveChannel({ silent: true });
+    const revision = connectionRevision;
+    const pinned = !target.pinned;
+    try {
+      const updated = await updateItem(target.id, { pinned });
+      if (revision !== connectionRevision) return;
+      upsertLocalItem(updated);
+      void refreshBootstrap();
+      if (pinnedDrawerOpen) void loadPinnedForActiveChannel({ silent: true });
+    } catch {
+      if (revision === connectionRevision) {
+        offerFilingRetry(pinned ? 'Could not pin post' : 'Could not unpin post', () => void handleTogglePin(target));
+      }
     }
   }
 
