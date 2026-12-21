@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import { submitsCapture } from '../lib/hotkeys';
   import { stripFade } from '../lib/stripFade';
   import { preserveSuffix } from '../lib/filename';
   import ProgressFill from './ProgressFill.svelte';
@@ -367,7 +368,7 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (submitsCapture(e)) {
       e.preventDefault();
       handleSubmit();
     }

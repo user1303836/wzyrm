@@ -8,7 +8,7 @@
   import type { SavedLink } from '../lib/saveFeedback';
   import SaveNotice from './SaveNotice.svelte';
   import { autofocus, showDialog } from '../lib/focus';
-  import { isEditing } from '../lib/hotkeys';
+  import { isCompositionKey, isEditing } from '../lib/hotkeys';
   import { formatAudioChannels, formatDurationPrecise } from '../lib/format';
   import { beginNativePointerDrag, forgetGeneratedFile, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { mediaSource, sampleFilename } from '../lib/pieces';
@@ -111,7 +111,7 @@
 
   function nameKey(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
     e.stopPropagation();
-    if (e.isComposing || (e.key !== 'Escape' && e.key !== 'Enter')) return;
+    if (isCompositionKey(e) || (e.key !== 'Escape' && e.key !== 'Enter')) return;
     e.preventDefault();
     if (e.key === 'Escape') name = previousName;
     e.currentTarget.blur();
@@ -205,7 +205,7 @@
   }
 
   function keydown(e: KeyboardEvent) {
-    if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+    if (isCompositionKey(e) || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
     if (isEditing(e)) return;
     const key = e.key.toLowerCase();
     if (key === ' ' && e.target instanceof HTMLButtonElement && !e.target.hasAttribute('data-handle')) return;

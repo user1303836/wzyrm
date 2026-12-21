@@ -227,7 +227,17 @@ function eventKey(e: KeyboardEvent) {
   return e.shiftKey && (e.code === 'Period' || e.key === '>') ? '.' : e.key;
 }
 
+export function isCompositionKey(event: KeyboardEvent) {
+  // WebKit can clear isComposing before the key that confirms a candidate.
+  return event.isComposing || event.keyCode === 229 || event.key === 'Process';
+}
+
+export function submitsCapture(event: KeyboardEvent) {
+  return event.key === 'Enter' && !event.shiftKey && !event.defaultPrevented && !isCompositionKey(event);
+}
+
 export function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
+  if (isCompositionKey(e)) return null;
   const k = eventKey(e);
   if (k === 'Meta' || k === 'Control' || k === 'Shift' || k === 'Alt' || k === 'Dead') {
     return null;
@@ -267,7 +277,7 @@ const editingKeys = new Set([
 ]);
 
 export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = false): boolean {
-  if (!combo || e.isComposing || e.defaultPrevented) return false;
+  if (!combo || isCompositionKey(e) || e.defaultPrevented) return false;
   const normalized = normalizeComboString(combo);
   const parts = normalized.split('+');
   const wantMod = parts.includes('Mod');
@@ -295,14 +305,14 @@ export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = fa
 }
 
 export function altArrowStep(e: KeyboardEvent, axis: 'horizontal' | 'vertical'): -1 | 1 | null {
-  if (!e.altKey || e.shiftKey || e.metaKey || e.ctrlKey || e.defaultPrevented || e.isComposing || isEditing(e)) return null;
+  if (!e.altKey || e.shiftKey || e.metaKey || e.ctrlKey || e.defaultPrevented || isCompositionKey(e) || isEditing(e)) return null;
   if (e.key === (axis === 'vertical' ? 'ArrowUp' : 'ArrowLeft')) return -1;
   if (e.key === (axis === 'vertical' ? 'ArrowDown' : 'ArrowRight')) return 1;
   return null;
 }
 
 export function historyDirection(e: KeyboardEvent, keys: HotkeyMap): -1 | 1 | null {
-  if (e.defaultPrevented || e.isComposing || isEditing(e)) return null;
+  if (e.defaultPrevented || isCompositionKey(e) || isEditing(e)) return null;
   const combo = comboFromKeyboardEvent(e);
   if (keys.history_back === backCombo && (combo === 'Alt+ArrowLeft' || combo === 'Mod+[')) return -1;
   if (keys.history_forward === forwardCombo && (combo === 'Alt+ArrowRight' || combo === 'Mod+]')) return 1;

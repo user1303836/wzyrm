@@ -8,7 +8,7 @@
   import { cachedFileIconsOnly } from '../lib/fileIcons';
   import { rovingList } from '../lib/focus';
   import { formatBytes } from '../lib/format';
-  import { isEditing } from '../lib/hotkeys';
+  import { isCompositionKey, isEditing } from '../lib/hotkeys';
   import { dismissLayer } from '../lib/layerStack';
   import { useMediaTools } from '../lib/mediaTools.svelte';
   import {
@@ -236,7 +236,7 @@
       close(false);
     }, options);
     window.addEventListener('keydown', e => {
-      if (e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (isCompositionKey(e) || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (dismissLayer(e, [track?.pendingMove(), picked.length > 0 && clearSelection, !!query && (() => query = ''),
         kind !== 'all' && (() => kind = 'all'), !detached && close])) return;
       if (!el.contains(e.target as Node) || isEditing(e) || e.altKey || !(e.metaKey || e.ctrlKey)) return;

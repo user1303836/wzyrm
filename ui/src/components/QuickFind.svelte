@@ -17,7 +17,7 @@
   import { fetchChannelItems, fetchGlobalItems, fetchItem, searchPage, searchSimilar, sendToClipboard } from '../lib/api';
   import { copyAttachments, copyTextWithFallback, revealAttachment } from '../lib/assetActions';
   import { detectDefaultDevice, formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
-  import { altArrowStep, isEditing, isMacPlatform } from '../lib/hotkeys';
+  import { isCompositionKey, altArrowStep, isEditing, isMacPlatform } from '../lib/hotkeys';
   import { firstRun, firstRunKey } from '../lib/firstRun';
   import { clipboardSearch, itemTitle, matchedLink, matchingAttachments, matchParts, queryOwnsKey, quickFindPageSize, quickFindResults, resultSwatches, searchTerms, splitByDevice, usageHistory } from '../lib/quickFind';
   import { loadUsage, recordUsage, syncUsage, usageChanged } from '../lib/usage';
@@ -865,7 +865,7 @@
   }
 
   function keydown(e: KeyboardEvent) {
-    if (sharing || aroundAnchor || e.isComposing || e.defaultPrevented || document.querySelector('[data-wzyrm-context-menu], dialog[open]')) return;
+    if (sharing || aroundAnchor || isCompositionKey(e) || e.defaultPrevented || document.querySelector('[data-wzyrm-context-menu], dialog[open]')) return;
     dragging = false;
     const command = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();

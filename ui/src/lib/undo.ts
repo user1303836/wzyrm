@@ -1,3 +1,4 @@
+import { isCompositionKey } from './hotkeys.ts';
 import type { Item } from './types';
 
 export interface UndoAction {
@@ -38,7 +39,7 @@ export class UndoStack {
 }
 
 export function isUndoShortcut(event: KeyboardEvent, editing: boolean) {
-  return !editing && !event.defaultPrevented && !event.isComposing && !event.repeat &&
+  return !editing && !event.defaultPrevented && !isCompositionKey(event) && !event.repeat &&
     (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z';
 }
 

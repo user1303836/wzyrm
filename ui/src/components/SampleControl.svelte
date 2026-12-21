@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isCompositionKey } from '../lib/hotkeys';
   import { controlPosition, controlValue, dragPosition, parameterWheel, positionValue, type ControlScale } from '../lib/sampler/control';
   import { curvePoints } from '../lib/sampler/controlGraphics';
   import { envelope } from '../lib/sampler/dsp/envelope';
@@ -99,7 +100,7 @@
 
   function typeKey(e: KeyboardEvent) {
     e.stopPropagation();
-    if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return;
+    if (isCompositionKey(e) || (e.key !== 'Enter' && e.key !== 'Escape')) return;
     e.preventDefault();
     if (e.key === 'Escape') editing = false;
     slider.focus({ preventScroll: true });

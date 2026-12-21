@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isCompositionKey } from '../lib/hotkeys';
   import { platformGroups } from '../lib/mediaPlatforms';
   import type { SupportedPlatformStatus } from '../lib/types';
   import Icon from './Icon.svelte';
@@ -24,7 +25,7 @@
       <Icon name="search" size={14} />
       <input type="search" aria-label="Filter platforms" placeholder="Filter platforms"
         bind:value={query} onkeydown={e => {
-          if (e.key === 'Escape' && query) { e.stopPropagation(); query = ''; }
+          if (!isCompositionKey(e) && e.key === 'Escape' && query) { e.stopPropagation(); query = ''; }
         }} />
     </label>
     <span class="count font-mono-meta" aria-live="polite">{enabled} of {visible.length} on</span>

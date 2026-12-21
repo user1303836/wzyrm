@@ -2,14 +2,33 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, historyDirection, isEditableTarget,
-  isEditing, matchesHotkey, mergeHotkeys
+  isEditing, matchesHotkey, mergeHotkeys, submitsCapture
 } from '../src/lib/hotkeys.ts';
 import { isUndoShortcut } from '../src/lib/undo.ts';
+import { dismissLayer } from '../src/lib/layerStack.ts';
+import { isTagDelimiter } from '../src/lib/tags.ts';
 
 const editor = { tagName: 'TEXTAREA' };
 const button = { tagName: 'BUTTON' };
 const key = (key, options = {}) => ({
   key, target: editor, altKey: false, shiftKey: false, metaKey: false, ctrlKey: false, ...options
+});
+
+test('IME confirmation and cancellation never submit, dismiss, record or navigate', () => {
+  for (const stage of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
+    const enter = key('Enter', stage);
+    assert.equal(submitsCapture(enter), false);
+    assert.equal(isTagDelimiter(enter), false);
+    assert.equal(comboFromKeyboardEvent(enter), null);
+    assert.equal(dismissLayer(key('Escape', stage), [() => assert.fail('dismissed')]), false);
+    assert.equal(matchesHotkey(key('Escape', stage), 'Escape', true), false);
+    assert.equal(isUndoShortcut(key('z', { ...stage, ctrlKey: true }), false), false);
+    const back = key('ArrowLeft', { ...stage, altKey: true, target: button });
+    assert.equal(historyDirection(back, defaultHotkeyMap()), null);
+  }
+  assert.equal(submitsCapture(key('Enter', { keyCode: 13 })), true);
+  assert.equal(submitsCapture(key('Enter', { shiftKey: true })), false);
+  assert.equal(submitsCapture(key('Enter', { defaultPrevented: true })), false);
 });
 
 test('Quick Capture keeps the destination during paragraph movement and selection', () => {

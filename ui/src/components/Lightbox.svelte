@@ -15,7 +15,7 @@
   import {
     beginNativePointerDrag, forgetGeneratedFile, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
   } from '../lib/native';
-  import { formatComboDisplay, isEditing, isMacPlatform, matchesHotkey } from '../lib/hotkeys';
+  import { isCompositionKey, formatComboDisplay, isEditing, isMacPlatform, matchesHotkey } from '../lib/hotkeys';
   import { isUndoShortcut } from '../lib/undo';
   import { maxScale, transformFor, type View } from '../lib/lightboxZoom';
   import { pauseActiveMedia } from '../lib/mediaPlayback';
@@ -294,7 +294,7 @@
   }
 
   function keydown(e: KeyboardEvent) {
-    if (e.defaultPrevented || e.isComposing || (document.fullscreenElement && !player)) return;
+    if (e.defaultPrevented || isCompositionKey(e) || (document.fullscreenElement && !player)) return;
     const key = e.key.toLowerCase();
     if (typeof notice !== 'string' && notice.undo && ownsFocus() && isUndoShortcut(e, isEditing(e))) {
       e.preventDefault();

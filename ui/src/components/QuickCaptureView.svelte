@@ -13,11 +13,13 @@
   import {
     altArrowStep,
     formatComboDisplay,
+    isCompositionKey,
     isEditing,
     isMacPlatform,
     loadSavedHotkeys,
     matchesHotkey,
     mergeHotkeys,
+    submitsCapture,
     type HotkeyMap
   } from '../lib/hotkeys';
   import {
@@ -302,7 +304,7 @@
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
-    if (e.defaultPrevented || e.isComposing) return;
+    if (e.defaultPrevented || isCompositionKey(e)) return;
     if (matchesHotkey(e, channelHotkey, true)) {
       e.preventDefault();
       if (pickerOpen) {
@@ -331,7 +333,7 @@
   }
 
   function handlePickerKeydown(e: KeyboardEvent) {
-    if (e.isComposing || e.metaKey || e.altKey || e.shiftKey) return;
+    if (isCompositionKey(e) || e.metaKey || e.altKey || e.shiftKey) return;
     if (e.ctrlKey && (isMacPlatform || (e.key !== 'n' && e.key !== 'p'))) return;
     if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) {
       e.preventDefault();
@@ -362,7 +364,7 @@
   }
 
   function handleTextareaKeydown(e: KeyboardEvent) {
-    if (e.isComposing) return;
+    if (isCompositionKey(e)) return;
     if (
       e.key === 'Tab' &&
       !e.shiftKey &&
@@ -375,7 +377,7 @@
       openPicker();
       return;
     }
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (submitsCapture(e)) {
       e.preventDefault();
       submit();
     }

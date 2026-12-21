@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isCompositionKey } from '../lib/hotkeys';
   import { showDialog } from '../lib/focus';
   import { dismissLayer } from '../lib/layerStack';
   import { untrack } from 'svelte';
@@ -146,7 +147,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (isCompositionKey(event) || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === 'Escape') {
       dismissLayer(event, [
         pickerYear != null && (() => { pickerYear = null; void calendar?.focusDay(); }),

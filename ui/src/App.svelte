@@ -192,6 +192,7 @@
     formatComboDisplay,
     historyDirection,
     HOTKEY_DEFS,
+    isCompositionKey,
     isEditableTarget,
     isEditing,
     loadSavedHotkeys,
@@ -5474,6 +5475,7 @@
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.defaultPrevented || isCompositionKey(e)) return;
     const moving = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key);
     if (e.key === 'Tab' || moving) pointToPreview = false;
     if (e.key === 'Escape' && spacePreview.cancel()) {
@@ -5481,7 +5483,6 @@
       return;
     }
     if (auxiliaryWindow || isPairRoute || document.querySelector('dialog[open], [data-wzyrm-context-menu], [data-date-filter-popover], [data-outbox-popover]')) return;
-    if (e.defaultPrevented || e.isComposing) return;
     if (e.key === 'Escape') {
       if (draggingFiles) return;
       dismissWorkspace(e);

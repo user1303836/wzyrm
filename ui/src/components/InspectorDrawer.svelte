@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isCompositionKey } from '../lib/hotkeys';
   import { tabDumpCount } from '../lib/tabResume';
   import { thumbnailSource } from '../lib/imagePreview';
   import { preserveSuffix } from '../lib/filename';
@@ -633,7 +634,7 @@
             disabled={item._queued}
             onblur={() => saveNoteIfChanged()}
             onkeydown={(e) => {
-              if (!e.isComposing && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              if (!isCompositionKey(e) && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault();
                 e.stopPropagation();
                 saveNoteIfChanged();

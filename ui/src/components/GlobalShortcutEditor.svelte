@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { comboFromKeyboardEvent, formatComboDisplay, HOTKEY_DEFS, normalizeComboString, type HotkeyMap } from '../lib/hotkeys';
+  import { isCompositionKey, comboFromKeyboardEvent, formatComboDisplay, HOTKEY_DEFS, normalizeComboString, type HotkeyMap } from '../lib/hotkeys';
   import { getQuickCaptureShortcut, getQuickFindShortcut, setQuickCaptureShortcut, setQuickFindShortcut } from '../lib/native';
 
   let { kind, hotkeys }: { kind: 'find' | 'capture'; hotkeys: HotkeyMap } = $props();
@@ -32,7 +32,7 @@
   }
 
   function record(e: KeyboardEvent) {
-    if (!recording || e.key === 'Tab') return;
+    if (!recording || isCompositionKey(e) || e.key === 'Tab') return;
     e.preventDefault();
     e.stopPropagation();
     if (e.key === 'Escape') {
