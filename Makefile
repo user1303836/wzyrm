@@ -65,7 +65,7 @@ bump:
 	./scripts/bump-version.sh "$(V)"
 
 release-check: build-ui test test-extensions
-	node --test scripts/test-updater-manifest.mjs
+	node --test scripts/test-updater-manifest.mjs scripts/test-homebrew-cask.mjs site/test/install.test.mjs
 	cd ui && pnpm run check
 	cd desktop/src-tauri && cargo check --no-default-features && cargo clippy --all-targets -- -D warnings && cargo test
 

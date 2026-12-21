@@ -37,6 +37,7 @@
    ```
    - Update `site/public/assets/releases.js`: bump `fallback = catalog('X.Y.Z')` and update the 9 exact byte counts in `bytes` (`silicon`, `intel`, `windows`, `msi`, `linux`, `deb`, `android`, `extension`, `checksums`).
    - Copy the two published DMG SHA-256 digests without the `sha256:` prefix into the matching `fallback.assets` entries. Check both against `SHA256SUMS.txt`. The Mac guide uses them for a local file check even when the GitHub API is unavailable.
+   - Set `release=X.Y.Z` (no leading `v`), `arm_sha` (aarch64) and `intel_sha` (x64) in `site/public/install.sh` to match. The site build rejects inconsistent pins.
    - Update `site/test/release.mjs` (version, asset sizes and both DMG digests) and `site/test/releases.test.mjs` (static fallback tag, floor checks, and mock release assertions).
    - Confirm `site/package.json` matches `X.Y.Z` (already bumped by `./scripts/bump-version.sh`).
    - Verify and rebuild the website, then commit and redeploy (`site/` on Cloudflare Workers):
@@ -72,6 +73,38 @@ Check both executables with `otool -l` when changing toolchains. The desktop tar
 Both Mac jobs run `scripts/verify-macos-release.sh VERSION aarch64|x64 APP DMG [UPDATER.app.tar.gz]` before upload. The script verifies the disk image, checks the app copied from a read-only mount and compares each payload with the signed build. It checks the bundle ID, version, executable names, architecture and nested signatures. A separate Gatekeeper scan uses a quarantined temporary copy. For an ad-hoc build only, the expected unidentified-distributor result is permitted. An altered bundle or an unrecognized scan failure blocks upload. Both denials can return status 70, so preserve the diagnostic in build logs.
 
 For a first-launch test, use a clean Mac or VM with normal Gatekeeper settings. Download the DMG through a browser, drag wzyrm to Applications and launch it there. Follow the [Mac first launch steps](GETTING_STARTED.md#mac-first-launch) for an unverified developer. Stop on a damage or malware alert and record its exact wording, OS build, architecture and DMG checksum. Confirm the bundled hub starts, then check an in-app update and restart from the previous release. A successful local build or unquarantined scan alone cannot confirm the browser flow.
+
+### Mac Terminal installer
+
+`site/public/install.sh` installs the stable release pinned in the site catalog. It checks the published checksum list and the downloaded DMG against the pin, verifies the mounted app and staged copy, and stops on quarantine or a failed Gatekeeper scan. These checks depend on a trusted installer. Review the script from a trusted revision before running it. A checksum or an ad-hoc signature alone cannot identify the publisher.
+
+The installer never launches an app, requests a password or changes security settings. It uses a writable system Applications folder or falls back to the user's Applications folder. Set `WZYRM_INSTALL_DIR` to an absolute path to choose a folder explicitly. Quit both the app and its bundled hub before updating. To select a different stable version, set both `WZYRM_VERSION` and its independently verified, architecture-specific `WZYRM_SHA256` (64 lowercase hex digits). An explicit version can downgrade an existing installation.
+
+Run `node --test site/test/install.test.mjs` for the offline tests. On macOS, opt in to additional tests that mount disk images and check temporary installations without launching them. The local directory must contain both pinned DMGs and `SHA256SUMS.txt`. The live test downloads the pinned release for the current Mac.
+
+```sh
+WZYRM_TEST_DMG_DIR=/path/to/release WZYRM_TEST_LIVE_INSTALL=1 \
+  node --test --test-name-pattern='native installer' site/test/install.test.mjs
+```
+
+### Optional Homebrew tap
+
+Keep this channel off unless its first-launch behavior is acceptable. Current Homebrew quarantines casks. A custom tap supplies a package definition and digests, and the app still faces Gatekeeper. The cask targets Homebrew 6 or later and requires macOS 13 for the bundled hub. Check that the app's declared minimum agrees before enabling publication.
+
+1. Create the public `user1303836/homebrew-tap` repository with an initial commit on its default branch.
+2. In `user1303836/wzyrm`, add an Actions secret named `HOMEBREW_TAP_TOKEN` with a fine-grained GitHub token restricted to **Contents read and write** on **only** the tap repository. Protect release tags and review changes to the workflow and generator before providing this access. The tap's branch rules need to allow the update.
+3. The next stable release creates or updates `Casks/wzyrm.rb` after GitHub publishes the release. No secret means no tap request. A tap failure happens after publication. Reconcile the existing file and rerun only the generator with the original checksums and `--publish` in a trusted environment. It refuses conflicting pins at the same version and skips older versions.
+
+To preview locally, use `node scripts/render-homebrew-cask.mjs vX.Y.Z /path/to/SHA256SUMS.txt`. To seed manually, save that output to `Casks/wzyrm.rb` in the tap checkout, review and commit it. Run `node --test scripts/test-homebrew-cask.mjs` for offline generator and API checks. After publication, check the tap on a clean test Mac using a current Homebrew installation.
+
+```sh
+brew tap user1303836/tap
+brew audit --cask --strict --online --arch=all user1303836/tap/wzyrm
+brew style --cask user1303836/tap/wzyrm
+brew install --cask user1303836/tap/wzyrm
+```
+
+For explicit updates use `brew upgrade --cask --greedy user1303836/tap/wzyrm` because the app also updates itself. Stop on damage, malware or a missing security exception. Never add a hook to remove quarantine.
 
 ### Desktop updates
 

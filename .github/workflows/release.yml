@@ -546,7 +546,7 @@ jobs:
           REPO: ${{ github.repository }}
           DATE: ${{ needs.prepare.outputs.date }}
         run: |
-          node --test scripts/test-updater-manifest.mjs
+          node --test scripts/test-updater-manifest.mjs scripts/test-homebrew-cask.mjs site/test/install.test.mjs
           ./scripts/extract-changelog.sh "$TAG" > final-notes.md
           node scripts/generate-updater-manifest.mjs --tag "$TAG" --repo "$REPO" \
             --assets-dir all-assets --notes-file final-notes.md --pub-date "$DATE" --out all-assets/latest.json
@@ -573,3 +573,10 @@ jobs:
           prerelease=false
           if [[ "$TAG" == *-* ]]; then prerelease=true; fi
           gh release edit "$TAG" --draft=false --prerelease="$prerelease" --title "wzyrm ${TAG}" --notes-file final-notes.md
+
+      - name: Update optional Homebrew tap
+        if: github.repository == 'user1303836/wzyrm' && !contains(needs.prepare.outputs.version, '-')
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: node scripts/render-homebrew-cask.mjs "$TAG" all-assets/SHA256SUMS.txt --publish
