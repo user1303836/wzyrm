@@ -12,6 +12,7 @@
     MergeChannelsResponse,
     MergeChannelSourceSummary
   } from '../lib/types';
+  import ChannelSymbol from './ChannelSymbol.svelte';
   import Icon from './Icon.svelte';
 
   let {
@@ -300,7 +301,7 @@
             {#each sourceSummaries as src (src.id)}
               <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[12.5px]">
                 <span class="flex items-center gap-1.5 min-w-0 max-w-full text-[var(--ink-primary)] font-medium">
-                  <Icon name="hash" size={13} class="text-[var(--ink-muted)] shrink-0" />
+                  <ChannelSymbol channel={src} size={14} class="text-[var(--ink-muted)] shrink-0" />
                   <span class="break-words min-w-0">{src.name || src.slug}</span>
                   {#if src.default_ttl_sec}
                     <span class="font-mono-meta text-[10.5px] font-normal px-1 py-0.2 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--ink-muted)] shrink-0">
@@ -347,7 +348,7 @@
           </label>
           <div class="relative flex items-center">
             <span class="absolute left-2.5 text-[var(--ink-muted)] pointer-events-none">
-              <Icon name="hash" size={14} />
+              <ChannelSymbol size={14} />
             </span>
             <input
               id="merge-channel-name"

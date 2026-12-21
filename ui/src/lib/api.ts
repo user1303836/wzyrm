@@ -962,23 +962,30 @@ export function searchSimilar(source: string | File | ImageSignature, query: str
   });
 }
 
-export async function createCategory(name: string): Promise<Category> {
+export async function createCategory(
+  name: string,
+  opts?: { position?: number; icon?: string; tint?: string }
+): Promise<Category> {
   return reqJSON<Category>('/api/v1/categories', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name })
+    body: JSON.stringify({ name, ...(opts ?? {}) })
   });
 }
 
 export async function updateCategory(
   id: string,
-  patch: Partial<{ name: string; position: number; collapsed: boolean }>
-): Promise<void> {
-  await reqJSON(`/api/v1/categories/${encodeURIComponent(id)}`, {
+  patch: Partial<{ name: string; position: number; collapsed: boolean; icon: string; tint: string }>
+): Promise<Category | { ok?: boolean } | void> {
+  return reqJSON<Category | { ok?: boolean } | void>(`/api/v1/categories/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch)
   });
+}
+
+export async function deleteCategory(id: string): Promise<void> {
+  await reqJSON(`/api/v1/categories/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export function fetchChannels(): Promise<Channel[]> {
@@ -996,6 +1003,7 @@ export function reorderChannels(move: ChannelMove): Promise<WSEvent> {
 export async function createChannel(payload: {
   name: string;
   icon?: string;
+  tint?: string;
   category_id?: string | null;
   kind?: 'stream' | 'scratchpad';
   default_view?: 'stream' | 'grid' | 'semantic';
@@ -1010,7 +1018,7 @@ export async function createChannel(payload: {
 
 export async function updateChannel(
   idOrSlug: string,
-  patch: Partial<Pick<Channel, 'name' | 'slug' | 'icon' | 'category_id' | 'position' | 'default_view' | 'default_ttl_sec'>> &
+  patch: Partial<Pick<Channel, 'name' | 'slug' | 'icon' | 'tint' | 'category_id' | 'position' | 'default_view' | 'default_ttl_sec'>> &
     { clear_category?: boolean; clear_ttl?: boolean }
 ): Promise<ChannelUpdate> {
   return reqJSON<ChannelUpdate>(`/api/v1/channels/${encodeURIComponent(idOrSlug)}`, {

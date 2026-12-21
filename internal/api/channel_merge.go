@@ -19,6 +19,7 @@ type mergeChannelsRequest struct {
 	Name             string   `json:"name"`
 	Slug             string   `json:"slug"`
 	Icon             *string  `json:"icon"`
+	Tint             *string  `json:"tint"`
 	CategoryID       *string  `json:"category_id"`
 	DryRun           bool     `json:"dry_run"`
 }
@@ -75,6 +76,7 @@ func (s *Server) handlePreviewMergeChannels(w http.ResponseWriter, r *http.Reque
 		Name:             req.Name,
 		Slug:             req.Slug,
 		Icon:             req.Icon,
+		Tint:             req.Tint,
 		CategoryID:       req.CategoryID,
 		SetCategory:      setCategory,
 	})
@@ -115,6 +117,7 @@ func (s *Server) handleMergeChannels(w http.ResponseWriter, r *http.Request) {
 			Name:             req.Name,
 			Slug:             req.Slug,
 			Icon:             req.Icon,
+			Tint:             req.Tint,
 			CategoryID:       req.CategoryID,
 			SetCategory:      setCategory,
 		})
@@ -132,6 +135,7 @@ func (s *Server) handleMergeChannels(w http.ResponseWriter, r *http.Request) {
 		Name:             req.Name,
 		Slug:             req.Slug,
 		Icon:             req.Icon,
+		Tint:             req.Tint,
 		CategoryID:       req.CategoryID,
 		SetCategory:      setCategory,
 		MergeViews:       s.mergeChannelViews,

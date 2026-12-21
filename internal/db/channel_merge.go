@@ -89,6 +89,7 @@ type MergeChannelsInput struct {
 	Name             string
 	Slug             string
 	Icon             *string
+	Tint             *string
 	CategoryID       *string
 	SetCategory      bool
 	// Runs inside the BEGIN IMMEDIATE transaction under d.writeMu before COMMIT.
@@ -425,13 +426,13 @@ func (d *DB) getChannelExactQ(ctx context.Context, q sqlQueryer, idOrSlug string
 	var ttl sql.NullInt64
 	var settingsJSON, createdAt string
 	err := q.QueryRowContext(ctx, `
-		SELECT c.id, c.slug, c.name, c.icon, c.category_id, c.position, c.kind, c.default_view,
+		SELECT c.id, c.slug, c.name, c.icon, c.tint, c.category_id, c.position, c.kind, c.default_view,
 		       c.default_ttl_sec, c.settings_json, c.created_at,
 		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL) AS item_count,
 		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL AND i.pinned = 1) AS pinned_count
 		FROM channels c
 		WHERE c.id = ? OR c.slug = ?
-	`, idOrSlug, strings.ToLower(idOrSlug)).Scan(&ch.ID, &ch.Slug, &ch.Name, &ch.Icon, &catID, &ch.Position, &ch.Kind,
+	`, idOrSlug, strings.ToLower(idOrSlug)).Scan(&ch.ID, &ch.Slug, &ch.Name, &ch.Icon, &ch.Tint, &catID, &ch.Position, &ch.Kind,
 		&ch.DefaultView, &ttl, &settingsJSON, &createdAt, &ch.ItemCount, &ch.PinnedCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -459,13 +460,13 @@ func (d *DB) getChannelWithListStatsQ(ctx context.Context, q sqlQueryer, id stri
 	var ttl sql.NullInt64
 	var settingsJSON, createdAt string
 	err := q.QueryRowContext(ctx, `
-		SELECT c.id, c.slug, c.name, c.icon, c.category_id, c.position, c.kind, c.default_view,
+		SELECT c.id, c.slug, c.name, c.icon, c.tint, c.category_id, c.position, c.kind, c.default_view,
 		       c.default_ttl_sec, c.settings_json, c.created_at,
 		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL AND i.thread_id IS NULL) AS item_count,
 		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL AND i.pinned = 1) AS pinned_count
 		FROM channels c
 		WHERE c.id = ?
-	`, id).Scan(&ch.ID, &ch.Slug, &ch.Name, &ch.Icon, &catID, &ch.Position, &ch.Kind,
+	`, id).Scan(&ch.ID, &ch.Slug, &ch.Name, &ch.Icon, &ch.Tint, &catID, &ch.Position, &ch.Kind,
 		&ch.DefaultView, &ttl, &settingsJSON, &createdAt, &ch.ItemCount, &ch.PinnedCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -578,6 +579,7 @@ func (d *DB) computeMergeStatsQ(ctx context.Context, q sqlQueryer, sources []mod
 			Slug:          s.Slug,
 			Name:          s.Name,
 			Icon:          s.Icon,
+			Tint:          s.Tint,
 			DefaultTTLSec: s.DefaultTTLSec,
 		}
 		if err := q.QueryRowContext(ctx, `
@@ -757,6 +759,16 @@ func resolveMergeTargetMatchQ(
 }
 
 func (d *DB) PreviewMergeChannels(ctx context.Context, in MergeChannelsInput) (*model.MergeChannelsPreview, error) {
+	if in.Icon != nil {
+		if _, err := ValidateSymbolIcon(*in.Icon); err != nil {
+			return nil, err
+		}
+	}
+	if in.Tint != nil {
+		if _, err := ValidateRowTint(*in.Tint); err != nil {
+			return nil, err
+		}
+	}
 	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
@@ -832,6 +844,22 @@ func (d *DB) MergeChannels(ctx context.Context, in MergeChannelsInput, actorID s
 	targetName, targetSlug, err := MergeChannelIdentity(rawName, in.Slug)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	var overrideIcon *string
+	if in.Icon != nil {
+		validated, err := ValidateSymbolIcon(*in.Icon)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		overrideIcon = &validated
+	}
+	var overrideTint *string
+	if in.Tint != nil {
+		validated, err := ValidateRowTint(*in.Tint)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		overrideTint = &validated
 	}
 
 	tx, err := d.beginImmediateTx(ctx)
@@ -909,8 +937,15 @@ func (d *DB) MergeChannels(ctx context.Context, in MergeChannelsInput, actorID s
 	if reusedTarget != nil {
 		targetID = reusedTarget.ID
 		icon := reusedTarget.Icon
-		if in.Icon != nil {
-			icon = *in.Icon
+		if overrideIcon != nil {
+			icon = *overrideIcon
+		}
+		tint := reusedTarget.Tint
+		if _, err := ValidateRowTint(tint); err != nil {
+			tint = ""
+		}
+		if overrideTint != nil {
+			tint = *overrideTint
 		}
 		catID := reusedTarget.CategoryID
 		if in.SetCategory {
@@ -918,15 +953,16 @@ func (d *DB) MergeChannels(ctx context.Context, in MergeChannelsInput, actorID s
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE channels
-			SET name = ?, icon = ?, category_id = ?, default_ttl_sec = ?
+			SET name = ?, icon = ?, tint = ?, category_id = ?, default_ttl_sec = ?
 			WHERE id = ?
-		`, targetName, icon, catID, targetTTL, targetID); err != nil {
+		`, targetName, icon, tint, catID, targetTTL, targetID); err != nil {
 			return nil, nil, nil, err
 		}
 	} else {
 		targetID = d.NewID()
 		minPos := sources[0].Position
 		icon := ""
+		tint := ""
 		for _, s := range sources {
 			if s.Position < minPos {
 				minPos = s.Position
@@ -934,9 +970,17 @@ func (d *DB) MergeChannels(ctx context.Context, in MergeChannelsInput, actorID s
 			if icon == "" && s.Icon != "" {
 				icon = s.Icon
 			}
+			if tint == "" && s.Tint != "" {
+				if validTint, err := ValidateRowTint(s.Tint); err == nil {
+					tint = validTint
+				}
+			}
 		}
-		if in.Icon != nil {
-			icon = *in.Icon
+		if overrideIcon != nil {
+			icon = *overrideIcon
+		}
+		if overrideTint != nil {
+			tint = *overrideTint
 		}
 		catID := sources[0].CategoryID
 		if in.SetCategory {
@@ -947,9 +991,9 @@ func (d *DB) MergeChannels(ctx context.Context, in MergeChannelsInput, actorID s
 			defView = "stream"
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO channels (id, slug, name, icon, category_id, position, kind, default_view, default_ttl_sec, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, 'stream', ?, ?, ?)
-		`, targetID, targetSlug, targetName, icon, catID, minPos, defView, targetTTL, nowStr); err != nil {
+			INSERT INTO channels (id, slug, name, icon, tint, category_id, position, kind, default_view, default_ttl_sec, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'stream', ?, ?, ?)
+		`, targetID, targetSlug, targetName, icon, tint, catID, minPos, defView, targetTTL, nowStr); err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return nil, nil, nil, fmt.Errorf("%w: channel #%s already exists. Include it in the merge or choose a different name", ErrConflict, targetSlug)
 			}

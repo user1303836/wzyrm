@@ -88,6 +88,48 @@
   --shadow-toolbar: 0 4px 12px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
   --scrollbar-thumb: rgba(24, 24, 27, 0.14);
   --scrollbar-thumb-hover: rgba(24, 24, 27, 0.26);
+
+  --tint-amber-bg: rgba(180, 114, 16, 0.085);
+  --tint-amber-bg-hover: rgba(180, 114, 16, 0.135);
+  --tint-amber-bg-active: rgba(180, 114, 16, 0.175);
+  --tint-amber-ink: #8f5306;
+  --tint-amber-swatch: #b87614;
+
+  --tint-coral-bg: rgba(198, 69, 49, 0.08);
+  --tint-coral-bg-hover: rgba(198, 69, 49, 0.13);
+  --tint-coral-bg-active: rgba(198, 69, 49, 0.17);
+  --tint-coral-ink: #a83827;
+  --tint-coral-swatch: #c94c38;
+
+  --tint-sage-bg: rgba(42, 125, 72, 0.08);
+  --tint-sage-bg-hover: rgba(42, 125, 72, 0.13);
+  --tint-sage-bg-active: rgba(42, 125, 72, 0.17);
+  --tint-sage-ink: #22663a;
+  --tint-sage-swatch: #348752;
+
+  --tint-teal-bg: rgba(19, 118, 126, 0.08);
+  --tint-teal-bg-hover: rgba(19, 118, 126, 0.13);
+  --tint-teal-bg-active: rgba(19, 118, 126, 0.17);
+  --tint-teal-ink: #116269;
+  --tint-teal-swatch: #1e818a;
+
+  --tint-sky-bg: rgba(43, 94, 212, 0.08);
+  --tint-sky-bg-hover: rgba(43, 94, 212, 0.13);
+  --tint-sky-bg-active: rgba(43, 94, 212, 0.17);
+  --tint-sky-ink: #244da8;
+  --tint-sky-swatch: #3567d6;
+
+  --tint-violet-bg: rgba(114, 72, 184, 0.08);
+  --tint-violet-bg-hover: rgba(114, 72, 184, 0.13);
+  --tint-violet-bg-active: rgba(114, 72, 184, 0.17);
+  --tint-violet-ink: #5e389c;
+  --tint-violet-swatch: #7a52bd;
+
+  --tint-rose-bg: rgba(182, 56, 102, 0.08);
+  --tint-rose-bg-hover: rgba(182, 56, 102, 0.13);
+  --tint-rose-bg-active: rgba(182, 56, 102, 0.17);
+  --tint-rose-ink: #992d55;
+  --tint-rose-swatch: #be4470;
 }
 
 :where(:root[data-theme="paper"]) {
@@ -314,7 +356,57 @@
   --thumbnail-edge: color-mix(in srgb, var(--ink-primary) 14%, transparent);
   --favicon-mat: color-mix(in srgb, var(--ink-primary) 86%, var(--bg-canvas));
   --figure-mat: color-mix(in srgb, var(--ink-primary) 92%, var(--bg-canvas));
+
+  --tint-amber-bg: rgba(229, 168, 75, 0.095);
+  --tint-amber-bg-hover: rgba(229, 168, 75, 0.145);
+  --tint-amber-bg-active: rgba(229, 168, 75, 0.19);
+  --tint-amber-ink: #e5ad54;
+  --tint-amber-swatch: #dfa040;
+
+  --tint-coral-bg: rgba(238, 128, 108, 0.095);
+  --tint-coral-bg-hover: rgba(238, 128, 108, 0.145);
+  --tint-coral-bg-active: rgba(238, 128, 108, 0.19);
+  --tint-coral-ink: #f08e7c;
+  --tint-coral-swatch: #e57a67;
+
+  --tint-sage-bg: rgba(108, 201, 138, 0.09);
+  --tint-sage-bg-hover: rgba(108, 201, 138, 0.14);
+  --tint-sage-bg-active: rgba(108, 201, 138, 0.185);
+  --tint-sage-ink: #72cf90;
+  --tint-sage-swatch: #5ebd7e;
+
+  --tint-teal-bg: rgba(94, 194, 202, 0.09);
+  --tint-teal-bg-hover: rgba(94, 194, 202, 0.14);
+  --tint-teal-bg-active: rgba(94, 194, 202, 0.185);
+  --tint-teal-ink: #6bc8cf;
+  --tint-teal-swatch: #52b4bc;
+
+  --tint-sky-bg: rgba(130, 170, 255, 0.095);
+  --tint-sky-bg-hover: rgba(130, 170, 255, 0.145);
+  --tint-sky-bg-active: rgba(130, 170, 255, 0.19);
+  --tint-sky-ink: #8cb2ff;
+  --tint-sky-swatch: #729ef5;
+
+  --tint-violet-bg: rgba(185, 150, 246, 0.095);
+  --tint-violet-bg-hover: rgba(185, 150, 246, 0.145);
+  --tint-violet-bg-active: rgba(185, 150, 246, 0.19);
+  --tint-violet-ink: #bfa0f7;
+  --tint-violet-swatch: #a986eb;
+
+  --tint-rose-bg: rgba(232, 130, 166, 0.095);
+  --tint-rose-bg-hover: rgba(232, 130, 166, 0.145);
+  --tint-rose-bg-active: rgba(232, 130, 166, 0.19);
+  --tint-rose-ink: #ec90b0;
+  --tint-rose-swatch: #de789c;
 }
+
+[data-row-tint="amber"] { --r-bg: var(--tint-amber-bg); --r-bg-hover: var(--tint-amber-bg-hover); --r-bg-active: var(--tint-amber-bg-active); --r-ink: var(--tint-amber-ink); }
+[data-row-tint="coral"] { --r-bg: var(--tint-coral-bg); --r-bg-hover: var(--tint-coral-bg-hover); --r-bg-active: var(--tint-coral-bg-active); --r-ink: var(--tint-coral-ink); }
+[data-row-tint="sage"] { --r-bg: var(--tint-sage-bg); --r-bg-hover: var(--tint-sage-bg-hover); --r-bg-active: var(--tint-sage-bg-active); --r-ink: var(--tint-sage-ink); }
+[data-row-tint="teal"] { --r-bg: var(--tint-teal-bg); --r-bg-hover: var(--tint-teal-bg-hover); --r-bg-active: var(--tint-teal-bg-active); --r-ink: var(--tint-teal-ink); }
+[data-row-tint="sky"] { --r-bg: var(--tint-sky-bg); --r-bg-hover: var(--tint-sky-bg-hover); --r-bg-active: var(--tint-sky-bg-active); --r-ink: var(--tint-sky-ink); }
+[data-row-tint="violet"] { --r-bg: var(--tint-violet-bg); --r-bg-hover: var(--tint-violet-bg-hover); --r-bg-active: var(--tint-violet-bg-active); --r-ink: var(--tint-violet-ink); }
+[data-row-tint="rose"] { --r-bg: var(--tint-rose-bg); --r-bg-hover: var(--tint-rose-bg-hover); --r-bg-active: var(--tint-rose-bg-active); --r-ink: var(--tint-rose-ink); }
 
 * {
   box-sizing: border-box;
@@ -614,7 +706,7 @@ kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
 
 @media (hover: none), (width < 48rem) {
   [data-wzyrm-part="card"], [data-sheet-cell], [data-wzyrm-part="pinned-drawer"] article,
-  [data-wzyrm-part="rail"] .destination {
+  [data-wzyrm-part="rail"] .destination, [data-wzyrm-part="rail"] .category-btn {
     -webkit-touch-callout: none;
   }
 }

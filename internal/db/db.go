@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/oklog/ulid/v2"
 	_ "modernc.org/sqlite"
@@ -138,6 +140,28 @@ func (d *DB) ensureColumn(ctx context.Context, table string, cols map[string]boo
 }
 
 func (d *DB) migrate(ctx context.Context) error {
+	catCols, err := d.tableColumns(ctx, "categories")
+	if err != nil {
+		return err
+	}
+	if err := d.ensureColumn(ctx, "categories", catCols, "icon", `ALTER TABLE categories ADD COLUMN icon TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := d.ensureColumn(ctx, "categories", catCols, "tint", `ALTER TABLE categories ADD COLUMN tint TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+
+	chanCols, err := d.tableColumns(ctx, "channels")
+	if err != nil {
+		return err
+	}
+	if err := d.ensureColumn(ctx, "channels", chanCols, "icon", `ALTER TABLE channels ADD COLUMN icon TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := d.ensureColumn(ctx, "channels", chanCols, "tint", `ALTER TABLE channels ADD COLUMN tint TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+
 	itemCols, err := d.tableColumns(ctx, "items")
 	if err != nil {
 		return err
@@ -1026,6 +1050,32 @@ func parseNullTime(ns sql.NullString) *time.Time {
 }
 
 var channelSlugRegex = regexp.MustCompile(`^[a-z0-9_][a-z0-9_-]{0,63}$`)
+
+const maxSymbolIconBytes = 64
+
+// ValidateSymbolIcon trims surrounding whitespace and validates an optional
+// category or channel symbol icon ID. Empty string clears back to default.
+func ValidateSymbolIcon(raw string) (string, error) {
+	if !utf8.ValidString(raw) || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+		return "", fmt.Errorf("%w: icon cannot contain control characters", ErrInvalidInput)
+	}
+	icon := strings.TrimSpace(raw)
+	if len(icon) > maxSymbolIconBytes {
+		return "", fmt.Errorf("%w: icon must be at most %d bytes", ErrInvalidInput, maxSymbolIconBytes)
+	}
+	return icon, nil
+}
+
+// ValidateRowTint validates an optional sidebar row-wash tint hue.
+// Empty string clears back to the monochrome default.
+func ValidateRowTint(raw string) (string, error) {
+	switch raw {
+	case "", "amber", "coral", "sage", "teal", "sky", "violet", "rose":
+		return raw, nil
+	default:
+		return "", fmt.Errorf("%w: invalid tint %q", ErrInvalidInput, raw)
+	}
+}
 
 func ValidateChannelSlug(raw string) (string, error) {
 	s := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "#"))

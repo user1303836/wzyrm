@@ -23,6 +23,7 @@
   import { clipboardSearch, itemTitle, matchedLink, matchingAttachments, matchParts, queryOwnsKey, quickFindJump, quickFindPageSize, quickFindResults, resultSwatches, searchTerms, splitByDevice, usageHistory } from '../lib/quickFind';
   import { loadUsage, recordUsage, syncUsage, usageChanged } from '../lib/usage';
   import { capitalize, editSearch, normalizePageUrl, orientations, panelFor, parseSearchFilters, toggleFilter, typeLabels, updateSearchText, type FilterPanel } from '../lib/searchFilters';
+  import ChannelSymbol from './ChannelSymbol.svelte';
   import { isStagedImage } from '../lib/stagedFiles';
   import SearchFilterMenu from './SearchFilterMenu.svelte';
   import {
@@ -1168,7 +1169,7 @@
           {#each channelHits as ch, n (ch.id)}
             <button role="option" id={`qf-result-${n}`} aria-selected={index === n} tabindex="-1" data-qf-idx={n}
               class="result channel" onpointermove={(e) => point(e, n)} onclick={() => perform(() => jump(undefined, ch))}>
-              <Icon name="hash" size={15} /> {ch.name}
+              <ChannelSymbol channel={ch} size={15} /> {ch.name}
             </button>
           {/each}
         {/if}
@@ -1293,7 +1294,7 @@
               onDownload={(file) => perform(() => save(file))} />
           {/key}
         {:else if currentChannel}
-          <div class="channel-detail"><Icon name="hash" size={18} /> {currentChannel.name}</div>
+          <div class="channel-detail"><ChannelSymbol channel={currentChannel} size={18} /> {currentChannel.name}</div>
         {:else}
           <div class="channel-detail"><Icon name="search" size={18} /></div>
         {/if}

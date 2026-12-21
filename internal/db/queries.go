@@ -20,7 +20,7 @@ import (
 
 func (d *DB) ListCategories(ctx context.Context) ([]model.Category, error) {
 	rows, err := d.sql.QueryContext(ctx,
-		`SELECT id, name, position, collapsed, created_at FROM categories ORDER BY position ASC, created_at ASC`)
+		`SELECT id, name, icon, tint, position, collapsed, created_at FROM categories ORDER BY position ASC, created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -31,7 +31,7 @@ func (d *DB) ListCategories(ctx context.Context) ([]model.Category, error) {
 		var c model.Category
 		var collapsed int
 		var createdAt string
-		if err := rows.Scan(&c.ID, &c.Name, &c.Position, &collapsed, &createdAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.Icon, &c.Tint, &c.Position, &collapsed, &createdAt); err != nil {
 			return nil, err
 		}
 		c.Collapsed = collapsed != 0
@@ -41,20 +41,64 @@ func (d *DB) ListCategories(ctx context.Context) ([]model.Category, error) {
 	return out, rows.Err()
 }
 
+func (d *DB) getCategoryQ(ctx context.Context, q sqlQueryer, id string) (*model.Category, error) {
+	var c model.Category
+	var collapsed int
+	var createdAt string
+	err := q.QueryRowContext(ctx,
+		`SELECT id, name, icon, tint, position, collapsed, created_at FROM categories WHERE id = ?`, id,
+	).Scan(&c.ID, &c.Name, &c.Icon, &c.Tint, &c.Position, &collapsed, &createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	c.Collapsed = collapsed != 0
+	c.CreatedAt = parseTime(createdAt)
+	return &c, nil
+}
+
+type CreateCategoryInput struct {
+	Name     string
+	Icon     string
+	Tint     string
+	Position int
+}
+
 func (d *DB) CreateCategory(ctx context.Context, name string, position int) (*model.Category, error) {
+	return d.CreateCategoryWithInput(ctx, CreateCategoryInput{Name: name, Position: position})
+}
+
+func (d *DB) CreateCategoryWithInput(ctx context.Context, in CreateCategoryInput) (*model.Category, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return nil, fmt.Errorf("%w: invalid category name", ErrInvalidInput)
+	}
+	icon, err := ValidateSymbolIcon(in.Icon)
+	if err != nil {
+		return nil, err
+	}
+	tint, err := ValidateRowTint(in.Tint)
+	if err != nil {
+		return nil, err
+	}
+
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
 	now := time.Now().UTC()
 	c := &model.Category{
 		ID:        d.NewID(),
-		Name:      strings.TrimSpace(name),
-		Position:  position,
+		Name:      name,
+		Icon:      icon,
+		Tint:      tint,
+		Position:  in.Position,
 		CreatedAt: now,
 	}
-	_, err := d.sql.ExecContext(ctx,
-		`INSERT INTO categories (id, name, position, collapsed, created_at) VALUES (?, ?, ?, 0, ?)`,
-		c.ID, c.Name, c.Position, now.Format(time.RFC3339Nano),
+	_, err = d.sql.ExecContext(ctx,
+		`INSERT INTO categories (id, name, icon, tint, position, collapsed, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)`,
+		c.ID, c.Name, c.Icon, c.Tint, c.Position, now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return nil, err
@@ -62,41 +106,78 @@ func (d *DB) CreateCategory(ctx context.Context, name string, position int) (*mo
 	return c, nil
 }
 
-func (d *DB) UpdateCategory(ctx context.Context, id string, name *string, position *int, collapsed *bool) error {
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
+type UpdateCategoryInput struct {
+	Name      *string
+	Icon      *string
+	Tint      *string
+	Position  *int
+	Collapsed *bool
+}
 
+func (d *DB) UpdateCategory(ctx context.Context, id string, in UpdateCategoryInput) (*model.Category, bool, error) {
 	var sets []string
 	var args []any
-	if name != nil {
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		if name == "" {
+			return nil, false, fmt.Errorf("%w: invalid category name", ErrInvalidInput)
+		}
 		sets = append(sets, "name = ?")
-		args = append(args, strings.TrimSpace(*name))
+		args = append(args, name)
 	}
-	if position != nil {
+	if in.Icon != nil {
+		icon, err := ValidateSymbolIcon(*in.Icon)
+		if err != nil {
+			return nil, false, err
+		}
+		sets = append(sets, "icon = ?")
+		args = append(args, icon)
+	}
+	if in.Tint != nil {
+		tint, err := ValidateRowTint(*in.Tint)
+		if err != nil {
+			return nil, false, err
+		}
+		sets = append(sets, "tint = ?")
+		args = append(args, tint)
+	}
+	if in.Position != nil {
 		sets = append(sets, "position = ?")
-		args = append(args, *position)
+		args = append(args, *in.Position)
 	}
-	if collapsed != nil {
+	if in.Collapsed != nil {
 		v := 0
-		if *collapsed {
+		if *in.Collapsed {
 			v = 1
 		}
 		sets = append(sets, "collapsed = ?")
 		args = append(args, v)
 	}
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	if len(sets) == 0 {
-		return nil
+		existing, err := d.getCategoryQ(ctx, d.sql, id)
+		if err != nil {
+			return nil, false, err
+		}
+		return existing, false, nil
 	}
 	args = append(args, id)
 	res, err := d.sql.ExecContext(ctx, `UPDATE categories SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return ErrNotFound
+		return nil, false, ErrNotFound
 	}
-	return nil
+	updated, err := d.getCategoryQ(ctx, d.sql, id)
+	if err != nil {
+		return nil, false, err
+	}
+	return updated, true, nil
 }
 
 func (d *DB) DeleteCategory(ctx context.Context, id string) error {
@@ -117,7 +198,7 @@ func (d *DB) DeleteCategory(ctx context.Context, id string) error {
 
 func (d *DB) ListChannels(ctx context.Context) ([]model.Channel, error) {
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT c.id, c.slug, c.name, c.icon, c.category_id, c.position, c.kind, c.default_view,
+		SELECT c.id, c.slug, c.name, c.icon, c.tint, c.category_id, c.position, c.kind, c.default_view,
 		       c.default_ttl_sec, c.settings_json, c.created_at,
 		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL AND i.thread_id IS NULL) AS item_count,
 		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL AND i.pinned = 1) AS pinned_count
@@ -136,7 +217,7 @@ func (d *DB) ListChannels(ctx context.Context) ([]model.Channel, error) {
 		var catID sql.NullString
 		var ttl sql.NullInt64
 		var settingsJSON, createdAt string
-		if err := rows.Scan(&ch.ID, &ch.Slug, &ch.Name, &ch.Icon, &catID, &ch.Position, &ch.Kind,
+		if err := rows.Scan(&ch.ID, &ch.Slug, &ch.Name, &ch.Icon, &ch.Tint, &catID, &ch.Position, &ch.Kind,
 			&ch.DefaultView, &ttl, &settingsJSON, &createdAt, &ch.ItemCount, &ch.PinnedCount); err != nil {
 			return nil, err
 		}
@@ -234,6 +315,7 @@ type CreateChannelInput struct {
 	Name          string
 	Slug          string
 	Icon          string
+	Tint          string
 	CategoryID    *string
 	Kind          string
 	DefaultView   string
@@ -253,10 +335,15 @@ func channelIdentity(name, slug string) (string, string, error) {
 }
 
 func (d *DB) CreateChannel(ctx context.Context, in CreateChannelInput, actorID string) (*model.Channel, *model.Event, error) {
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-
 	name, slug, err := channelIdentity(in.Name, in.Slug)
+	if err != nil {
+		return nil, nil, err
+	}
+	icon, err := ValidateSymbolIcon(in.Icon)
+	if err != nil {
+		return nil, nil, err
+	}
+	tint, err := ValidateRowTint(in.Tint)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -268,6 +355,9 @@ func (d *DB) CreateChannel(ctx context.Context, in CreateChannelInput, actorID s
 	if defView == "" {
 		defView = "stream"
 	}
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
 
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
@@ -284,7 +374,8 @@ func (d *DB) CreateChannel(ctx context.Context, in CreateChannelInput, actorID s
 		ID:            d.NewID(),
 		Slug:          slug,
 		Name:          name,
-		Icon:          in.Icon,
+		Icon:          icon,
+		Tint:          tint,
 		CategoryID:    in.CategoryID,
 		Position:      pos,
 		Kind:          kind,
@@ -294,9 +385,9 @@ func (d *DB) CreateChannel(ctx context.Context, in CreateChannelInput, actorID s
 	}
 
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO channels (id, slug, name, icon, category_id, position, kind, default_view, default_ttl_sec, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ch.ID, ch.Slug, ch.Name, ch.Icon, ch.CategoryID, ch.Position, ch.Kind, ch.DefaultView, ch.DefaultTTLSec, now.Format(time.RFC3339Nano),
+		`INSERT INTO channels (id, slug, name, icon, tint, category_id, position, kind, default_view, default_ttl_sec, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ch.ID, ch.Slug, ch.Name, ch.Icon, ch.Tint, ch.CategoryID, ch.Position, ch.Kind, ch.DefaultView, ch.DefaultTTLSec, now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
@@ -432,6 +523,7 @@ type UpdateChannelInput struct {
 	Name          *string
 	Slug          *string
 	Icon          *string
+	Tint          *string
 	CategoryID    *string
 	ClearCategory bool
 	Position      *int
@@ -481,8 +573,20 @@ func (d *DB) UpdateChannel(ctx context.Context, idOrSlug string, in UpdateChanne
 		args = append(args, name, slug)
 	}
 	if in.Icon != nil {
+		icon, err := ValidateSymbolIcon(*in.Icon)
+		if err != nil {
+			return nil, nil, err
+		}
 		sets = append(sets, "icon = ?")
-		args = append(args, *in.Icon)
+		args = append(args, icon)
+	}
+	if in.Tint != nil {
+		tint, err := ValidateRowTint(*in.Tint)
+		if err != nil {
+			return nil, nil, err
+		}
+		sets = append(sets, "tint = ?")
+		args = append(args, tint)
 	}
 	if in.ClearCategory {
 		sets = append(sets, "category_id = NULL")

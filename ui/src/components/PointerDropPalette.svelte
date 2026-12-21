@@ -6,6 +6,7 @@
   import { dismissLayer } from '../lib/layerStack';
   import { shouldIgnoreFileDrop } from '../lib/native';
   import type { Channel } from '../lib/types';
+  import ChannelSymbol from './ChannelSymbol.svelte';
   import Icon from './Icon.svelte';
 
   let { channels, draggingFiles = $bindable(false), libraryId, destination, onStage, onSave }: {
@@ -122,7 +123,7 @@
         {@const scratch = channel?.kind === 'scratchpad'}
         <li data-palette-id={id} data-palette-channel={channel?.slug} class:active={hover === id} class:scratch
           title={channelLabel(channel)}>
-          <Icon name={scratch ? 'inbox' : 'hash'} size={16} />
+          <ChannelSymbol channel={channel} size={16} />
           <span class="truncate">{channel ? channelLabel(channel, false) : 'Channel unavailable'}</span>
           {#if hover === id && channel}<Icon name="arrow-right" size={15} class="ml-auto" />{/if}
         </li>

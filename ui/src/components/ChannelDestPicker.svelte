@@ -5,6 +5,7 @@
   import { filterChannels } from '../lib/destinations';
   import { autofocus, escape } from '../lib/focus';
   import type { Channel } from '../lib/types';
+  import ChannelSymbol from './ChannelSymbol.svelte';
   import Icon from './Icon.svelte';
 
   let { channels, channel, onPick }: {
@@ -86,7 +87,7 @@
         {#each matches as ch, i (ch.id)}
           <button type="button" id={`${listId}-${i}`} role="option" aria-selected={i === index}
             tabindex="-1" onpointermove={() => index = i} onclick={() => choose(ch)}>
-            <Icon name={ch.kind === 'scratchpad' ? 'inbox' : 'hash'} size={15} />
+            <ChannelSymbol channel={ch} size={15} />
             <span class="truncate">{channelLabel(ch, false)}</span>
             {#if ch.id === channel?.id}<Icon name="check" size={14} class="ml-auto" />{/if}
           </button>

@@ -77,6 +77,7 @@
     postShelfReference,
     deleteAttachment,
     renameAttachment,
+    deleteCategory,
     deleteChannel,
     deleteSavedView,
     denyPairingSession,
@@ -258,6 +259,8 @@
   import RightUtilityRail from './components/RightUtilityRail.svelte';
 
   import Icon from './components/Icon.svelte';
+  import ChannelSymbol from './components/ChannelSymbol.svelte';
+  import { normalizeRowTint } from './lib/symbols';
   import TagLabel from './components/TagLabel.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import StreamWindow from './components/StreamWindow.svelte';
@@ -2888,6 +2891,7 @@
     channelRevision++;
     replaceChannels(nextChannels, { invalidSlugs, syncCaches: true });
     sidebarRef?.clearChannelSelection();
+    sidebarRef?.closeSymbolMenu();
     closeContextMenu();
     invalidateFeeds();
     scheduleSemanticRefresh();
@@ -2960,6 +2964,68 @@
     refreshLive(null);
   }
 
+  const styleEditSeq = new Map<string, number>();
+  const pendingStyleEdits = new Map<string, number>();
+
+  async function handleUpdateChannelStyle(ch: Channel, patch: { icon?: string; tint?: string }) {
+    const key = `ch:${ch.id}`;
+    const seq = (styleEditSeq.get(key) ?? 0) + 1;
+    styleEditSeq.set(key, seq);
+    pendingStyleEdits.set(key, (pendingStyleEdits.get(key) ?? 0) + 1);
+    const optimistic: Channel = { ...ch, ...patch };
+    channelRevision++;
+    replaceChannels(channels.map((c) => (c.id === ch.id ? optimistic : c)));
+    try {
+      const updated = await updateChannel(ch.id, patch);
+      if (styleEditSeq.get(key) === seq) applyChannelUpdate(updated);
+    } catch (err) {
+      if (styleEditSeq.get(key) === seq) {
+        showToast(err instanceof Error ? err.message : 'Could not update channel style');
+        void refreshBootstrap();
+      }
+    } finally {
+      const next = (pendingStyleEdits.get(key) ?? 1) - 1;
+      if (next <= 0) pendingStyleEdits.delete(key);
+      else pendingStyleEdits.set(key, next);
+    }
+  }
+
+  async function handleUpdateCategoryStyle(cat: Category, patch: { icon?: string; tint?: string }) {
+    const key = `cat:${cat.id}`;
+    const seq = (styleEditSeq.get(key) ?? 0) + 1;
+    styleEditSeq.set(key, seq);
+    pendingStyleEdits.set(key, (pendingStyleEdits.get(key) ?? 0) + 1);
+    categories = categories.map((c) => (c.id === cat.id ? { ...c, ...patch } : c));
+    try {
+      const res = await updateCategory(cat.id, patch);
+      if (styleEditSeq.get(key) === seq) {
+        if (res && typeof res === 'object' && 'id' in res && typeof res.id === 'string') {
+          categories = categories.map((c) => (c.id === res.id ? (res as Category) : c));
+        }
+        refreshLive(null);
+      }
+    } catch (err) {
+      if (styleEditSeq.get(key) === seq) {
+        showToast(err instanceof Error ? err.message : 'Could not update category style');
+        void refreshBootstrap();
+      }
+    } finally {
+      const next = (pendingStyleEdits.get(key) ?? 1) - 1;
+      if (next <= 0) pendingStyleEdits.delete(key);
+      else pendingStyleEdits.set(key, next);
+    }
+  }
+
+  async function handleDeleteCategory(cat: Category) {
+    try {
+      await deleteCategory(cat.id);
+      await refreshBootstrap();
+      showToast(`Deleted category ${cat.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not delete category');
+    }
+  }
+
   async function handleRenameChannel(ch: Channel, newName: string) {
     try {
       const updated = await updateChannel(ch.id, { name: newName });
@@ -3004,6 +3070,7 @@
         latestSeq = 0;
         pickedCapture = undefined;
         channels = [];
+        sidebarRef?.closeSymbolMenu();
         channelRedirects = undefined;
         pendingMergeChannels = null;
         lastMergedSeq = 0;
@@ -5345,7 +5412,9 @@
 
     if (ev.type === 'channel.updated' && ev.payload?.id && ev.payload?.slug) {
       channelRedirects = clearSlugRedirect(channelRedirects, ev.payload.slug);
-      applyChannelUpdate(ev.payload);
+      if (!(ev.client_id === clientId && pendingStyleEdits.has(`ch:${ev.payload.id}`))) {
+        applyChannelUpdate(ev.payload);
+      }
       if (ev.payload.old_slug && !ev.replayed && ev.client_id !== clientId && !toast?.actionLabel &&
           channels.some((c) => c.id === ev.payload.id && c.slug === ev.payload.slug)) {
         showToast(`Renamed to ${channelLabel(ev.payload)}`);
@@ -5354,6 +5423,10 @@
     }
 
     if (ev.type === 'categories.updated') {
+      const hasPendingCatEdit = Array.from(pendingStyleEdits.keys()).some((k) => k.startsWith('cat:'));
+      if (Array.isArray(ev.payload) && !(ev.client_id === clientId && hasPendingCatEdit)) {
+        categories = ev.payload as Category[];
+      }
       refreshLive(null);
       return;
     }
@@ -6540,6 +6613,9 @@
             showToast('Could not rename category');
           }
         }}
+        onDeleteCategory={handleDeleteCategory}
+        onUpdateChannelStyle={handleUpdateChannelStyle}
+        onUpdateCategoryStyle={handleUpdateCategoryStyle}
         {trashCount}
         onOpenTrash={() => {
           trashEntries = null;
@@ -6641,9 +6717,13 @@
               </button>
             {/if}
             <div data-tauri-drag-region class="min-w-0 flex items-center gap-1.5 ml-1">
-              {#if activeNav.kind === 'channel' || activeNav.kind === 'view'}
-                <Icon name={activeNav.kind === 'view' ? 'bookmark' : activeNav.slug === '_' ? 'inbox' : 'hash'}
-                  size={15} class="hidden @[300px]/toolbar:block text-[var(--ink-muted)]" />
+              {#if activeNav.kind === 'channel'}
+                {@const activeTint = normalizeRowTint(activeChannel?.tint)}
+                <span class="header-channel-symbol hidden @[300px]/toolbar:inline-grid" data-row-tint={activeTint ?? undefined}>
+                  <ChannelSymbol channel={activeChannel ?? { slug: activeNav.slug }} size={15} />
+                </span>
+              {:else if activeNav.kind === 'view'}
+                <Icon name="bookmark" size={15} class="hidden @[300px]/toolbar:block text-[var(--ink-muted)]" />
               {/if}
               <h1 data-tauri-drag-region title={headerTitle} class="text-[14.5px] font-semibold tracking-[-0.015em] truncate">
                 {headerTitle}
@@ -7931,4 +8011,16 @@
   }
   .history-button:hover:enabled { background: var(--bg-hover); color: var(--ink-primary); }
   .history-button:disabled { color: var(--ink-faint); cursor: default; }
+  .header-channel-symbol {
+    place-items: center;
+    flex: none;
+    color: var(--ink-muted);
+  }
+  .header-channel-symbol[data-row-tint] {
+    width: 22px;
+    height: 22px;
+    border-radius: var(--radius-control);
+    background: var(--r-bg);
+    color: var(--r-ink);
+  }
 </style>

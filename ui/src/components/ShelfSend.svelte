@@ -8,6 +8,7 @@
   import { autofocus, rovingList } from '../lib/focus';
   import { shelfTargets, type ShelfEntry } from '../lib/shelf';
   import type { Channel, ChannelRedirects, Item, Thread } from '../lib/types';
+  import ChannelSymbol from './ChannelSymbol.svelte';
   import Icon from './Icon.svelte';
   import ShelfPopover from './ShelfPopover.svelte';
 
@@ -117,7 +118,7 @@
           <button type="button" disabled={busy || changed} class:thread={!!row.thread}
             aria-label={`Send to ${name}${row.thread ? ' / ' + row.thread.title : ''}`}
             onkeydown={preventRepeatedEnter} onclick={() => send(row)}>
-            <Icon name={row.thread ? 'reply' : row.channel.kind === 'scratchpad' ? 'inbox' : 'hash'} size={15} />
+            {#if row.thread}<Icon name="reply" size={15} />{:else}<ChannelSymbol channel={row.channel} size={15} />{/if}
             <bdi>{row.thread?.title || channelLabel(row.channel, false)}</bdi>
             {#if row.thread}<span class="source">{name}</span>{/if}
             {#if row.channel.default_ttl_sec}<span>Expires in {formatTTL(row.channel.default_ttl_sec)}</span>{/if}

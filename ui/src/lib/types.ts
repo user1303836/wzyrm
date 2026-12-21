@@ -4,6 +4,8 @@ import type { DateFilterValue } from './dateFilter';
 export interface Category {
   id: string;
   name: string;
+  icon?: string;
+  tint?: string;
   position: number;
   collapsed: boolean;
   created_at: string;
@@ -26,6 +28,7 @@ export interface Channel {
   slug: string;
   name: string;
   icon: string;
+  tint?: string;
   category_id?: string | null;
   position: number;
   kind: 'stream' | 'scratchpad';
@@ -494,6 +497,7 @@ export interface MergeChannelSourceSummary {
   slug: string;
   name: string;
   icon: string;
+  tint?: string;
   top_level_items: number;
   reply_items: number;
   threads: number;
@@ -529,6 +533,7 @@ export interface MergeChannelsRequest {
   name: string;
   slug?: string;
   icon?: string;
+  tint?: string;
   category_id?: string | null;
   dry_run?: boolean;
 }

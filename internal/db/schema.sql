@@ -11,6 +11,8 @@ INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1');
 CREATE TABLE IF NOT EXISTS categories (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
+    icon TEXT NOT NULL DEFAULT '',
+    tint TEXT NOT NULL DEFAULT '',
     position INTEGER NOT NULL DEFAULT 0,
     collapsed INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
@@ -21,6 +23,7 @@ CREATE TABLE IF NOT EXISTS channels (
     slug TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
     icon TEXT NOT NULL DEFAULT '',
+    tint TEXT NOT NULL DEFAULT '',
     category_id TEXT REFERENCES categories(id) ON DELETE SET NULL,
     position INTEGER NOT NULL DEFAULT 0,
     kind TEXT NOT NULL DEFAULT 'stream',

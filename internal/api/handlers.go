@@ -363,34 +363,68 @@ func (s *Server) handleListCategories(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, cats)
 }
 
+func (s *Server) publishCategoriesUpdated(ctx context.Context, actorID, clientID string) {
+	if s.bus == nil {
+		return
+	}
+	ev := &model.Event{
+		Type:      "categories.updated",
+		ActorID:   actorID,
+		ClientID:  clientID,
+		Timestamp: time.Now().UTC(),
+	}
+	if cats, err := s.db.ListCategories(ctx); err == nil {
+		ev.Payload = cats
+	}
+	s.bus.Publish(ev)
+}
+
 func (s *Server) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireScope(w, r, "channels:write"); !ok {
+	auth, ok := requireScope(w, r, "channels:write")
+	if !ok {
 		return
 	}
 	var body struct {
-		Name     string `json:"name"`
-		Position int    `json:"position"`
+		Name     string  `json:"name"`
+		Position int     `json:"position"`
+		Icon     *string `json:"icon"`
+		Tint     *string `json:"tint"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Name) == "" {
 		writeError(w, http.StatusBadRequest, "invalid category name")
 		return
 	}
-	cat, err := s.db.CreateCategory(r.Context(), body.Name, body.Position)
+	var icon, tint string
+	if body.Icon != nil {
+		icon = *body.Icon
+	}
+	if body.Tint != nil {
+		tint = *body.Tint
+	}
+	cat, err := s.db.CreateCategoryWithInput(r.Context(), db.CreateCategoryInput{
+		Name:     body.Name,
+		Icon:     icon,
+		Tint:     tint,
+		Position: body.Position,
+	})
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	s.bus.Publish(&model.Event{Type: "categories.updated", Timestamp: time.Now().UTC()})
+	s.publishCategoriesUpdated(r.Context(), auth.ActorID, r.Header.Get("X-Wzyrm-Client"))
 	writeJSON(w, http.StatusCreated, cat)
 }
 
 func (s *Server) handleUpdateCategory(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireScope(w, r, "channels:write"); !ok {
+	auth, ok := requireScope(w, r, "channels:write")
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
 	var body struct {
 		Name      *string `json:"name"`
+		Icon      *string `json:"icon"`
+		Tint      *string `json:"tint"`
 		Position  *int    `json:"position"`
 		Collapsed *bool   `json:"collapsed"`
 	}
@@ -402,23 +436,33 @@ func (s *Server) handleUpdateCategory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid category name")
 		return
 	}
-	if err := s.db.UpdateCategory(r.Context(), id, body.Name, body.Position, body.Collapsed); err != nil {
+	cat, changed, err := s.db.UpdateCategory(r.Context(), id, db.UpdateCategoryInput{
+		Name:      body.Name,
+		Icon:      body.Icon,
+		Tint:      body.Tint,
+		Position:  body.Position,
+		Collapsed: body.Collapsed,
+	})
+	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	s.bus.Publish(&model.Event{Type: "categories.updated", Timestamp: time.Now().UTC()})
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	if changed {
+		s.publishCategoriesUpdated(r.Context(), auth.ActorID, r.Header.Get("X-Wzyrm-Client"))
+	}
+	writeJSON(w, http.StatusOK, cat)
 }
 
 func (s *Server) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireScope(w, r, "channels:write"); !ok {
+	auth, ok := requireScope(w, r, "channels:write")
+	if !ok {
 		return
 	}
 	if err := s.db.DeleteCategory(r.Context(), r.PathValue("id")); err != nil {
 		mapDBError(w, err)
 		return
 	}
-	s.bus.Publish(&model.Event{Type: "categories.updated", Timestamp: time.Now().UTC()})
+	s.publishCategoriesUpdated(r.Context(), auth.ActorID, r.Header.Get("X-Wzyrm-Client"))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -458,7 +502,8 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name          string  `json:"name"`
 		Slug          string  `json:"slug"`
-		Icon          string  `json:"icon"`
+		Icon          *string `json:"icon"`
+		Tint          *string `json:"tint"`
 		CategoryID    *string `json:"category_id"`
 		Kind          string  `json:"kind"`
 		DefaultView   string  `json:"default_view"`
@@ -468,10 +513,18 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	var icon, tint string
+	if body.Icon != nil {
+		icon = *body.Icon
+	}
+	if body.Tint != nil {
+		tint = *body.Tint
+	}
 	ch, ev, err := s.db.CreateChannel(r.Context(), db.CreateChannelInput{
 		Name:          body.Name,
 		Slug:          body.Slug,
-		Icon:          body.Icon,
+		Icon:          icon,
+		Tint:          tint,
 		CategoryID:    body.CategoryID,
 		Kind:          body.Kind,
 		DefaultView:   body.DefaultView,
@@ -481,7 +534,10 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
-	s.bus.Publish(ev)
+	if ev != nil {
+		ev.ClientID = r.Header.Get("X-Wzyrm-Client")
+		s.bus.Publish(ev)
+	}
 	writeJSON(w, http.StatusCreated, ch)
 }
 
@@ -516,6 +572,7 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		Name          *string `json:"name"`
 		Slug          *string `json:"slug"`
 		Icon          *string `json:"icon"`
+		Tint          *string `json:"tint"`
 		CategoryID    *string `json:"category_id"`
 		ClearCategory bool    `json:"clear_category"`
 		Position      *int    `json:"position"`
@@ -535,6 +592,7 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		Name:          body.Name,
 		Slug:          body.Slug,
 		Icon:          body.Icon,
+		Tint:          body.Tint,
 		CategoryID:    body.CategoryID,
 		ClearCategory: body.ClearCategory,
 		Position:      body.Position,
@@ -573,7 +631,10 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.reconcileViews(r.Context(), views)
-	s.bus.Publish(ev)
+	if ev != nil {
+		ev.ClientID = r.Header.Get("X-Wzyrm-Client")
+		s.bus.Publish(ev)
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -640,7 +701,10 @@ func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.reconcileViews(r.Context(), views)
-	s.bus.Publish(ev)
+	if ev != nil {
+		ev.ClientID = r.Header.Get("X-Wzyrm-Client")
+		s.bus.Publish(ev)
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

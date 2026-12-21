@@ -5,6 +5,8 @@ import "time"
 type Category struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
+	Icon      string    `json:"icon,omitempty"`
+	Tint      string    `json:"tint,omitempty"`
 	Position  int       `json:"position"`
 	Collapsed bool      `json:"collapsed"`
 	CreatedAt time.Time `json:"created_at"`
@@ -16,6 +18,7 @@ type Channel struct {
 	OldSlug       string         `json:"old_slug,omitempty"` // Only on a slug-changing PATCH and its event.
 	Name          string         `json:"name"`
 	Icon          string         `json:"icon"`
+	Tint          string         `json:"tint,omitempty"`
 	CategoryID    *string        `json:"category_id,omitempty"`
 	Position      int            `json:"position"`
 	Kind          string         `json:"kind"`         // "stream" | "scratchpad"
@@ -427,6 +430,7 @@ type MergeSourceSummary struct {
 	Slug               string `json:"slug"`
 	Name               string `json:"name"`
 	Icon               string `json:"icon"`
+	Tint               string `json:"tint,omitempty"`
 	TopLevelItems      int    `json:"top_level_items"`
 	ReplyItems         int    `json:"reply_items"`
 	Threads            int    `json:"threads"`

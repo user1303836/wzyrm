@@ -10,6 +10,7 @@
   import { quickCapturePost, quickCaptureRecovery, saveCaptures, type QuickCaptureDraft } from '../lib/capture';
   import { getStoredLibraryId, listOfflineDrops, outboxSignal, protectOutbox } from '../lib/offline';
   import { fileExtension, formatBytes } from '../lib/format';
+  import ChannelSymbol from './ChannelSymbol.svelte';
   import {
     altArrowStep,
     consumeCaptureEnter,
@@ -575,7 +576,7 @@
           class="menu-surface absolute left-0 top-[calc(100%+6px)] z-30 w-[236px] flex flex-col max-h-[calc(100dvh-44px)]"
         >
           <div class="px-2 py-1.5 border-b border-[var(--border-hairline)] flex items-center gap-1.5 shrink-0">
-            <Icon name="hash" size={12} class="text-[var(--ink-muted)]" />
+            <ChannelSymbol channel={selected} size={13} class="text-[var(--ink-muted)] shrink-0" />
             <input
               bind:this={pickerInputEl}
               use:autofocus

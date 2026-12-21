@@ -1,7 +1,13 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { autofocus, escape, focusNearest, focusPanel, navigationKey, overlayDrag, restoreFocus, rovingList, showDialog } from '../lib/focus';
-  import { openContextMenu, type ContextMenuEntry, type ContextMenuAction } from '../lib/contextMenu';
+  import {
+    closeContextMenu,
+    openContextMenu,
+    shouldAllowNativeContextMenu,
+    type ContextMenuAction,
+    type ContextMenuEntry
+  } from '../lib/contextMenu';
   import { nameForm, submitName, unchangedForm } from '../lib/nameForm';
   import { navHash } from '../lib/navHistory';
   import { channelLabel } from '../lib/channels';
@@ -10,12 +16,22 @@
   import {
     clampSidebarWidth, inlineRename, isUnusedStarter, lenses, lensRows, lensTile, moveLens, sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, type SidebarPrefs
   } from '../lib/sidebar';
+  import {
+    loadRecentSymbols,
+    normalizeRowTint,
+    parseRecentSymbols,
+    recentSymbolsStorageKey,
+    recordRecentSymbol,
+    type RowTintId
+  } from '../lib/symbols';
   import type { Category, Channel, GlobalLens, NavTarget, SavedView, Tag } from '../lib/types';
   import { formatTTL } from '../lib/format';
   import { formatComboDisplay } from '../lib/hotkeys';
   import { shouldIgnoreFileDrop } from '../lib/native';
   import { subscribeChannelMoveDrag, watchDragReset, type ChannelMoveDragState } from '../lib/dragPreview';
+  import ChannelSymbol from './ChannelSymbol.svelte';
   import Icon from './Icon.svelte';
+  import SymbolContextMenu, { type SymbolMenuTarget } from './SymbolContextMenu.svelte';
   import TagLabel from './TagLabel.svelte';
 
   let {
@@ -44,6 +60,9 @@
     onCreateCategory,
     onToggleCategory,
     onRenameCategory,
+    onDeleteCategory,
+    onUpdateChannelStyle,
+    onUpdateCategoryStyle,
     onEditView,
     onDeleteView,
     onDropItemOnChannel,
@@ -80,6 +99,9 @@
     onCreateCategory: (name: string) => Promise<void>;
     onToggleCategory: (cat: Category) => Promise<void>;
     onRenameCategory: (cat: Category, name: string) => Promise<void>;
+    onDeleteCategory?: (cat: Category) => Promise<void>;
+    onUpdateChannelStyle?: (channel: Channel, patch: { icon?: string; tint?: string }) => Promise<void>;
+    onUpdateCategoryStyle?: (cat: Category, patch: { icon?: string; tint?: string }) => Promise<void>;
     onEditView: (view: SavedView, name: string, query: string) => Promise<boolean>;
     onDeleteView?: (view: SavedView) => Promise<void>;
     onDropItemOnChannel: (itemId: string, channelSlug: string) => Promise<void>;
@@ -118,6 +140,17 @@
   let savingView = $state(false);
   let selectedChannelIds = $state.raw(new Set<string>());
   let selectionAnchorId = $state<string | null>(null);
+  let symbolMenu = $state<{
+    kind: 'channel' | 'category';
+    id: string;
+    x: number;
+    y: number;
+    anchor?: Element | null;
+    placement: 'below' | 'cursor';
+  } | null>(null);
+  let recentSymbols = $state<string[]>(loadRecentSymbols(null));
+  let justUpdatedKey = $state<string | null>(null);
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
 
   export function hasChannelSelection(): boolean {
     return selectedChannelIds.size > 0;
@@ -127,6 +160,10 @@
     if (!selectedChannelIds.size) return false;
     selectedChannelIds = new Set();
     return true;
+  }
+
+  export function closeSymbolMenu(): void {
+    symbolMenu = null;
   }
 
   export function reloadPrefs() {
@@ -185,17 +222,31 @@
   let configureButton: HTMLButtonElement;
   let resizing = $state<{ id: number; x: number; width: number } | null>(null);
   const storageKey = $derived(sidebarStorageKey(libraryId));
+  const recentKey = $derived(recentSymbolsStorageKey(libraryId));
 
   $effect(() => {
     const key = storageKey;
+    const rKey = recentKey;
     try { prefs = sidebarPrefs(localStorage.getItem(key)); }
     catch { prefs = sidebarPrefs(null); }
+    recentSymbols = loadRecentSymbols(libraryId);
     function sync(event: StorageEvent) {
       if (event.key === key) prefs = sidebarPrefs(event.newValue);
+      if (event.key === rKey) recentSymbols = parseRecentSymbols(event.newValue);
     }
     window.addEventListener('storage', sync);
     return () => window.removeEventListener('storage', sync);
   });
+
+  function flashTarget(kind: 'channel' | 'category', id: string) {
+    justUpdatedKey = `${kind}:${id}`;
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      if (justUpdatedKey === `${kind}:${id}`) justUpdatedKey = null;
+    }, 360);
+  }
+
+  onMount(() => () => clearTimeout(flashTimer));
 
   function save(patch: Partial<SidebarPrefs>) {
     prefs = { ...prefs, ...patch };
@@ -249,10 +300,47 @@
     };
   }
 
+  function openTargetSymbolMenu(event: MouseEvent, kind: 'channel' | 'category', id: string) {
+    if (event.type === 'contextmenu' && shouldAllowNativeContextMenu(event)) return;
+    if (event.type === 'click' && event.currentTarget instanceof HTMLButtonElement) {
+      event.stopPropagation();
+      if (symbolMenu?.kind === kind && symbolMenu.id === id && symbolMenu.placement === 'below') {
+        symbolMenu = null;
+        return;
+      }
+      closeContextMenu();
+      const rect = event.currentTarget.getBoundingClientRect();
+      symbolMenu = {
+        kind,
+        id,
+        x: rect.right + 4,
+        y: rect.top,
+        anchor: event.currentTarget,
+        placement: 'below'
+      };
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    closeContextMenu();
+    const anchor = event.currentTarget instanceof Element ? event.currentTarget : null;
+    const keyboardOrigin = event.clientX === 0 && event.clientY === 0 && anchor;
+    const rect = keyboardOrigin ? anchor.getBoundingClientRect() : null;
+    symbolMenu = {
+      kind,
+      id,
+      x: rect ? rect.left + Math.min(rect.width, 160) : event.clientX,
+      y: rect ? rect.bottom : event.clientY,
+      anchor,
+      placement: 'cursor'
+    };
+  }
+
   function channelMenu(event: MouseEvent, channel: Channel) {
     if (onMergeChannels && selectedChannelIds.size >= 2 && selectedChannelIds.has(channel.id)) {
       const targets = selectedChannels;
       if (targets.length >= 2) {
+        symbolMenu = null;
         openContextMenu(event, [
           {
             kind: 'action',
@@ -273,10 +361,35 @@
         return;
       }
     }
-    openContextMenu(event, [
-      ...(channel.kind === 'scratchpad' ? [] : [favoriteAction(`channel:${channel.id}`)]),
-      ...channelActions(channel, () => startInlineRename(channel))
-    ]);
+    openTargetSymbolMenu(event, 'channel', channel.id);
+  }
+
+  function categoryMenu(event: MouseEvent, cat: Category) {
+    openTargetSymbolMenu(event, 'category', cat.id);
+  }
+
+  async function handleAssignSymbol(kind: 'channel' | 'category', id: string, symbolId: string) {
+    if (symbolId) {
+      recentSymbols = recordRecentSymbol(libraryId, symbolId);
+    }
+    flashTarget(kind, id);
+    if (kind === 'channel') {
+      const ch = channelById.get(id);
+      if (ch) await onUpdateChannelStyle?.(ch, { icon: symbolId });
+    } else {
+      const cat = categories.find((c) => c.id === id);
+      if (cat) await onUpdateCategoryStyle?.(cat, { icon: symbolId });
+    }
+  }
+
+  async function handleAssignTint(kind: 'channel' | 'category', id: string, tint: RowTintId | '') {
+    if (kind === 'channel') {
+      const ch = channelById.get(id);
+      if (ch) await onUpdateChannelStyle?.(ch, { tint });
+    } else {
+      const cat = categories.find((c) => c.id === id);
+      if (cat) await onUpdateCategoryStyle?.(cat, { tint });
+    }
   }
 
   function viewMenu(event: MouseEvent, view: SavedView) {
@@ -314,6 +427,86 @@
   })));
   const visibleGroups = $derived([topGroup, ...channelsByCategory.filter(group => !group.cat.collapsed)]);
   const channelById = $derived(new Map(channels.map((ch) => [ch.id, ch])));
+  const activeSymbolMenuTarget = $derived.by((): SymbolMenuTarget | null => {
+    if (!symbolMenu) return null;
+    if (symbolMenu.kind === 'channel') {
+      const ch = channelById.get(symbolMenu.id);
+      if (!ch) return null;
+      return {
+        kind: 'channel',
+        id: ch.id,
+        name: ch.kind === 'scratchpad' ? channelLabel(ch.slug) : ch.name,
+        channel: ch,
+        x: symbolMenu.x,
+        y: symbolMenu.y,
+        anchor: symbolMenu.anchor,
+        placement: symbolMenu.placement,
+        actions: [
+          ...(ch.kind === 'scratchpad' ? [] : [favoriteAction(`channel:${ch.id}`)]),
+          ...channelActions(ch, () => startInlineRename(ch))
+        ]
+      };
+    }
+    const cat = categories.find((c) => c.id === symbolMenu?.id);
+    if (!cat) return null;
+    const actions: ContextMenuEntry[] = [
+      {
+        kind: 'action',
+        id: 'new-in-category',
+        label: 'New Channel Here',
+        icon: 'plus',
+        onSelect: () => {
+          cancelCategory();
+          channelForm = nameForm();
+          newChanCategory = cat.id;
+        }
+      },
+      {
+        kind: 'action',
+        id: 'rename-category',
+        label: 'Rename Category',
+        icon: 'file-text',
+        onSelect: () => startInlineRename(cat)
+      },
+      {
+        kind: 'action',
+        id: 'toggle-category',
+        label: cat.collapsed ? 'Expand Category' : 'Collapse Category',
+        icon: cat.collapsed ? 'chevron-down' : 'chevron-right',
+        onSelect: () => void onToggleCategory(cat)
+      }
+    ];
+    if (onDeleteCategory) {
+      actions.push(
+        { kind: 'divider' },
+        {
+          kind: 'action',
+          id: 'delete-category',
+          label: 'Delete Category',
+          icon: 'trash',
+          danger: true,
+          onSelect: () => void onDeleteCategory?.(cat)
+        }
+      );
+    }
+    return {
+      kind: 'category',
+      id: cat.id,
+      name: cat.name,
+      category: cat,
+      x: symbolMenu.x,
+      y: symbolMenu.y,
+      anchor: symbolMenu.anchor,
+      placement: symbolMenu.placement,
+      actions
+    };
+  });
+
+  $effect(() => {
+    if (symbolMenu && !activeSymbolMenuTarget) {
+      symbolMenu = null;
+    }
+  });
   const activeChannelId = $derived(
     activeNav.kind === 'channel' ? channels.find((c) => c.slug === activeNav.slug)?.id ?? null : null
   );
@@ -584,10 +777,21 @@
   {@const name = scratch ? channelLabel(ch.slug) : ch.name}
   {@const ttl = formatTTL(ch.default_ttl_sec)}
   {@const multiSelected = selectedChannelIds.has(ch.id)}
+  {@const rowTint = normalizeRowTint(ch.tint)}
+  {@const isMenuTarget = symbolMenu?.kind === 'channel' && symbolMenu.id === ch.id}
+  {@const isUpdated = justUpdatedKey === `channel:${ch.id}`}
   {#if renaming?.id === ch.id}
     {@render renameField(`Rename #${ch.slug}`)}
   {:else}
-    <div class="nav-row" class:active={isChannelActive(ch.slug)} class:multi-selected={multiSelected} class:drop={isValidDropHighlight(ch.slug)}>
+    <div
+      class="nav-row"
+      class:active={isChannelActive(ch.slug)}
+      class:multi-selected={multiSelected}
+      class:drop={isValidDropHighlight(ch.slug)}
+      class:menu-target={isMenuTarget}
+      class:just-updated={isUpdated}
+      data-row-tint={rowTint ?? undefined}
+    >
       <button type="button" class="destination" data-channel-drop-slug={ch.slug}
         data-channel-drop-id={ch.id} data-drop-label={channelLabel(ch)}
         data-channel-drop-active={isValidDropHighlight(ch.slug) ? 'true' : undefined}
@@ -607,7 +811,9 @@
         ondragover={(e) => handleChannelDragOver(e, ch, group)}
         ondragleave={leaveChannel}
         ondrop={(e) => handleChannelDrop(e, ch, group)}>
-        <Icon name={scratch ? 'inbox' : 'hash'} class={multiSelected ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'} />
+        <span class="row-symbol">
+          <ChannelSymbol channel={ch} size={16} />
+        </span>
         <span class="truncate">{name}</span>
         <span class="nav-count font-mono-meta">
           {#if scratch && ttl}<span>{ttl}</span>{/if}
@@ -985,25 +1191,40 @@
       <!-- Categorized channels -->
       {#each channelsByCategory as group (group.cat.id)}
         {@const folded = group.cat.collapsed && !pointerDrag.revealed?.has(group.cat.id)}
-        <div class="mt-3">
+        {@const catTint = normalizeRowTint(group.cat.tint)}
+        {@const catMenuTarget = symbolMenu?.kind === 'category' && symbolMenu.id === group.cat.id}
+        {@const catUpdated = justUpdatedKey === `category:${group.cat.id}`}
+        <div class="category-block mt-3">
           {#if renaming?.id === group.cat.id}
             {@render renameField('Rename category')}
           {:else}
             <button
               type="button"
+              class="category-btn"
+              class:menu-target={catMenuTarget}
+              class:just-updated={catUpdated}
+              data-row-tint={catTint ?? undefined}
               aria-expanded={!folded}
               data-drop-category={folded ? group.cat.id : undefined}
               data-insert={insertion?.id === group.id ? 'after' : undefined}
               ondragover={(e) => reorderTarget(e, group)} ondragleave={leaveChannel}
               ondrop={(e) => reorderTarget(e, group)}
               onclick={() => onToggleCategory(group.cat)}
-              oncontextmenu={(e) => openContextMenu(e, [
-                { kind: 'action', id: 'rename', label: 'Rename Category', icon: 'file-text', onSelect: () => startInlineRename(group.cat) }
-              ])}
-              class="w-full px-2 py-1 flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+              oncontextmenu={(e) => categoryMenu(e, group.cat)}
             >
-              <Icon name={folded ? 'chevron-right' : 'chevron-down'} size={12} />
+              <span class="cat-chev"><Icon name={folded ? 'chevron-right' : 'chevron-down'} size={11} /></span>
+              <span class="cat-symbol"><ChannelSymbol category={group.cat} size={14} /></span>
               <span class="truncate">{group.cat.name}</span>
+            </button>
+            <button
+              type="button"
+              class="cat-menu-btn"
+              data-tip
+              aria-label={`Actions for ${group.cat.name}`}
+              aria-haspopup="menu"
+              onclick={(e) => categoryMenu(e, group.cat)}
+            >
+              <Icon name="more" size={13} />
             </button>
           {/if}
           {#if !folded}
@@ -1108,6 +1329,14 @@
   </div>
 </aside>
 
+<SymbolContextMenu
+  target={activeSymbolMenuTarget}
+  {recentSymbols}
+  onAssignSymbol={handleAssignSymbol}
+  onAssignTint={handleAssignTint}
+  onClose={() => { symbolMenu = null; }}
+/>
+
 <style>
   .resize {
     position: absolute;
@@ -1211,13 +1440,31 @@
     color: var(--ink-secondary);
     border-radius: var(--radius-control);
     font-size: 13px;
-    transition: background-color 90ms;
+    transition: background-color 90ms, color 90ms;
   }
   .nav-row:hover { background: var(--bg-hover); color: var(--ink-primary); }
   .nav-row.active, .nav-row.drop {
     background: var(--bg-selected);
     color: var(--ink-primary);
     font-weight: 500;
+  }
+  .nav-row[data-row-tint]:not(.multi-selected, .drop, .menu-target) {
+    background: var(--r-bg);
+    color: var(--ink-primary);
+  }
+  .nav-row[data-row-tint]:not(.multi-selected, .drop, .menu-target):hover {
+    background: var(--r-bg-hover);
+    color: var(--ink-primary);
+  }
+  .nav-row[data-row-tint].active:not(.multi-selected, .drop, .menu-target) {
+    background: var(--r-bg-active);
+    color: var(--ink-primary);
+    font-weight: 500;
+  }
+  .nav-row.menu-target:not(.multi-selected, .drop) {
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--accent-border);
+    color: var(--ink-primary);
   }
   .nav-row.multi-selected {
     background: var(--accent-soft);
@@ -1227,6 +1474,136 @@
   }
   .nav-row.multi-selected:hover {
     background: var(--accent-soft-hover);
+  }
+  .row-symbol {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    color: var(--ink-muted);
+    transition: color 90ms, transform 140ms ease;
+  }
+  .nav-row:hover .row-symbol,
+  .nav-row.active .row-symbol {
+    color: var(--ink-primary);
+  }
+  .nav-row[data-row-tint]:not(.multi-selected) .row-symbol {
+    color: var(--r-ink);
+  }
+  .nav-row.multi-selected .row-symbol {
+    color: var(--accent);
+  }
+  .nav-row.just-updated .row-symbol {
+    color: var(--accent);
+    transform: scale(1.12);
+  }
+  .category-block {
+    position: relative;
+  }
+  .category-btn {
+    width: 100%;
+    height: 26px;
+    padding: 0 6px;
+    border-radius: var(--radius-control);
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    color: var(--ink-muted);
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 90ms, color 90ms;
+  }
+  .category-btn:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+  .category-btn.menu-target {
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--accent-border);
+    color: var(--ink-primary);
+  }
+  .category-btn[data-row-tint]:not(.menu-target) {
+    background: var(--r-bg);
+    color: var(--ink-primary);
+  }
+  .category-btn[data-row-tint]:not(.menu-target):hover {
+    background: var(--r-bg-hover);
+    color: var(--ink-primary);
+  }
+  .cat-chev {
+    width: 12px;
+    height: 12px;
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    color: var(--ink-faint);
+    transition: color 90ms;
+  }
+  .category-btn:hover .cat-chev,
+  .category-btn[data-row-tint] .cat-chev {
+    color: var(--ink-secondary);
+  }
+  .cat-symbol {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    color: var(--ink-muted);
+    transition: color 90ms, transform 140ms ease;
+  }
+  .category-btn:hover .cat-symbol {
+    color: var(--ink-primary);
+  }
+  .category-btn[data-row-tint] .cat-symbol {
+    color: var(--r-ink);
+  }
+  .category-btn.just-updated .cat-symbol {
+    color: var(--accent);
+    transform: scale(1.14);
+  }
+  .cat-menu-btn {
+    position: absolute;
+    right: 2px;
+    top: 2px;
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    display: inline-grid;
+    place-items: center;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 80ms, background-color 80ms, color 80ms;
+  }
+  .cat-menu-btn:hover {
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+  }
+  aside:not(.dragging) :is(.category-btn:hover, .category-btn:focus-visible, .category-btn.menu-target) + .cat-menu-btn,
+  aside:not(.dragging) .cat-menu-btn:is(:hover, :focus-visible) {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  aside:not(.dragging) .category-block:has(> .cat-menu-btn:is(:hover, :focus-visible)) > .category-btn,
+  aside:not(.dragging) .category-btn:is(:hover, :focus-visible, .menu-target) {
+    padding-right: 26px;
+    color: var(--ink-primary);
+  }
+  aside:not(.dragging) .category-block:has(> .cat-menu-btn:is(:hover, :focus-visible)) > .category-btn:not([data-row-tint]):not(.menu-target) {
+    background: var(--bg-hover);
+  }
+  aside:not(.dragging) .category-block:has(> .cat-menu-btn:is(:hover, :focus-visible)) > .category-btn[data-row-tint]:not(.menu-target) {
+    background: var(--r-bg-hover);
+  }
+  .category-btn:focus-visible, .cat-menu-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
   }
   @media (forced-colors: active) {
     .nav-row.multi-selected { outline: 2px solid Highlight; outline-offset: -1px; }
@@ -1311,7 +1688,7 @@
   .destination, .more-channels {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     width: 100%;
     height: 30px;
     padding-inline: 8px;
@@ -1350,13 +1727,14 @@
     opacity: 0;
     pointer-events: none;
   }
-  aside:not(.dragging) .nav-row:is(:hover, :focus-within) .row-menu { opacity: 1; pointer-events: auto; }
-  aside:not(.dragging) .nav-row:is(:hover, :focus-within) .destination { padding-right: 28px; }
-  aside:not(.dragging) .nav-row:is(:hover, :focus-within) .nav-count { display: none; }
+  aside:not(.dragging) .nav-row:is(:hover, :focus-within, .menu-target) .row-menu { opacity: 1; pointer-events: auto; }
+  aside:not(.dragging) .nav-row:is(:hover, :focus-within, .menu-target) .destination { padding-right: 28px; }
+  aside:not(.dragging) .nav-row:is(:hover, :focus-within, .menu-target) .nav-count { display: none; }
   .row-menu:hover { background: var(--bg-canvas); color: var(--ink-primary); }
   @media (hover: none), (width < 48rem) {
-    .row-menu { opacity: 1; pointer-events: auto; }
+    .row-menu, .cat-menu-btn { opacity: 1; pointer-events: auto; }
     .destination { padding-right: 28px; }
+    .category-btn { padding-right: 26px; }
   }
   .lens-settings {
     position: fixed;
