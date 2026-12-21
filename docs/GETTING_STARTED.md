@@ -179,7 +179,7 @@ Run these from a source checkout after `make build`, with your hub running. For 
 From any desktop app, press **Cmd/Ctrl+Shift+K** or choose **Quick Find** in the tray. Inside wzyrm, **Cmd/Ctrl+K** searches everywhere and **Cmd/Ctrl+F** starts in the current channel. Change the desktop shortcuts under **Settings → Hotkeys**.
 
 1. Browse recent saves or type what you remember. Try `images yesterday`, `wav last week`, `youtube synth`, `screenshots from phone`, `videos over 10 minutes` or `blue portrait`. Click a filter to change it, use its close button to remove it, or choose **Search literally** to keep the words. Backspace at the start of the input removes the last filter.
-2. Select a thumbnail under the preview or use **Alt/Option+Left/Right** to choose a particular file. A matching filename or extension selects that file automatically.
+2. Select a thumbnail under the preview to choose a particular file. With focus on a Quick Find button, **Alt/Option+Left/Right** cycles through files. In the search field, those keys stay available for text editing. A matching filename or extension selects that file automatically.
 3. Drag it into another app, press **Cmd/Ctrl+C** to copy, **Cmd/Ctrl+D** to save, or **Cmd/Ctrl+J** for more actions. **Enter** follows the highlighted match to the note, Reader passage, recognized text in an image or time in a video when available. **Esc** dismisses the window.
 
 Quick Find shows how many matches are in your library. Choose **Show more results** or press **Cmd/Ctrl+Enter** to add the next 40 and keep your place.

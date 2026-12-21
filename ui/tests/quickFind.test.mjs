@@ -1,6 +1,31 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { itemTitle, matchParts, matchingAttachments, quickFindResults, rememberUse, resultSwatches, searchTerms, splitByDevice, usedTargets, youtubeAt } from '../src/lib/quickFind.ts';
+import { itemTitle, matchParts, matchingAttachments, queryOwnsKey, quickFindResults, rememberUse, resultSwatches, searchTerms, splitByDevice, usedTargets, youtubeAt } from '../src/lib/quickFind.ts';
+import { altArrowStep } from '../src/lib/hotkeys.ts';
+
+test('Quick Find never changes the preview or removes filters on text navigation commands', () => {
+  for (const [key, step] of [['ArrowLeft', -1], ['ArrowRight', 1]]) {
+    const event = { key, altKey: true, target: { tagName: 'INPUT' } };
+    assert.equal(altArrowStep(event, 'horizontal'), null);
+    assert.equal(altArrowStep({ ...event, target: { tagName: 'BUTTON' } }, 'horizontal'), step);
+  }
+  for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Backspace', 'Delete']) {
+    for (const modifier of ['altKey', 'metaKey', 'ctrlKey', 'shiftKey']) {
+      assert.ok(queryOwnsKey({ key, [modifier]: true }, false));
+    }
+  }
+  for (const key of ['ArrowUp', 'ArrowDown', 'Backspace', 'Enter']) {
+    assert.ok(!queryOwnsKey({ key }, true));
+  }
+});
+
+test('Control+D/J edit on macOS while Command and Windows Control still run Quick Find actions', () => {
+  for (const key of ['d', 'j', 'f', 'k']) {
+    assert.ok(queryOwnsKey({ key, ctrlKey: true }, true));
+    assert.ok(!queryOwnsKey({ key, ctrlKey: true }, false));
+    assert.ok(!queryOwnsKey({ key, metaKey: true }, true));
+  }
+});
 
 test('Show more uses the next offset, keeps the original selection and stops at 60 distinct results', async () => {
   const items = Array.from({ length: 60 }, (_, i) => ({ id: 'post-' + i }));

@@ -5396,7 +5396,7 @@
     const direction = historyDirection(e, hotkeys);
     if (!direction) return;
     if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target instanceof Element &&
-        e.target.closest('[data-staged-file], [data-wzyrm-part="shelf"]')) return;
+        e.target.closest('[data-staged-file], [data-wzyrm-part="shelf"], [data-wzyrm-part="quick-find"]')) return;
     if (settingsOpen || onboardingOpen || addDeviceOpen || document.querySelector('dialog[open]:not([data-wzyrm-part="lightbox"])')) return;
     if (navigation.go(direction)) {
       e.preventDefault();
