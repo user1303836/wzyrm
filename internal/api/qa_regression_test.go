@@ -831,6 +831,18 @@ func TestConditionalUndoPreservesNewerMovesAndEdits(t *testing.T) {
 			t.Fatalf("partial or stale undo: %+v, %v", got, err)
 		}
 	}
-	request("POST", "/batch", batch(edited.Seq), 200)
+	res := doReq(h, "POST", "/api/v1/items/batch", strings.NewReader(batch(edited.Seq)), map[string]string{"Content-Type": "application/json"})
+	var removed struct {
+		Versions map[string]string `json:"deletion_versions"`
+	}
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &removed) != nil || len(removed.Versions) != 2 {
+		t.Fatalf("missing deletion versions: %d %s", res.Code, res.Body.String())
+	}
 	request("POST", "/batch", batch(edited.Seq), 409)
+	for _, id := range []string{a.ID, b.ID} {
+		if removed.Versions[id] == "" {
+			t.Fatalf("missing deletion version for %s", id)
+		}
+		request("POST", "/"+id+"/restore?version="+removed.Versions[id], "", 200)
+	}
 }

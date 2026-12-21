@@ -9,11 +9,11 @@
   import type { TabDumpHistory, TabGroupMode as GroupMode } from '../lib/navHistory';
   import type { Attachment, Channel, ChannelRedirects, Item, LinkEmbed, TabDumpDetailResponse } from '../lib/types';
   import { channelLabel, channelIndex } from '../lib/channels';
-  import { autoExtractTabDump, batchItems, deleteItem, fetchTabDump, modifyItemTags, resolveAssetUrl, savePiece, updateItem } from '../lib/api';
+  import { autoExtractTabDump, batchItems, fetchTabDump, modifyItemTags, resolveAssetUrl, savePiece, updateItem } from '../lib/api';
   import { formatDuration } from '../lib/format';
   import { beginChannelMovePointerDrag, type DragPreviewThumb } from '../lib/dragPreview';
   import { detectOpenTabs, isTauri, openUrlsInNewBrowserWindow } from '../lib/native';
-  import { normalizeTabUrl, tabSession, tabUrl } from '../lib/tabResume';
+  import { normalizeTabUrl, visibleTabSelection, tabSession, tabUrl } from '../lib/tabResume';
   import { openedTabsNotice } from '../lib/tabActions';
   import Icon from './Icon.svelte';
   import TagLabel from './TagLabel.svelte';
@@ -58,6 +58,7 @@
     onItemContextMenu,
     onAttachmentContextMenu,
     onMoveItemsToChannel,
+    onDeleteTabs,
     onMutated,
     onSaved,
     onToast
@@ -77,6 +78,7 @@
     onItemContextMenu: (e: MouseEvent, item: Item, editTags?: () => void) => void;
     onAttachmentContextMenu: (e: MouseEvent, att: Attachment, item: Item, editTags?: () => void) => void;
     onMoveItemsToChannel?: (itemIds: string[], channelSlug: string) => Promise<void>;
+    onDeleteTabs: (tabs: Item[]) => Promise<void>;
     onMutated: () => void;
     onSaved: (item: Item) => void;
     onToast: (msg: string) => void;
@@ -281,6 +283,12 @@
     filteredTabs.length > 0 && filteredTabs.every((it) => selectedIds.has(it.id))
   );
 
+  $effect.pre(() => {
+    if (!detail) return;
+    selectedIds = visibleTabSelection(selectedIds, visibleOrderIds);
+    if (lastCheckedId && !visibleOrderIds.includes(lastCheckedId)) lastCheckedId = null;
+  });
+
   let loadRequestSeq = 0;
 
   async function loadDump(silent = false) {
@@ -295,14 +303,6 @@
       if (reqSeq !== loadRequestSeq) return;
       detail = res;
       loadError = null;
-      const validIds = new Set(res.tabs.map((t) => t.id));
-      let pruned = false;
-      const nextSel = new Set<string>();
-      for (const id of selectedIds) {
-        if (validIds.has(id)) nextSel.add(id);
-        else pruned = true;
-      }
-      if (pruned) selectedIds = nextSel;
     } catch (err) {
       if (reqSeq !== loadRequestSeq) return;
       if (!silent || !detail) {
@@ -587,20 +587,20 @@
     }
   }
 
-  async function handleBulkDelete() {
-    if (selectedIds.size === 0 || busyBatch) return;
+  async function handleDelete(targets: Item[]) {
+    if (!targets.length || busyBatch) return;
+    const dump = itemId;
     changingBatch = true;
     try {
-      const res = await batchItems({
-        item_ids: [...selectedIds],
-        action: 'delete'
-      });
-      selectedIds = new Set();
+      await onDeleteTabs(targets);
+      if (itemId !== dump) return;
+      const next = new Set(selectedIds);
+      for (const tab of targets) next.delete(tab.id);
+      selectedIds = next;
       await loadDump(true);
       onMutated();
-      onToast(`Deleted ${res.affected} ${res.affected === 1 ? 'tab' : 'tabs'}`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Batch delete failed');
+      onToast(err instanceof Error ? err.message : 'Could not delete tabs');
     } finally {
       changingBatch = false;
     }
@@ -618,19 +618,6 @@
       onToast(`Moved to ${channelLabel(targetSlug)}`);
     } catch {
       onToast('Move failed');
-    }
-  }
-
-  async function handleDeleteSingle(it: Item) {
-    try {
-      await deleteItem(it.id);
-      const next = new Set(selectedIds);
-      next.delete(it.id);
-      selectedIds = next;
-      await loadDump(true);
-      onMutated();
-    } catch {
-      onToast('Delete failed');
     }
   }
 
@@ -1213,7 +1200,7 @@
                           </button>
                           <button
                             type="button"
-                            onclick={() => handleDeleteSingle(tab)}
+                            disabled={busyBatch} onclick={() => handleDelete([tab])}
                             class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] cursor-pointer"
                             title="Delete tab"
                             aria-label={`Delete ${title}`}
@@ -1398,7 +1385,7 @@
 
                       <button
                         type="button"
-                        onclick={() => handleDeleteSingle(tab)}
+                        disabled={busyBatch} onclick={() => handleDelete([tab])}
                         class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] cursor-pointer"
                         title="Delete tab"
                         aria-label={`Delete ${title}`}
@@ -1487,7 +1474,7 @@
       <button
         type="button"
         disabled={busyBatch}
-        onclick={handleBulkDelete}
+        onclick={() => handleDelete(filteredTabs.filter(tab => selectedIds.has(tab.id)))}
         class="h-6 px-2 rounded-md hover:opacity-80 inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
         title="Delete selected tabs"
       >

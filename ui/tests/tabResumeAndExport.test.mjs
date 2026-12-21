@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { normalizeTabUrl, openTabKeys, tabSession, tabUrl } from '../src/lib/tabResume.ts';
+import { normalizeTabUrl, openTabKeys, visibleTabSelection, tabSession, tabUrl } from '../src/lib/tabResume.ts';
 import { shelfEntry } from '../src/lib/shelf.ts';
 import { workspaceEntries, workspaceZipName } from '../src/lib/workspaceExport.ts';
 import { normalizeTabUrl as extensionKey } from '../../extensions/browser/lib/api.js';
@@ -79,4 +79,12 @@ test('ZIP names are safe and use the hub’s UTC date format', () => {
   const prefix = '字'.repeat(26);
   assert.equal(workspaceZipName(prefix + ' / 書', date), prefix + '-2026-12-15.zip');
   assert.equal(workspaceZipName(prefix + ' / café', date), prefix + '-c-2026-12-15.zip');
+});
+
+test('filtering a tab dump removes hidden selections even when result counts match', () => {
+  const selected = new Set(['white1', 'white2']);
+  assert.equal(visibleTabSelection(selected, ['white2', 'white1']), selected);
+  assert.deepEqual([...visibleTabSelection(selected, ['white2', 'black1'])], ['white2']);
+  assert.equal(visibleTabSelection(selected, ['black1', 'black2']).size, 0);
+  assert.equal(visibleTabSelection(selected, []).size, 0);
 });

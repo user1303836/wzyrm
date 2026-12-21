@@ -16,7 +16,7 @@
   import { canPreviewWithSpace, createSpacePreview } from './lib/lightboxPeek';
   import TrashView from './components/TrashView.svelte';
   import { nameForm, submitName } from './lib/nameForm';
-  import { UndoStack, priorLocation, priorRoute, undoCopies, isUndoShortcut, type UndoAction } from './lib/undo';
+  import { UndoStack, priorLocation, priorRoute, tabRestore, conditionalDelete, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
     createNavHistory, navFromHash, sameWorkspace, savedViewState, workspaceQuery, workspaceState,
     type NavSnapshot, type QuickFindState, type TabDumpHistory, type WorkspaceState
@@ -1228,6 +1228,37 @@
     void refreshBootstrap();
   }
 
+  async function deleteTabs(tabs: Item[]) {
+    const revision = connectionRevision;
+    const request = conditionalDelete(tabs);
+    const result = await batchItems(request);
+    if (revision !== connectionRevision) return;
+    const restore = tabRestore(request.item_ids, result.deletion_versions);
+    offerUndo(`Deleted ${result.affected} ${result.affected === 1 ? 'tab' : 'tabs'}`, async () => {
+      try {
+        const skipped = await restore(async (id, version) => {
+          if (revision !== connectionRevision) return false;
+          try {
+            const item = await restoreDeleted('item', id, version);
+            if (revision === connectionRevision) upsertLocalItem(item);
+            return true;
+          } catch (err) {
+            if (err instanceof HttpError && (err.status === 404 || err.status === 409)) return false;
+            throw err;
+          }
+        });
+        if (skipped && revision === connectionRevision) showToast('Some tabs could not be restored. Check Recently Deleted.');
+      } finally {
+        if (revision === connectionRevision) {
+          scheduleTabDumpRefresh();
+          scheduleTrashRefresh();
+          void refreshBootstrap();
+        }
+      }
+    }, 'trash:tabs:' + request.item_ids.join(','));
+    scheduleTrashRefresh();
+  }
+
   async function deletePost(item: Item) {
     const revision = connectionRevision;
     try {
@@ -1274,7 +1305,7 @@
         key: 'revision:clip:' + id,
         run: async () => {
           const revision = connectionRevision;
-          await batchItems(undoCopies([item]));
+          await batchItems(conditionalDelete([item]));
           if (revision !== connectionRevision) return;
           handleItemRemoved(id);
           scheduleTrashRefresh();
@@ -2124,7 +2155,7 @@
       for (const copy of copies) receiveCopy(copy);
       refreshLive(null);
       if (target.kind === 'drawer') refreshLive(target.parentId);
-      const removal = undoCopies(copies);
+      const removal = conditionalDelete(copies);
       const ids = removal.item_ids;
       offerUndo('Added ' + ids.length + (ids.length === 1 ? ' item to ' : ' items to ') + label, async () => {
         if (!current()) return;
@@ -6431,6 +6462,7 @@
             onAttachmentContextMenu={openAttachmentContextMenu}
             onMoveItemsToChannel={moveItemIdsToChannel}
             onSaved={acceptSaved}
+            onDeleteTabs={deleteTabs}
             onMutated={() => {
               refreshBootstrap();
               loadFeed(activeNav, { silent: true });

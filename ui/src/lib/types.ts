@@ -703,6 +703,7 @@ export interface BatchItemsResponse {
   ok: boolean;
   affected: number;
   affected_items?: number;
+  deletion_versions?: Record<string, string>;
 }
 
 export interface AttachmentLocationResponse {

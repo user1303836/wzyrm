@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { UndoStack, isUndoShortcut, priorLocation, priorRoute, undoCopies } from '../src/lib/undo.ts';
+import { UndoStack, isUndoShortcut, priorLocation, priorRoute, tabRestore, conditionalDelete } from '../src/lib/undo.ts';
 import { deleteAttachment, deleteItem, purgeTrash, restoreDeleted, updateItem, batchItems } from '../src/lib/api.ts';
 
 test('post and attachment undo carry the exact deletion timestamp returned by the hub', async t => {
@@ -111,7 +111,7 @@ test('move and copy Undo send the exact returned revisions without a destructive
   await assert.rejects(updateItem('moved', back, 93), { status: 409 });
   await assert.rejects(updateItem('moved', back, 0), /revision/);
   const copies = [{ id: 'first', seq: 71 }, { id: 'second', seq: 72 }];
-  const removal = undoCopies(copies);
+  const removal = conditionalDelete(copies);
   copies[1].seq++;
   await assert.rejects(batchItems(removal), { status: 409 });
   assert.deepEqual(requests, [
@@ -128,4 +128,24 @@ test('dismissing a stale Undo leaves earlier actions for the same item available
   stack.push(second);
   stack.dismiss(second);
   assert.equal(stack.current, first);
+});
+
+test('a tab delete is one undo action and retry only touches outstanding deletion versions', async () => {
+  const stack = new UndoStack();
+  const restore = tabRestore(['a', 'b', 'c', 'missing'], { a: '1', b: '2', c: '3', extra: '4' });
+  const calls = [];
+  let offline = true;
+  stack.push({ run: async () => assert.fail('unrelated post') });
+  stack.push({ run: async () => {
+    const skipped = await restore(async (id, version) => {
+      calls.push([id, version]);
+      if (id === 'b' && offline) throw new Error('disconnected');
+      return id !== 'a';
+    });
+    assert.equal(skipped, 2);
+  } });
+  await assert.rejects(stack.undo(), /disconnected/);
+  offline = false;
+  assert.ok(await stack.undo());
+  assert.deepEqual(calls, [['a', '1'], ['b', '2'], ['b', '2'], ['c', '3']]);
 });

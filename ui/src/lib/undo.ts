@@ -65,10 +65,22 @@ export function priorRoute(item: Item) {
   };
 }
 
-export function undoCopies(copies: Pick<Item, 'id' | 'seq'>[]) {
+export function conditionalDelete(items: Pick<Item, 'id' | 'seq'>[]) {
   return {
     action: 'delete_if_current' as const,
-    item_ids: copies.map(copy => copy.id),
-    expected_seqs: Object.fromEntries(copies.map(copy => [copy.id, copy.seq]))
+    item_ids: items.map(item => item.id),
+    expected_seqs: Object.fromEntries(items.map(item => [item.id, item.seq]))
+  };
+}
+
+export function tabRestore(ids: string[], versions: Record<string, string> | undefined) {
+  const pending = new Map(ids.map(id => [id, versions?.[id]]));
+  let skipped = 0;
+  return async (restore: (id: string, version: string) => Promise<boolean>) => {
+    for (const [id, version] of pending) {
+      if (!version || !await restore(id, version)) skipped++;
+      pending.delete(id);
+    }
+    return skipped;
   };
 }

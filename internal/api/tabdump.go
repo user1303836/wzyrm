@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
@@ -444,7 +445,11 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.publishItemChanges(r.Context(), "", events...)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "affected": len(events)})
+		versions := make(map[string]time.Time, len(events))
+		for _, event := range events {
+			versions[event.ItemID] = event.Timestamp
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "affected": len(events), "deletion_versions": versions})
 		return
 	}
 

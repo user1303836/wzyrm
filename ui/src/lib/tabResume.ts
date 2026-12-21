@@ -52,3 +52,10 @@ export function tabSession(items: Item[], open: ReadonlySet<string> | null) {
   }
   return { urls, missing, alreadyOpen: urls.length - missing.length };
 }
+
+export function visibleTabSelection(selected: Set<string>, visibleIds: string[]) {
+  if (!selected.size) return selected;
+  const visible = new Set(visibleIds);
+  const kept = [...selected].filter(id => visible.has(id));
+  return kept.length === selected.size ? selected : new Set(kept);
+}
