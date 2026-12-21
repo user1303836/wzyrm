@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.20] - 2026-12-21
+
+End-to-end attachment/file renaming plus the final Wave 4 UX & data-safety reliability pass (completing 91/91 audited UX fixes across Waves 1–4).
+
+### Added
+
+- **Attachment / File Renaming:** Right-click any saved file and choose **Rename file…** (pre-selecting only the stem so typing preserves the extension) or click the inline pencil in Inspector across Stream, Grid, Files, Audio, Pinned, Thread, Semantic Grid, Shelf, and detached Shelf. `PATCH /api/v1/attachments/{id}` validates filenames (trimmed, ≤240 UTF-8 bytes, no path/control chars), atomically updates SQLite, FTS/file-type metadata, replay events, and `views/` mirror symlinks (rolling back mirror changes on DB failure) without touching linked originals or SHA-256 blobs, syncs live across Lightbox, Float, Quick Find, and open windows, updates downloads and `wzyrm export`, and retires stale desktop drag-cache copies while protecting active native drags.
+
+### Fixed
+
+- **Version-Guarded Saved View, Post & Attachment Deletions (`UX-086`, `UX-087`, `UX-088`):** Enforces sequence checks (`409` on stale state) on saved-view, post, and attachment deletions so stale windows or delayed clicks cannot erase concurrently modified work.
+- **Targeted Retry for Pin & Tag Failures (`UX-029`, `UX-050`, `UX-089`, `UX-090`):** Retries failed pin toggles, post tag edits, and Tab Dump tag changes directly against their original targets without losing other unsaved changes.
+- **Settings, Shortcuts, Routing Rules & Backup Focus (`UX-073`, `UX-074`, `UX-075`, `UX-076`, `UX-077`, `UX-091`):** Serializes shortcut binding updates and reverts to confirmed hub bindings on error, keeps routing rules current with explicit error feedback on create/delete failure, preserves focus through Backup review recalculations, and advances `Tab` in document order from focused modal headings.
+- **Navigation, Focus, Selection, Mobile & Quick Find (`UX-034`, `UX-043`, `UX-063`, `UX-072`, `UX-080`, `UX-081`, `UX-082`, `UX-083`, `UX-084`, `UX-085`):** Prevents dragging across a Tab Dump title from hijacking text selection, restores exact stream reading positions across channel/history navigation, scopes `Select All` to focused Files/Grid collections, shows attachment checkboxes on touch screens before first tap, consistently selects newly created channels on mobile, keeps focus across date-picker resizes, Trash cancellations, and Inspector drawer transitions, fixes menu keyboard routing, and supports retrying failed Quick Find queries.
+
 ## [0.4.19] - 2026-12-21
 
 UX & keyboard reliability pass (Wave 3) — fixes mobile sidebar modal focus and touch Tab Dump hit-testing, hardens Undo/drag/sample-region/saved-view concurrency, persists Files filters in saved views, and refines keyboard focus across drawers, Files, Audio, Semantic Grid, and custom shortcuts.
@@ -319,7 +334,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.19...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.20...HEAD
+[0.4.20]: https://github.com/user1303836/wzyrm/compare/v0.4.19...v0.4.20
 [0.4.19]: https://github.com/user1303836/wzyrm/compare/v0.4.18...v0.4.19
 [0.4.18]: https://github.com/user1303836/wzyrm/compare/v0.4.17...v0.4.18
 [0.4.17]: https://github.com/user1303836/wzyrm/compare/v0.4.16...v0.4.17
