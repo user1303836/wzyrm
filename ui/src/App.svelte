@@ -561,6 +561,7 @@
   let trashOpen = $state(false);
   let trashCount = $state(0);
   let trashEntries = $state.raw<TrashEntry[] | null>(null);
+  let trashVersion = $state('');
   let trashError = $state('');
   let trashRequest: AbortController | undefined;
   let trashTimer: ReturnType<typeof setTimeout>;
@@ -1135,7 +1136,10 @@
       const result = await listTrash(!full, request.signal);
       if (request.signal.aborted) return;
       trashCount = result.total_count;
-      if (full) trashEntries = result.items;
+      if (full) {
+        trashEntries = result.items;
+        trashVersion = result.version ?? '';
+      }
       trashError = '';
     } catch (err) {
       if (!request.signal.aborted && full) trashError = err instanceof Error ? err.message : 'Could not load Recently Deleted.';
@@ -1169,9 +1173,15 @@
     await refreshTrash();
   }
 
-  async function permanentlyDelete(entry?: TrashEntry) {
+  async function permanentlyDelete(version: string, entry?: TrashEntry) {
     const revision = connectionRevision;
-    const result = await purgeTrash(entry);
+    const result = await purgeTrash(version, entry).catch(async err => {
+      if (revision === connectionRevision && err instanceof HttpError && err.status === 409) {
+        await refreshTrash();
+        throw new Error('Trash changed. Review it before deleting again.');
+      }
+      throw err;
+    });
     if (revision !== connectionRevision) return;
     undo.forget(entry ? `trash:${entry.kind}:${entry.id}` : 'trash:');
     if (entry?.kind === 'item') {
@@ -7202,7 +7212,7 @@
   </div>
 
   {#if trashOpen}
-    <TrashView entries={trashEntries} error={trashError} onRefresh={refreshTrash} onRestore={restoreFromTrash}
+    <TrashView entries={trashEntries} version={trashVersion} error={trashError} onRefresh={refreshTrash} onRestore={restoreFromTrash}
       onPurge={permanentlyDelete} onClose={() => { trashOpen = false; trashEntries = null; }} />
   {/if}
 

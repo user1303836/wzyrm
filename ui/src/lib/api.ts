@@ -1220,7 +1220,7 @@ export async function updateItem(
 }
 
 export function listTrash(countOnly = false, signal?: AbortSignal) {
-  return reqJSON<{ items: TrashEntry[]; total_count: number }>(
+  return reqJSON<{ items: TrashEntry[]; total_count: number; version?: string }>(
     '/api/v1/trash' + (countOnly ? '?count_only=true' : ''), { signal });
 }
 
@@ -1228,9 +1228,10 @@ export function restoreDeleted(kind: TrashKind, id: string) {
   return reqJSON<Item>(`/api/v1/${kind}s/${encodeURIComponent(id)}/restore`, { method: 'POST' });
 }
 
-export function purgeTrash(entry?: TrashEntry) {
+export function purgeTrash(version: string, entry?: TrashEntry) {
+  if (!version) throw new Error('Refresh Recently Deleted before deleting again.');
   const path = entry ? `${entry.kind}/${encodeURIComponent(entry.id)}` : 'empty';
-  return reqJSON<{ purged: number; cleanup_pending: boolean }>(`/api/v1/trash/${path}`, {
+  return reqJSON<{ purged: number; cleanup_pending: boolean }>(`/api/v1/trash/${path}?version=${encodeURIComponent(version)}`, {
     method: entry ? 'DELETE' : 'POST'
   });
 }

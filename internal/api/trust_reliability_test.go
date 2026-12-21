@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
@@ -76,6 +77,55 @@ func TestTrustSingleAssetShareAndRecovery(t *testing.T) {
 	}
 	if res := doReq(h, "GET", links[0].URL+"/a/"+att.ID, nil, nil); res.Code != 200 || res.Body.String() != att.Filename {
 		t.Fatal(res.Code, res.Body.String())
+	}
+}
+
+func TestPurgeRequiresConfirmedTrashVersions(t *testing.T) {
+	s, _ := newTestServer(t)
+	h := s.Handler()
+	request := func(method, path, body string, status int) []byte {
+		t.Helper()
+		res := doReq(h, method, "/api/v1/"+path, strings.NewReader(body), nil)
+		if res.Code != status {
+			t.Fatalf("%s %s got %d, want %d, %s", method, path, res.Code, status, res.Body.String())
+		}
+		return res.Body.Bytes()
+	}
+	type snapshot struct {
+		Items   []db.TrashEntry `json:"items"`
+		Version string          `json:"version"`
+	}
+	list := func() snapshot {
+		t.Helper()
+		var data snapshot
+		if err := json.Unmarshal(request("GET", "trash", "", 200), &data); err != nil || data.Version == "" {
+			t.Fatalf("missing trash version: %+v (%v)", data, err)
+		}
+		return data
+	}
+	a := selectionFixture(t, h, "first", "one.txt")
+	b := selectionFixture(t, h, "later", "two.txt", "three.txt")
+	request("DELETE", "items/"+a.ID, "", 200)
+	first := list()
+	request("DELETE", "attachments/"+b.Attachments[0].ID, "", 200)
+	request("POST", "trash/empty?version="+first.Version, "", 409)
+	both := list()
+	if len(both.Items) != 2 {
+		t.Fatalf("stale empty changed trash: %+v", both)
+	}
+	request("POST", "items/"+a.ID+"/restore", "", 200)
+	request("PATCH", "items/"+a.ID, `{"body":"revised"}`, 200)
+	request("DELETE", "items/"+a.ID, "", 200)
+	request("DELETE", "trash/item/"+a.ID+"?version="+first.Items[0].DeletedAt.Format(time.RFC3339Nano), "", 409)
+	request("POST", "trash/empty?version="+both.Version, "", 409)
+	request("DELETE", "trash/item/"+a.ID+"?version=", "", 400)
+	if data := list(); len(data.Items) != 2 || data.Items[0].Body != "revised" {
+		t.Fatalf("lost revised copy: %+v", data)
+	}
+	request("DELETE", "trash/attachment/"+b.Attachments[0].ID+"?version="+both.Items[0].DeletedAt.Format(time.RFC3339Nano), "", 200)
+	request("POST", "trash/empty?version="+list().Version, "", 200)
+	if data := list(); len(data.Items) != 0 {
+		t.Fatalf("confirmed purge did not empty trash: %+v", data)
 	}
 }
 

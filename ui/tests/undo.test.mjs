@@ -1,6 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { UndoStack, isUndoShortcut, priorLocation, priorRoute } from '../src/lib/undo.ts';
+import { purgeTrash } from '../src/lib/api.ts';
+
+test('permanent deletion sends the exact confirmed version and refuses unguarded requests', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    const url = new URL(path, 'http://localhost');
+    requests.push([options.method, url.pathname, url.searchParams.get('version')]);
+    return Response.json({ purged: 1, cleanup_pending: false });
+  });
+  const entry = { kind: 'item', id: 'a', deleted_at: '2026-12-21T17:01:02.123456789+00:00' };
+  await purgeTrash(entry.deleted_at, entry);
+  await purgeTrash('reviewed');
+  assert.throws(() => purgeTrash(''));
+  assert.deepEqual(requests, [
+    ['DELETE', '/api/v1/trash/item/a', entry.deleted_at],
+    ['POST', '/api/v1/trash/empty', 'reviewed']
+  ]);
+});
 
 test('toast and keyboard can undo an action only once and preserve earlier actions', async () => {
   const stack = new UndoStack();
