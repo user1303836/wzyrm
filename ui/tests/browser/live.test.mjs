@@ -172,6 +172,28 @@ test('mobile channel sidebar shields composer shortcuts and paste at touch and d
   }
 });
 
+test('New channel Add and Enter both select the new mobile posting destination', async t => {
+  for (const width of [390, 715]) {
+    const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: width === 390 });
+    t.after(() => context.close());
+    const page = await openPage(t, context);
+    await page.setViewportSize({ width, height: 800 });
+    const button = name => page.getByRole('button', { name, exact: true });
+    for (const method of ['add', 'enter']) {
+      const slug = 'test-' + width + '-' + method;
+      await button('Open channels').click();
+      await button('New channel').click();
+      const name = page.getByPlaceholder('channel-name');
+      await name.fill(slug);
+      if (method === 'enter') await name.press('Enter');
+      else if (width === 390) await button('Add').tap();
+      else await button('Add').click();
+      await page.waitForURL('**/#channel/' + slug);
+      await page.getByRole('button', { name: 'Destination #' + slug }).waitFor();
+    }
+  }
+});
+
 test('keyboard-opened Settings shows focus on its controls and restores the opener on Escape', async t => {
   const page = await openPage(t);
   const opener = page.getByRole('button', { name: 'Settings', exact: true });
