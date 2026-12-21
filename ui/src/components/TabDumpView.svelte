@@ -1359,7 +1359,7 @@
                       </button>
                     {/if}
 
-                    <div class="opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 transition">
+                    <div class="tab-actions flex items-center gap-0.5">
                       <select
                         use:populateMoves={moveOptions}
                         aria-label={`Move ${title} to channel`}
@@ -1497,6 +1497,17 @@
 
 <style>
   .dump { container: dump / inline-size; }
+
+  @media (hover: hover) and (pointer: fine) and (width >= 48rem) {
+    [data-tab-list-row]:not(:hover):not(:focus-within) .tab-actions {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .tab-actions button { padding: 8px; }
+  }
 
   @container dump (max-width: 545px) {
     .dump header {

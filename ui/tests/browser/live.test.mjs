@@ -4679,6 +4679,30 @@ test('Tab Dump Back from Everything Grid does not promise a return to its source
   }
 });
 
+test('Tab Dump exposes touch actions before the first tap and Undo restores the tab', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: true });
+  t.after(() => context.close());
+  const page = await openPage(t, context);
+  const tabs = ['Coast', 'Forest'].map((title, i) => ({ title, url: baseURL + '/touch/' + i }));
+  const result = await page.request.post('/api/v1/channels/general/tab-dumps', { data: { title: 'Touch test', tabs } });
+  const { item } = await result.json();
+  await page.locator(`article[data-item-id="${item.id}"]`).press('Enter');
+  const remove = page.getByRole('button', { name: 'Delete Coast' });
+  for (const width of [390, 720, 1024]) {
+    await page.setViewportSize({ width, height: 750 });
+    await remove.waitFor();
+    assert.ok(await remove.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return button.checkVisibility({ opacityProperty: true }) && button.contains(hit);
+    }), String(width));
+  }
+  await remove.tap();
+  await remove.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Undo', exact: true }).tap();
+  await remove.waitFor();
+});
+
 test('Back restores the live Tab Dump filter, grid, grouping, selection, destination and scroll', async t => {
   const page = await openPage(t);
   const tabs = Array.from({ length: 24 }, (_, i) => ({
