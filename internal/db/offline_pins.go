@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/storage"
 )
 
 // Pins have polymorphic targets, so SQLite cannot cascade their foreign keys.
@@ -23,16 +24,7 @@ type ManagedBlobInfo struct {
 	SizeBytes int64
 }
 
-type ViewAttachmentInfo struct {
-	ID          string
-	AttachedAt  time.Time
-	ChannelSlug string
-	StorageMode string
-	BlobHash    string
-	LinkedPath  string
-	Filename    string
-	CreatedAt   time.Time
-}
+type ViewAttachmentInfo = storage.ViewAttachmentInfo
 
 func (d *DB) ListManagedBlobs(ctx context.Context) ([]ManagedBlobInfo, error) {
 	return listManagedBlobs(ctx, d.sql)

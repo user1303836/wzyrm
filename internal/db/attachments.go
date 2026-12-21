@@ -4,8 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/user1303836/wzyrm/internal/model"
 )
@@ -41,47 +46,148 @@ func (a CreateAttachmentInput) markUploadAttached(ctx context.Context, tx *sql.T
 	return err
 }
 
-func (d *DB) DeleteAttachment(ctx context.Context, id, actorID string, scopes ...string) (*model.Event, ViewAttachmentInfo, error) {
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-	var view ViewAttachmentInfo
-	tx, err := d.sql.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, view, err
-	}
-	defer tx.Rollback()
-
+func (d *DB) writableAttachmentTx(ctx context.Context, tx *sql.Tx, id string, scopes []string) (*model.Item, int, error) {
 	var parent string
-	err = tx.QueryRowContext(ctx, `SELECT item_id FROM attachments WHERE id=? AND deleted_at IS NULL`, id).Scan(&parent)
+	err := tx.QueryRowContext(ctx, `SELECT item_id FROM attachments WHERE id=? AND deleted_at IS NULL`, id).Scan(&parent)
 	if err == sql.ErrNoRows {
-		return nil, view, ErrNotFound
+		return nil, 0, ErrNotFound
 	}
 	if err != nil {
-		return nil, view, err
+		return nil, 0, err
 	}
 	item, err := d.getItemQ(ctx, tx, parent)
 	if err != nil {
-		return nil, view, err
+		return nil, 0, err
 	}
 	scopes, err = tokenScopesForTx(ctx, tx, "", scopes)
 	if err != nil {
-		return nil, view, err
+		return nil, 0, err
 	}
 	if err := checkItemWrite(scopes, item.ChannelSlug); err != nil {
-		return nil, view, err
+		return nil, 0, err
 	}
 	for i, att := range item.Attachments {
 		if att.ID == id {
-			view = ViewAttachmentInfo{ID: id, ChannelSlug: item.ChannelSlug, StorageMode: att.StorageMode, BlobHash: att.BlobHash, LinkedPath: att.LinkedPath, Filename: att.Filename, CreatedAt: item.CreatedAt, AttachedAt: att.CreatedAt}
-			item.Attachments = append(item.Attachments[:i], item.Attachments[i+1:]...)
-			break
+			return item, i, nil
 		}
 	}
+	return nil, 0, ErrNotFound
+}
+
+func attachmentView(item *model.Item, att model.Attachment) ViewAttachmentInfo {
+	return ViewAttachmentInfo{ID: att.ID, ChannelSlug: item.ChannelSlug, StorageMode: att.StorageMode, BlobHash: att.BlobHash,
+		LinkedPath: att.LinkedPath, Filename: att.Filename, CreatedAt: item.CreatedAt, AttachedAt: att.CreatedAt}
+}
+
+type RenameAttachmentView func(old ViewAttachmentInfo, name string, peers []ViewAttachmentInfo) (undo func() error, err error)
+
+// A media probe can finish after a rename. Only the name-derived fields follow
+// the current suffix. Keep the original MIME type and all probed properties.
+func syncFileTypeTx(ctx context.Context, tx *sql.Tx, file *model.Attachment) error {
+	if file.Metadata["friendly_type"] == nil && file.Metadata["extension"] == nil {
+		return nil
+	}
+	ext := model.FileExtension(file.Filename)
+	if prev, _ := file.Metadata["extension"].(string); prev == ext {
+		return nil
+	}
+	label := model.FriendlyFileType(ext, file.MimeType)
+	if _, err := tx.ExecContext(ctx, `UPDATE attachments SET metadata_json = json_patch(metadata_json,
+		json_object('extension', NULLIF(?, ''), 'friendly_type', ?)) WHERE id=?`, ext, label, file.ID); err != nil {
+		return err
+	}
+	file.Metadata = maps.Clone(file.Metadata)
+	file.Metadata["friendly_type"] = label
+	if ext == "" {
+		delete(file.Metadata, "extension")
+	} else {
+		file.Metadata["extension"] = ext
+	}
+	return nil
+}
+
+func (d *DB) RenameAttachment(ctx context.Context, id, filename, actorID string, renameView RenameAttachmentView, scopes ...string) (*model.Item, *model.Event, error) {
+	name := strings.TrimSpace(filename)
+	switch {
+	case strings.Trim(name, ".") == "":
+		return nil, nil, fmt.Errorf("%w: Enter a file name with at least one character other than a period.", ErrInvalidInput)
+	case strings.ContainsAny(name, `/\`):
+		return nil, nil, fmt.Errorf("%w: File names cannot contain slashes or backslashes.", ErrInvalidInput)
+	case !utf8.ValidString(filename) || strings.IndexFunc(filename, unicode.IsControl) >= 0:
+		return nil, nil, fmt.Errorf("%w: File names cannot contain control characters.", ErrInvalidInput)
+	case len(name) > 240:
+		return nil, nil, fmt.Errorf("%w: File names can be up to 240 bytes.", ErrInvalidInput)
+	}
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	item, idx, err := d.writableAttachmentTx(ctx, tx, id, scopes)
+	if err != nil {
+		return nil, nil, err
+	}
+	before := attachmentView(item, item.Attachments[idx])
+	if before.Filename == name {
+		return item, nil, nil
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE attachments SET filename=? WHERE id=?", name, id); err != nil {
+		return nil, nil, err
+	}
+	file := &item.Attachments[idx]
+	file.Filename = name
+	if err := syncFileTypeTx(ctx, tx, file); err != nil {
+		return nil, nil, err
+	}
+	ev, err := d.recordItemChangeTx(ctx, tx, item, actorID, "item.updated")
+	if err != nil {
+		return nil, nil, err
+	}
+	var undo func() error
+	if renameView != nil {
+		// Multiple saves of the same bytes or linked source can share a mirror entry.
+		peers, err := listViewsQ(ctx, tx, `a.blob_hash=? AND a.linked_path=? AND i.channel_id=?
+			AND i.deleted_at IS NULL AND a.id!=?`, before.BlobHash, before.LinkedPath, item.ChannelID, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		undo, err = renameView(before, name, peers)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		if undo != nil {
+			err = errors.Join(err, undo())
+		}
+		return nil, nil, err
+	}
+	return item, ev, nil
+}
+
+func (d *DB) DeleteAttachment(ctx context.Context, id, actorID string, scopes ...string) (*model.Event, ViewAttachmentInfo, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, ViewAttachmentInfo{}, err
+	}
+	defer tx.Rollback()
+	item, i, err := d.writableAttachmentTx(ctx, tx, id, scopes)
+	if err != nil {
+		return nil, ViewAttachmentInfo{}, err
+	}
+	view := attachmentView(item, item.Attachments[i])
+	item.Attachments = append(item.Attachments[:i], item.Attachments[i+1:]...)
 
 	var ev *model.Event
 	// Keep the last file with an otherwise empty post so one restore brings back both.
 	if len(item.Attachments) == 0 && strings.TrimSpace(item.Body) == "" && len(item.Refs) == 0 && len(item.Links) == 0 && item.ReplyThreadID == nil {
-		ev, err = d.softDeleteItemTx(ctx, tx, parent, actorID)
+		ev, err = d.softDeleteItemTx(ctx, tx, item.ID, actorID)
 	} else {
 		if _, err := tx.ExecContext(ctx, `UPDATE attachments SET deleted_at=? WHERE id=?`, formatSortableTime(time.Now()), id); err != nil {
 			return nil, view, err

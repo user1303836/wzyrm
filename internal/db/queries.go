@@ -2799,7 +2799,8 @@ func (d *DB) UpdateAttachmentMediaDetails(ctx context.Context, attID string, u M
 		}
 	}
 
-	_, err = tx.ExecContext(ctx, `
+	file := model.Attachment{ID: attID, Metadata: u.Metadata}
+	err = tx.QueryRowContext(ctx, `
 		UPDATE attachments
 		SET kind = COALESCE(NULLIF(?, ''), kind),
 		    mime_type = COALESCE(NULLIF(?, ''), mime_type),
@@ -2817,10 +2818,14 @@ func (d *DB) UpdateAttachmentMediaDetails(ctx context.Context, attID string, u M
 		        WHEN ? = '' THEN metadata_json
 		        WHEN json_valid(metadata_json) AND (kind = 'image' OR json_type(metadata_json,'$.source_platform') IS NOT NULL) THEN json_patch(metadata_json, ?)
 		        ELSE ? END
-		WHERE id = ?
+		WHERE id = ? RETURNING filename, mime_type
 	`, u.Kind, u.MimeType, u.Width, u.Height, u.DurationMs, u.SampleRate, u.BitDepth, u.AudioChannels,
-		u.ThumbPath, u.ThumbPath, u.SpritePath, u.SpritePath, u.SpriteFrames, wfJSON, wfJSON, metaJSON, metaJSON, metaJSON, attID)
+		u.ThumbPath, u.ThumbPath, u.SpritePath, u.SpritePath, u.SpriteFrames, wfJSON, wfJSON, metaJSON, metaJSON, metaJSON, attID).
+		Scan(&file.Filename, &file.MimeType)
 	if err != nil {
+		return nil, err
+	}
+	if err := syncFileTypeTx(ctx, tx, &file); err != nil {
 		return nil, err
 	}
 	if err := indexFiles(ctx, tx, "a.id = ?", attID); err != nil {
@@ -2875,7 +2880,8 @@ func (d *DB) SaveAttachmentMetadata(ctx context.Context, attID string, u MediaMe
 			metaJSON = string(b)
 		}
 	}
-	res, err := tx.ExecContext(ctx, `
+	file := model.Attachment{ID: attID, Metadata: u.Metadata}
+	err = tx.QueryRowContext(ctx, `
 		UPDATE attachments
 		SET width = COALESCE(?, width),
 		    height = COALESCE(?, height),
@@ -2885,13 +2891,17 @@ func (d *DB) SaveAttachmentMetadata(ctx context.Context, attID string, u MediaMe
 		    audio_channels = COALESCE(?, audio_channels),
 		    metadata_json = CASE WHEN json_valid(metadata_json) AND (kind = 'image' OR json_type(metadata_json,'$.source_platform') IS NOT NULL)
 		        THEN json_patch(metadata_json, ?) ELSE ? END
-		WHERE id = ? AND deleted_at IS NULL
-	`, u.Width, u.Height, u.DurationMs, u.SampleRate, u.BitDepth, u.AudioChannels, metaJSON, metaJSON, attID)
+		WHERE id = ? AND deleted_at IS NULL RETURNING filename, mime_type
+	`, u.Width, u.Height, u.DurationMs, u.SampleRate, u.BitDepth, u.AudioChannels, metaJSON, metaJSON, attID).
+		Scan(&file.Filename, &file.MimeType)
+	if err == sql.ErrNoRows {
+		return ErrNotFound
+	}
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	if err := syncFileTypeTx(ctx, tx, &file); err != nil {
+		return err
 	}
 	if err := indexFiles(ctx, tx, "a.id = ?", attID); err != nil {
 		return err

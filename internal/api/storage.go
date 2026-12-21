@@ -178,23 +178,21 @@ func (s *Server) reconcileViews(ctx context.Context, before []db.ViewAttachmentI
 	paths := make(map[string]bool)
 	changed := make(map[string]bool)
 	hashes := make([]string, 0, len(before))
-	// Initial attachments and later additions can have different mirror dates.
-	path := func(a db.ViewAttachmentInfo, at time.Time) string {
-		return s.store.ViewSymlinkPath(a.ChannelSlug, a.BlobHash, a.LinkedPath, a.Filename, at)
-	}
 	for _, a := range before {
 		hashes = append(hashes, a.BlobHash)
 		changed[a.ID] = true
-		paths[path(a, a.CreatedAt)] = true
-		paths[path(a, a.AttachedAt)] = true
+		if path := s.store.FindViewSymlink(a); path != "" {
+			paths[path] = true
+		}
 	}
 	live, err := s.db.ListLiveViewsForHashes(ctx, hashes)
 	if err != nil {
 		return
 	}
 	for _, a := range live {
-		delete(paths, path(a, a.CreatedAt))
-		delete(paths, path(a, a.AttachedAt))
+		if len(paths) > 0 {
+			delete(paths, s.store.FindViewSymlink(a))
+		}
 		if changed[a.ID] {
 			s.store.EnsureViewSymlink(a.ChannelSlug, a.StorageMode, a.BlobHash, a.LinkedPath, a.Filename, a.CreatedAt)
 		}
