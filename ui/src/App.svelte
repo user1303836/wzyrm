@@ -77,7 +77,6 @@
     postShelfReference,
     deleteAttachment,
     deleteChannel,
-    deleteItem,
     deleteSavedView,
     denyPairingSession,
     discoverNearbyHubs,
@@ -1276,11 +1275,14 @@
   async function deletePost(item: Item) {
     const revision = connectionRevision;
     try {
-      const result = await deleteItem(item.id);
+      const result = await batchItems(conditionalDelete([item]));
       if (revision !== connectionRevision) return;
       handleItemRemoved(item.id);
-      deleted('Deleted post', 'item', item.id, result.deleted_at);
-    } catch { showToast('Could not delete post'); }
+      deleted('Deleted post', 'item', item.id, result.deletion_versions?.[item.id]);
+    } catch (err) {
+      if (revision !== connectionRevision) return;
+      showToast(err instanceof HttpError && err.status === 409 ? 'This post changed. Review it before deleting.' : 'Could not delete post');
+    }
   }
 
   async function patchAndRefresh(id: string, patch: Parameters<typeof updateItem>[1], atSeq?: number) {
@@ -1888,10 +1890,10 @@
     else sharing = [{ item_id: item.id }];
   }
 
-  async function removeAttachment(att: Attachment) {
+  async function removeAttachment(att: Attachment, item: Item) {
     const library = activeLibraryId;
     try {
-      const result = await deleteAttachment(att.id);
+      const result = await deleteAttachment(att.id, item.seq);
       if (library !== activeLibraryId) return;
       if (result.item_deleted) handleItemRemoved(result.item_id);
       else if (result.item) upsertLocalItem(result.item);
@@ -1900,7 +1902,10 @@
       if (result.item_deleted) deleted('Deleted post', 'item', result.item_id, result.deleted_at);
       else deleted(`Removed ${att.filename}`, 'attachment', att.id, result.deleted_at);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not remove file');
+      if (library !== activeLibraryId) return;
+      showToast(err instanceof HttpError && err.status === 409
+        ? 'This post changed. Review it before removing files.'
+        : err instanceof Error ? err.message : 'Could not remove file');
     }
   }
 
@@ -2002,15 +2007,19 @@
     const revision = connectionRevision;
     const { name, query, icon, view_state, position } = view;
     try {
-      await deleteSavedView(view.id);
+      await deleteSavedView(view);
       if (revision !== connectionRevision) return;
       replaceSavedViews(savedViews.filter((v) => v.id !== view.id));
       offerUndo(`Deleted view “${name}”`, async () => {
         const restored = await createSavedView({ name, query, icon, view_state, position });
         if (revision === connectionRevision) replaceSavedViews([...savedViews, restored].sort((a, b) => a.position - b.position));
       });
-    } catch {
-      showToast('Failed to remove view');
+    } catch (err) {
+      if (revision !== connectionRevision) return;
+      if (err instanceof HttpError && err.status === 409) {
+        showToast('This view changed. Review it before deleting.');
+        void refreshBootstrap();
+      } else showToast('Could not remove this view. Check your hub version.');
     }
   }
 
@@ -2309,7 +2318,7 @@
     entries.push({ kind: 'divider' });
     if (att) entries.push({
       kind: 'action', id: 'remove-file', label: fileActionLabels(att.kind, inTauri).remove,
-      icon: 'trash', danger: true, onSelect: () => removeAttachment(att)
+      icon: 'trash', danger: true, onSelect: () => removeAttachment(att, item)
     }, { kind: 'divider' });
     entries.push({
       kind: 'action', id: 'delete', label: labels.delete, icon: 'trash', danger: true,

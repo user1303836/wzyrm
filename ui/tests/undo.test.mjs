@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { UndoStack, isUndoShortcut, priorLocation, priorRoute, tabRestore, conditionalDelete } from '../src/lib/undo.ts';
-import { deleteAttachment, deleteItem, purgeTrash, restoreDeleted, updateItem, batchItems } from '../src/lib/api.ts';
+import { deleteAttachment, deleteSavedView, deleteItem, purgeTrash, restoreDeleted, updateItem, batchItems } from '../src/lib/api.ts';
 
 test('post and attachment undo carry the exact deletion timestamp returned by the hub', async t => {
   const deleted_at = '2026-12-21T17:00:01.123456789Z';
@@ -13,7 +13,7 @@ test('post and attachment undo carry the exact deletion timestamp returned by th
     return Response.json({});
   });
   await restoreDeleted('item', 'post', (await deleteItem('post')).deleted_at);
-  await restoreDeleted('attachment', 'file', (await deleteAttachment('file')).deleted_at);
+  await restoreDeleted('attachment', 'file', (await deleteAttachment('file', 7)).deleted_at);
   assert.deepEqual(restored, [['/api/v1/items/post/restore', deleted_at], ['/api/v1/attachments/file/restore', deleted_at]]);
 });
 
@@ -148,4 +148,20 @@ test('a tab delete is one undo action and retry only touches outstanding deletio
   offline = false;
   assert.ok(await stack.undo());
   assert.deepEqual(calls, [['a', '1'], ['b', '2'], ['b', '2'], ['c', '3']]);
+});
+
+test('view and file deletions carry the reviewed snapshot and parent revision without fallback', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    requests.push([opts.method, new URL(url, 'http://localhost').pathname, opts.body && JSON.parse(opts.body)]);
+    return Response.json({ error: 'changed' }, { status: 409 });
+  });
+  const view = { id: 'one', name: 'Study', query: 'sunrise', position: 2, view_state: { view_mode: 'grid' } };
+  await assert.rejects(deleteSavedView(view), { status: 409 });
+  await assert.rejects(deleteAttachment('a', 51), { status: 409 });
+  assert.throws(() => deleteAttachment('a', 0));
+  assert.deepEqual(requests, [
+    ['DELETE', '/api/v1/views/one/if-current', view],
+    ['DELETE', '/api/v1/attachments/a/at/51', undefined]
+  ]);
 });

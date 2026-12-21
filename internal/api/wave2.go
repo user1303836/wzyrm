@@ -101,11 +101,27 @@ func (s *Server) handleUpdateView(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteView(w http.ResponseWriter, r *http.Request) {
+	s.deleteView(w, r, false)
+}
+
+func (s *Server) handleDeleteCurrentView(w http.ResponseWriter, r *http.Request) {
+	s.deleteView(w, r, true)
+}
+
+func (s *Server) deleteView(w http.ResponseWriter, r *http.Request, conditional bool) {
 	auth, ok := requireAnyScope(w, r, "prefs:write", "channels:write")
 	if !ok {
 		return
 	}
-	ev, err := s.db.DeleteSavedView(r.Context(), r.PathValue("id"), auth.ActorID)
+	var expected *model.SavedView
+	if conditional {
+		expected = &model.SavedView{}
+		if err := json.NewDecoder(r.Body).Decode(expected); err != nil || expected.ID != r.PathValue("id") {
+			writeError(w, http.StatusBadRequest, "invalid saved view snapshot")
+			return
+		}
+	}
+	ev, err := s.db.DeleteSavedViewIfCurrent(r.Context(), r.PathValue("id"), auth.ActorID, expected)
 	if err != nil {
 		mapDBError(w, err)
 		return

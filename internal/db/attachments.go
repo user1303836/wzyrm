@@ -42,6 +42,10 @@ func (a CreateAttachmentInput) markUploadAttached(ctx context.Context, tx *sql.T
 }
 
 func (d *DB) DeleteAttachment(ctx context.Context, id, actorID string, scopes ...string) (*model.Event, ViewAttachmentInfo, error) {
+	return d.DeleteAttachmentAt(ctx, id, actorID, 0, scopes...)
+}
+
+func (d *DB) DeleteAttachmentAt(ctx context.Context, id, actorID string, expectedSeq int64, scopes ...string) (*model.Event, ViewAttachmentInfo, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 	var view ViewAttachmentInfo
@@ -69,6 +73,9 @@ func (d *DB) DeleteAttachment(ctx context.Context, id, actorID string, scopes ..
 	}
 	if err := checkItemWrite(scopes, item.ChannelSlug); err != nil {
 		return nil, view, err
+	}
+	if expectedSeq != 0 && expectedSeq != item.Seq {
+		return nil, view, ErrConflict
 	}
 	for i, att := range item.Attachments {
 		if att.ID == id {
