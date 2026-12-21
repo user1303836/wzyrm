@@ -294,6 +294,13 @@ export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = fa
   return true;
 }
 
+export function altArrowStep(e: KeyboardEvent, axis: 'horizontal' | 'vertical'): -1 | 1 | null {
+  if (!e.altKey || e.shiftKey || e.metaKey || e.ctrlKey || e.defaultPrevented || e.isComposing || isEditing(e)) return null;
+  if (e.key === (axis === 'vertical' ? 'ArrowUp' : 'ArrowLeft')) return -1;
+  if (e.key === (axis === 'vertical' ? 'ArrowDown' : 'ArrowRight')) return 1;
+  return null;
+}
+
 export function historyDirection(e: KeyboardEvent, keys: HotkeyMap): -1 | 1 | null {
   if (e.defaultPrevented || e.isComposing || isEditing(e)) return null;
   const combo = comboFromKeyboardEvent(e);

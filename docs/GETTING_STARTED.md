@@ -89,7 +89,7 @@ Use three backticks or tildes on their own lines around code. Add a language suc
 
 ### Global Quick Capture, Dock Drop & Double-Copy (Desktop)
 
-- **Global Quick-Capture (`Cmd/Ctrl+Shift+Space`):** Press the shortcut from any app to toggle a compact floating capture bar. Press `Cmd/Ctrl+J` (or `Tab` on an empty box / `Alt+↑↓`) to fuzzy-switch channels without touching the mouse, paste or type, and hit `Enter` to save and dismiss (`Esc` to cancel). Customize shortcuts in **Settings -> General** / **Hotkeys**.
+- **Global Quick-Capture (`Cmd/Ctrl+Shift+Space`)** opens a compact capture bar from any app. Press `Cmd/Ctrl+J` or `Tab` in an empty box to find a channel. Outside the text fields, `Alt/Option+Up/Down` cycles through channels. Paste or type, then press `Enter` to save and dismiss or `Esc` to cancel. Customize shortcuts in **Settings → Hotkeys**.
 - Drag files onto the **wzyrm Dock icon** on macOS to save them in the default permanent channel.
 - **Double-Copy Silent Stash** is off by default. Enable it in the tray or **Settings → General**. Press `Cmd+C` on Mac or `Ctrl+C` on Windows twice quickly to save text, a link, or an image to Scratchpad. On Linux, use Quick Capture instead.
 

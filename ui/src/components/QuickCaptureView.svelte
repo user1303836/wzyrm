@@ -11,8 +11,10 @@
   import { getStoredLibraryId, listOfflineDrops, outboxSignal, protectOutbox } from '../lib/offline';
   import { fileExtension, formatBytes } from '../lib/format';
   import {
+    altArrowStep,
     formatComboDisplay,
     isEditing,
+    isMacPlatform,
     loadSavedHotkeys,
     matchesHotkey,
     mergeHotkeys,
@@ -282,9 +284,10 @@
       return;
     }
 
-    if (e.altKey && !e.metaKey && !e.ctrlKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    const step = altArrowStep(e, 'vertical');
+    if (step) {
       e.preventDefault();
-      cycleChannel(e.key === 'ArrowDown' ? 1 : -1);
+      cycleChannel(step);
       return;
     }
 
@@ -300,6 +303,7 @@
 
   function handlePickerKeydown(e: KeyboardEvent) {
     if (e.isComposing || e.metaKey || e.altKey || e.shiftKey) return;
+    if (e.ctrlKey && (isMacPlatform || (e.key !== 'n' && e.key !== 'p'))) return;
     if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) {
       e.preventDefault();
       if (filteredChannels.length > 0) {
@@ -515,7 +519,7 @@
         aria-haspopup="listbox"
         aria-expanded={pickerOpen}
         aria-label="Switch target channel"
-        title={`Switch channel (${formatComboDisplay(channelHotkey)} or ⌥↑/↓)`}
+        title={`Switch channel (${formatComboDisplay(channelHotkey)})`}
         class={`inline-flex min-w-0 items-center gap-1 font-mono-meta text-[11.5px] font-medium px-2 py-0.5 rounded-md border transition cursor-pointer ${
           pickerOpen
             ? 'bg-[var(--bg-selected)] border-[var(--accent-border)] text-[var(--ink-primary)]'

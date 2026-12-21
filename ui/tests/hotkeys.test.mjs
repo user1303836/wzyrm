@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  comboFromKeyboardEvent, defaultHotkeyMap, historyDirection, isEditableTarget,
+  altArrowStep, comboFromKeyboardEvent, defaultHotkeyMap, historyDirection, isEditableTarget,
   isEditing, matchesHotkey, mergeHotkeys
 } from '../src/lib/hotkeys.ts';
 import { isUndoShortcut } from '../src/lib/undo.ts';
@@ -10,6 +10,23 @@ const editor = { tagName: 'TEXTAREA' };
 const button = { tagName: 'BUTTON' };
 const key = (key, options = {}) => ({
   key, target: editor, altKey: false, shiftKey: false, metaKey: false, ctrlKey: false, ...options
+});
+
+test('Quick Capture keeps the destination during paragraph movement and selection', () => {
+  for (const [name, step] of [['ArrowUp', -1], ['ArrowDown', 1]]) {
+    const event = key(name, { altKey: true, target: button });
+    assert.equal(altArrowStep(event, 'vertical'), step);
+    assert.equal(altArrowStep(event, 'horizontal'), null);
+    for (const target of [editor, { tagName: 'INPUT' }, { isContentEditable: true }]) {
+      for (const shiftKey of [true, false]) {
+        assert.equal(altArrowStep({ ...event, target, shiftKey }, 'vertical'), null);
+      }
+    }
+    for (const flag of ['shiftKey', 'ctrlKey', 'metaKey', 'isComposing', 'defaultPrevented']) {
+      assert.equal(altArrowStep({ ...event, [flag]: true }, 'vertical'), null);
+    }
+    assert.equal(altArrowStep({ ...event, altKey: false }, 'vertical'), null);
+  }
 });
 
 test('history aliases and remapped actions never run in an editor, even in capture phase', () => {
