@@ -5002,6 +5002,56 @@ test('Undo stays with Settings until it closes and preserves the deleted post fo
   await card.waitFor();
 });
 
+test('Trash cancel and Escape restore the original row action', async t => {
+  const page = await openPage(t);
+  const item = await save(page, 'Trash focus target');
+  await page.request.delete('/api/v1/items/' + item.id);
+  await page.getByRole('button', { name: /Recently Deleted/ }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Recently Deleted' });
+  const remove = dialog.getByRole('listitem').filter({ hasText: item.body }).getByRole('button', { name: 'Delete permanently' });
+  for (const key of ['Escape', 'Enter']) {
+    await remove.press('Enter');
+    await dialog.getByRole('button', { name: 'Cancel' }).press(key);
+    await remove.and(page.locator(':focus')).waitFor();
+  }
+});
+
+test('a date range survives moving the utility rail into More', async t => {
+  const page = await openPage(t);
+  await page.locator('[data-date-filter-trigger]').click();
+  const picker = page.getByRole('dialog', { name: 'Date filter' });
+  await picker.getByRole('button', { name: 'Range' }).click();
+  const from = picker.getByLabel('From');
+  await from.fill('2026-11-23');
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.locator('[data-utility-overflow]').waitFor();
+  assert.equal(await from.inputValue(), '2026-11-23');
+  assert.ok(await from.evaluate(el => el === document.activeElement));
+});
+
+test('backup review keeps keyboard focus through failure, success and recalculation', async t => {
+  const page = await openPage(t);
+  let reviews = 0;
+  await page.route('**/api/v1/backups/review', route => ++reviews === 1
+    ? route.fulfill({ status: 503 })
+    : route.fulfill({ json: { library_name: 'Test', items: 1, managed: 0, managed_bytes: 0, estimated_bytes: 1,
+        linked: 0, linked_bytes: 0, linked_unavailable: 0 } }));
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Backups', exact: true }).click();
+  await page.getByRole('button', { name: /Choose a folder/ }).click();
+  const input = page.locator('[data-backup-dest-input]');
+  await input.fill('/tmp/test');
+  await input.press('Enter');
+  await page.locator('.backups [role=alert]').waitFor();
+  await input.and(page.locator(':focus')).waitFor();
+  await input.press('Enter');
+  await page.getByText('Review your backup', { exact: true }).and(page.locator(':focus')).waitFor();
+  const linked = page.getByRole('checkbox', { name: /Include linked originals/ });
+  await linked.press('Space');
+  await linked.and(page.locator(':focus')).waitFor();
+  assert.equal(reviews, 3);
+});
+
 test('Trash distinguishes single-file posts sharing a caption in the list and confirmation', async t => {
   const page = await openPage(t);
   const names = ['Cyan proof.psd', 'Observations from the northern harbour on a very clear day.pdf'];

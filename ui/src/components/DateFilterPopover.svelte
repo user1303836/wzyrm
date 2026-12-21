@@ -187,10 +187,16 @@
 
   function position(dialog: HTMLDialogElement) {
     const viewport = window.visualViewport;
+    function visibleTrigger() {
+      if (trigger.getBoundingClientRect().width) return trigger;
+      return Array.from(document.querySelectorAll<HTMLButtonElement>(
+        '[data-date-filter-trigger], [data-utility-overflow], [data-filter-trigger]'
+      )).find(button => button.getBoundingClientRect().width) ?? trigger;
+    }
     function place() {
-      const rect = trigger.getBoundingClientRect();
-      if (!rect.width) { onClose(); return; }
-      const rail = trigger.closest('[data-wzyrm-part="utility-rail"]');
+      const button = visibleTrigger();
+      const rect = button.getBoundingClientRect();
+      const rail = button.closest('[data-wzyrm-part="utility-rail"]');
       const left = (viewport?.offsetLeft ?? 0) + 8;
       const top = (viewport?.offsetTop ?? 0) + 8;
       const width = (viewport?.width ?? window.innerWidth) - 16;
@@ -201,7 +207,7 @@
       const maxLeft = left + width - panel.width;
       const maxTop = top + height - panel.height;
       const x = rail ? rail.getBoundingClientRect().left - panel.width - 8 : rect.right - panel.width;
-      const header = trigger.closest('[data-wzyrm-part="header"]');
+      const header = button.closest('[data-wzyrm-part="header"]');
       const y = rail ? rect.top : (header?.getBoundingClientRect().bottom ?? rect.bottom) + 4;
       dialog.style.left = `${Math.max(left, Math.min(x, maxLeft))}px`;
       dialog.style.top = `${Math.max(top, Math.min(y, maxTop))}px`;
@@ -220,7 +226,7 @@
         window.removeEventListener('resize', place);
         viewport?.removeEventListener('resize', place);
         viewport?.removeEventListener('scroll', place);
-        trigger?.focus({ preventScroll: true });
+        visibleTrigger().focus({ preventScroll: true });
       }
     };
   }
