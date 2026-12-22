@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { prefersReducedMotion } from 'svelte/motion';
+  import { SvelteMap } from 'svelte/reactivity';
   import { autofocus, escape, focusNearest, focusPanel, navigationKey, overlayDrag, restoreFocus, rovingList, showDialog } from '../lib/focus';
   import {
     closeContextMenu,
@@ -14,7 +16,8 @@
   import { isMergeableChannel, pruneChannelSelection, updateChannelSelection } from '../lib/channelMerge';
   import { dropChannel, stepChannel, type ChannelGroup, type ChannelMove } from '../lib/channelOrder';
   import {
-    clampSidebarWidth, inlineRename, isUnusedStarter, lenses, lensRows, lensTile, moveLens, sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, type SidebarPrefs
+    clampSidebarWidth, inlineRename, isUnusedStarter, lenses, lensRows, lensTile, moveLens, pruneThreadFolds,
+    sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, trackThreadNavigation, type SidebarPrefs
   } from '../lib/sidebar';
   import {
     loadRecentSymbols,
@@ -37,6 +40,7 @@
   let {
     categories,
     channels,
+    channelsReady,
     draggingFiles,
     libraryId,
     libraryCount,
@@ -76,6 +80,7 @@
   }: {
     categories: Category[];
     channels: Channel[];
+    channelsReady: boolean;
     draggingFiles: boolean;
     libraryId: string | null;
     libraryCount: number;
@@ -166,9 +171,13 @@
     symbolMenu = null;
   }
 
+  function readPrefs(key: string) {
+    try { return sidebarPrefs(localStorage.getItem(key)); }
+    catch { return sidebarPrefs(null); }
+  }
+
   export function reloadPrefs() {
-    try { prefs = sidebarPrefs(localStorage.getItem(storageKey)); }
-    catch { prefs = sidebarPrefs(null); }
+    prefs = readPrefs(storageKey);
   }
 
   function startInlineRename(target: Channel | Category) {
@@ -217,21 +226,31 @@
     categoryForm = undefined;
   }
 
-  let prefs = $state.raw(sidebarPrefs(null));
+  const storageKey = $derived(sidebarStorageKey(libraryId));
+  let prefs = $derived(readPrefs(storageKey));
+  const { order, hidden, favorites: favoriteKeys, showAll, collapsedChannels } = $derived(prefs);
+  const foldedChannels = $derived(new Set(collapsedChannels));
+  const hasFolds = $derived(collapsedChannels.length > 0);
+  const hasThreads = $derived(channels.some(ch => ch.threads?.length));
+  const threadMotions = new SvelteMap<string, Animation>();
+  let revealedCategory = $state<string | null>(null);
   let configuring = $state(false);
   let configureButton: HTMLButtonElement;
   let resizing = $state<{ id: number; x: number; width: number } | null>(null);
-  const storageKey = $derived(sidebarStorageKey(libraryId));
   const recentKey = $derived(recentSymbolsStorageKey(libraryId));
 
   $effect(() => {
     const key = storageKey;
     const rKey = recentKey;
-    try { prefs = sidebarPrefs(localStorage.getItem(key)); }
-    catch { prefs = sidebarPrefs(null); }
     recentSymbols = loadRecentSymbols(libraryId);
     function sync(event: StorageEvent) {
-      if (event.key === key) prefs = sidebarPrefs(event.newValue);
+      if (event.key === key) {
+        prefs = sidebarPrefs(event.newValue);
+        const id = document.activeElement?.closest<HTMLElement>('[data-sidebar-thread]')?.dataset.channelDropId;
+        if (id && foldedChannels.has(id)) {
+          rail.querySelector<HTMLButtonElement>(`[aria-controls="threads-${CSS.escape(id)}"]`)?.focus();
+        }
+      }
       if (event.key === rKey) recentSymbols = parseRecentSymbols(event.newValue);
     }
     window.addEventListener('storage', sync);
@@ -246,11 +265,45 @@
     }, 360);
   }
 
-  onMount(() => () => clearTimeout(flashTimer));
+  onMount(() => () => {
+    clearTimeout(flashTimer);
+    for (const motion of threadMotions.values()) motion.cancel();
+  });
 
   function save(patch: Partial<SidebarPrefs>) {
     prefs = { ...prefs, ...patch };
     try { localStorage.setItem(storageKey, JSON.stringify(prefs)); } catch {}
+  }
+
+  function toggleThreads(id: string) {
+    const expanding = foldedChannels.has(id);
+    save({ collapsedChannels: toggleEntry(collapsedChannels, id) });
+
+    const running = threadMotions.get(id);
+    if (document.hidden || prefersReducedMotion.current) return running?.cancel();
+    if (running) return running.reverse();
+    const list = document.getElementById(`threads-${id}`);
+    if (!list) return;
+    const hidden = { opacity: 0, transform: 'translateY(-3px)' };
+    const shown = { opacity: 1, transform: 'translateY(0)' };
+    const motion = list.animate(expanding ? [hidden, shown] : [shown, hidden], {
+      duration: 100, easing: 'ease-out', fill: 'both'
+    });
+    threadMotions.set(id, motion);
+    motion.onfinish = motion.oncancel = () => {
+      motion.onfinish = motion.oncancel = null;
+      motion.cancel();
+      threadMotions.delete(id);
+    };
+  }
+
+  function categoryFolded(cat: Category) {
+    return cat.collapsed && cat.id !== revealedCategory;
+  }
+
+  function toggleCategory(cat: Category) {
+    if (cat.collapsed && cat.id === revealedCategory) revealedCategory = null;
+    else void onToggleCategory(cat);
   }
 
   function positionSettings(dialog: HTMLDialogElement) {
@@ -408,24 +461,24 @@
     const available = new Map<string, Channel | SavedView>();
     for (const ch of channels) if (ch.kind !== 'scratchpad') available.set(`channel:${ch.id}`, ch);
     for (const view of savedViews) available.set(`view:${view.id}`, view);
-    return prefs.favorites.map((key) => available.get(key)).filter((entry) => entry !== undefined);
+    return favoriteKeys.map((key) => available.get(key)).filter((entry) => entry !== undefined);
   });
-  const visibleLenses = $derived(prefs.order.filter((id) => !prefs.hidden.includes(id)));
+  const visibleLenses = $derived(order.filter((id) => !hidden.includes(id)));
   const rows = $derived(lensRows(visibleLenses));
-  const views = $derived(savedViews.filter((view) => !prefs.favorites.includes(`view:${view.id}`)));
-  const regular = $derived(channels.filter((ch) => ch.kind !== 'scratchpad' && !prefs.favorites.includes(`channel:${ch.id}`)));
+  const views = $derived(savedViews.filter((view) => !favoriteKeys.includes(`view:${view.id}`)));
+  const regular = $derived(channels.filter((ch) => ch.kind !== 'scratchpad' && !favoriteKeys.includes(`channel:${ch.id}`)));
   const scratchpad = $derived(channels.find((ch) => ch.kind === 'scratchpad'));
   const general = $derived(channels.find((ch) => ch.slug === 'general'));
   const uncategorized = $derived(regular.filter((ch) => !ch.category_id));
   const starters = $derived(uncategorized.filter((ch) => isUnusedStarter(ch, general) && !isChannelActive(ch.slug)));
   const dragging = $derived(draggingFiles || pointerDrag.active);
   const topGroup = $derived({
-    id: null, channels: prefs.showAll ? uncategorized : uncategorized.filter(ch => !starters.includes(ch))
+    id: null, channels: showAll ? uncategorized : uncategorized.filter(ch => !starters.includes(ch))
   });
   const channelsByCategory = $derived(categories.map((cat) => ({
     id: cat.id, cat, channels: regular.filter(ch => ch.category_id === cat.id)
   })));
-  const visibleGroups = $derived([topGroup, ...channelsByCategory.filter(group => !group.cat.collapsed)]);
+  const visibleGroups = $derived([topGroup, ...channelsByCategory.filter(group => !categoryFolded(group.cat))]);
   const channelById = $derived(new Map(channels.map((ch) => [ch.id, ch])));
   const activeSymbolMenuTarget = $derived.by((): SymbolMenuTarget | null => {
     if (!symbolMenu) return null;
@@ -471,9 +524,9 @@
       {
         kind: 'action',
         id: 'toggle-category',
-        label: cat.collapsed ? 'Expand Category' : 'Collapse Category',
-        icon: cat.collapsed ? 'chevron-down' : 'chevron-right',
-        onSelect: () => void onToggleCategory(cat)
+        label: categoryFolded(cat) ? 'Expand Category' : 'Collapse Category',
+        icon: categoryFolded(cat) ? 'chevron-down' : 'chevron-right',
+        onSelect: () => toggleCategory(cat)
       }
     ];
     if (onDeleteCategory) {
@@ -507,9 +560,35 @@
       symbolMenu = null;
     }
   });
-  const activeChannelId = $derived(
-    activeNav.kind === 'channel' ? channels.find((c) => c.slug === activeNav.slug)?.id ?? null : null
+  const activeChannel = $derived(
+    activeNav.kind === 'channel' ? channels.find(c => c.slug === activeNav.slug) : undefined
   );
+  const threadParent = $derived(activeNav.kind === 'channel' && activeNav.threadId ? activeChannel?.id : undefined);
+  const enteredThread = trackThreadNavigation();
+  $effect.pre(() => {
+    const threadId = activeNav.kind === 'channel' ? activeNav.threadId : null;
+    const channel = threadId || revealedCategory ? activeChannel : undefined;
+    const category = channel?.category_id ? categories.find(cat => cat.id === channel.category_id) : undefined;
+    if (revealedCategory && (!category?.collapsed || category.id !== revealedCategory)) revealedCategory = null;
+    if (threadId && channel?.category_id && !category && !channelsReady) return;
+    if (!enteredThread(libraryId, channel, threadId) || !channel) return;
+    if (foldedChannels.has(channel.id)) toggleThreads(channel.id);
+    // Reveal the path locally without changing a synced category preference.
+    if (category?.collapsed && !favoriteKeys.includes(`channel:${channel.id}`)) {
+      revealedCategory = category.id;
+    }
+    void tick().then(() => rail?.querySelector('[data-sidebar-thread][aria-current]')?.scrollIntoView({ block: 'nearest' }));
+  });
+
+  $effect(() => {
+    // The startup snapshot can contain only a subset of the library.
+    if (!channelsReady || !hasFolds) return;
+    const byId = channelById;
+    untrack(() => {
+      const next = pruneThreadFolds(collapsedChannels, byId);
+      if (next !== collapsedChannels) save({ collapsedChannels: next });
+    });
+  });
   const visibleMergeableChannelIds = $derived.by(() => {
     const ids: string[] = [];
     for (const entry of favorites) {
@@ -546,7 +625,7 @@
         selectionAnchorId,
         ch.id,
         visibleMergeableChannelIds,
-        { metaOrCtrl: e.metaKey || e.ctrlKey, shift: e.shiftKey, activeChannelId }
+        { metaOrCtrl: e.metaKey || e.ctrlKey, shift: e.shiftKey, activeChannelId: activeChannel?.id ?? null }
       );
       selectedChannelIds = next.selected;
       selectionAnchorId = next.anchorId;
@@ -637,8 +716,23 @@
     }
   }
 
+  function channelKey(e: KeyboardEvent, ch: Channel, group?: ChannelGroup) {
+    const key = navigationKey(e);
+    if (ch.threads?.length && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+      e.preventDefault();
+      if ((key === 'ArrowLeft') !== foldedChannels.has(ch.id)) toggleThreads(ch.id);
+    } else if (group) void reorderKey(e, ch);
+  }
+
   function isLensActive(l: GlobalLens): boolean {
     return activeNav.kind === 'lens' && activeNav.lens === l;
+  }
+
+  function leaveRail(e: PointerEvent) {
+    // Space should peek at a hovered file after a pointer click, but still activate keyboard focus.
+    const focused = document.activeElement;
+    if (e.pointerType === 'mouse' && e.relatedTarget instanceof Element && focused instanceof HTMLButtonElement &&
+        focused.matches(':is([data-lens], .thread-toggle):not(:focus-visible)')) focused.blur();
   }
 
   function lensKey(e: KeyboardEvent, row: number, column: number) {
@@ -719,10 +813,9 @@
   }
 
   function leaveChannel(e: DragEvent) {
-    if (!(e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget))) {
-      insertion = undefined;
-    }
-    if (!(e.relatedTarget instanceof Element && e.relatedTarget.closest('[data-channel-drop-slug]'))) {
+    if (e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget)) return;
+    insertion = undefined;
+    if (!(e.relatedTarget instanceof Element && e.relatedTarget.closest('.channel-row'))) {
       dragOverSlug = null;
     }
   }
@@ -776,6 +869,8 @@
   {@const scratch = ch.kind === 'scratchpad'}
   {@const name = scratch ? channelLabel(ch.slug) : ch.name}
   {@const ttl = formatTTL(ch.default_ttl_sec)}
+  {@const folded = !!ch.threads?.length && foldedChannels.has(ch.id)}
+  {@const current = isChannelActive(ch.slug) ? 'page' : folded && threadParent === ch.id ? 'location' : undefined}
   {@const multiSelected = selectedChannelIds.has(ch.id)}
   {@const rowTint = normalizeRowTint(ch.tint)}
   {@const isMenuTarget = symbolMenu?.kind === 'channel' && symbolMenu.id === ch.id}
@@ -784,33 +879,35 @@
     {@render renameField(`Rename #${ch.slug}`)}
   {:else}
     <div
-      class="nav-row"
-      class:active={isChannelActive(ch.slug)}
+      role="group"
+      class="nav-row channel-row"
+      class:active={!!current}
+      class:thread-parent={threadParent === ch.id}
       class:multi-selected={multiSelected}
       class:drop={isValidDropHighlight(ch.slug)}
       class:menu-target={isMenuTarget}
       class:just-updated={isUpdated}
       data-row-tint={rowTint ?? undefined}
+      ondragenter={(e) => handleChannelDragOver(e, ch, group)}
+      ondragover={(e) => handleChannelDragOver(e, ch, group)}
+      ondragleave={leaveChannel}
+      ondrop={(e) => handleChannelDrop(e, ch, group)}
     >
       <button type="button" class="destination" data-channel-drop-slug={ch.slug}
         data-channel-drop-id={ch.id} data-drop-label={channelLabel(ch)}
         data-channel-drop-active={isValidDropHighlight(ch.slug) ? 'true' : undefined}
         data-channel-drop-same={isSameChannelHover(ch.slug) ? 'true' : undefined}
         data-channel-selected={multiSelected ? 'true' : undefined}
-        aria-current={isChannelActive(ch.slug) ? 'page' : undefined}
+        aria-current={current}
         aria-pressed={selectedChannelIds.size > 0 && !scratch ? multiSelected : undefined}
         title={scratch && ttl ? `Scratchpad · expires after ${ttl}` : group ? 'Drag or press Alt + Up or Down to reorder · Cmd/Ctrl or Shift + click to select multiple' : undefined}
         draggable={!!group}
         aria-keyshortcuts={group ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
         data-insert={insertion?.id === ch.id ? (insertion.after ? 'after' : 'before') : undefined}
         ondragstart={(e) => group && startReorder(e, ch.id)}
-        onkeydown={(e) => group && reorderKey(e, ch)}
+        onkeydown={(e) => channelKey(e, ch, group)}
         oncontextmenu={(event) => channelMenu(event, ch)}
-        onclick={(e) => handleChannelClick(e, ch)}
-        ondragenter={(e) => handleChannelDragOver(e, ch, group)}
-        ondragover={(e) => handleChannelDragOver(e, ch, group)}
-        ondragleave={leaveChannel}
-        ondrop={(e) => handleChannelDrop(e, ch, group)}>
+        onclick={(e) => handleChannelClick(e, ch)}>
         <span class="row-symbol">
           <ChannelSymbol channel={ch} size={16} />
         </span>
@@ -820,6 +917,16 @@
           {#if ch.item_count > 0}<span>{ch.item_count}</span>{/if}
         </span>
       </button>
+      {#if ch.threads?.length}
+        <button type="button" class="thread-toggle"
+          aria-expanded={!folded} aria-controls={`threads-${ch.id}`}
+          aria-label={`${folded ? 'Expand' : 'Collapse'} threads in ${name}`}
+          oncontextmenu={(event) => channelMenu(event, ch)}
+          onkeydown={(e) => channelKey(e, ch)}
+          onclick={() => toggleThreads(ch.id)}>
+          <Icon name="chevron-right" size={12} />
+        </button>
+      {/if}
       <button type="button" class="row-menu" data-tip aria-label={`Actions for ${name}`} aria-haspopup="menu"
         onclick={(event) => channelMenu(event, ch)}>
         <Icon name="more" size={14} />
@@ -827,24 +934,26 @@
     </div>
   {/if}
   {#if ch.threads?.length}
-    <div class="thread-list ml-4 pl-2 border-l border-[var(--border-hairline)] space-y-0.5"
-      class:related={pointerDrag.hoveredSlug === ch.slug}>
-      {#each ch.threads as th (th.id)}
-        <button type="button" data-sidebar-thread={th.id} data-thread-drop-id={th.id}
-          class:file-target={draggingFiles}
-          ondrop={(event) => dropFiles(event, ch, th.id)}
-          data-channel-drop-id={ch.id} data-drop-label={th.title} aria-current={isChannelActive(ch.slug, th.id) ? 'page' : undefined}
-          onclick={() => { clearChannelSelection(); onSelect({ kind: 'channel', slug: ch.slug, threadId: th.id }); onCloseMobile(); }}
-          class={`w-full h-[26px] px-2 rounded-md text-[12px] flex items-center justify-between gap-2 cursor-pointer ${
-            isChannelActive(ch.slug, th.id)
-              ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
-              : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
-          }`}>
-          <span class="truncate">{th.title}</span>
-          <span class="thread-add"><Icon name="plus" size={14} /></span>
-          {#if th.item_count > 0}<span class="font-mono-meta text-[10.5px]">{th.item_count}</span>{/if}
-        </button>
-      {/each}
+    <div class="thread-list border-l border-[var(--border-hairline)] space-y-0.5"
+      id={`threads-${ch.id}`} inert={folded} class:related={pointerDrag.hoveredSlug === ch.slug}>
+      {#if !folded || threadMotions.has(ch.id)}
+        {#each ch.threads as th (th.id)}
+          <button type="button" data-sidebar-thread={th.id} data-thread-drop-id={th.id}
+            class:file-target={draggingFiles}
+            ondrop={(event) => dropFiles(event, ch, th.id)}
+            data-channel-drop-id={ch.id} data-drop-label={th.title} aria-current={isChannelActive(ch.slug, th.id) ? 'page' : undefined}
+            onclick={() => { clearChannelSelection(); onSelect({ kind: 'channel', slug: ch.slug, threadId: th.id }); onCloseMobile(); }}
+            class={`w-full h-[26px] px-2 rounded-md text-[12px] flex items-center justify-between gap-2 cursor-pointer ${
+              isChannelActive(ch.slug, th.id)
+                ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
+                : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+            }`}>
+            <span class="truncate">{th.title}</span>
+            <span class="thread-add"><Icon name="plus" size={14} /></span>
+            {#if th.item_count > 0}<span class="font-mono-meta text-[10.5px]">{th.item_count}</span>{/if}
+          </button>
+        {/each}
+      {/if}
     </div>
   {/if}
 {/snippet}
@@ -892,6 +1001,7 @@
 
 <aside
   bind:this={rail}
+  onpointerleave={leaveRail}
   inert={mobile && !mobileOpen}
   tabindex="-1"
   role={mobile && mobileOpen ? 'dialog' : undefined}
@@ -899,6 +1009,7 @@
   aria-label="Channels"
   data-wzyrm-part="rail"
   class:dragging={dragging || !!moving}
+  class:threaded={hasThreads}
   style:--sidebar-width={`${prefs.width}px`}
   class={`fixed md:relative inset-y-0 left-0 z-40 shrink-0 w-[240px] md:w-[var(--sidebar-width)] bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] flex flex-col transition-transform duration-150 select-none ${
     mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
@@ -988,8 +1099,8 @@
   <!-- Scrollable navigation -->
   <div data-workspace-rail class="flex-1 overflow-y-auto px-2 pt-1 pb-3 space-y-4"
     use:rovingList={{
-      rows: '.lens-row, .nav-row, [data-sidebar-thread], button[aria-expanded], [data-sidebar-tag]',
-      stops: '.nav-row:has([data-channel-drop-slug]), [data-sidebar-thread]'
+      rows: '.lens-row, .nav-row, .thread-list:not([inert]) > [data-sidebar-thread], button[aria-expanded]:not(.thread-toggle), [data-sidebar-tag]',
+      stops: '.channel-row, .thread-list:not([inert]) > [data-sidebar-thread]'
     }}>
     <nav aria-label="Views" data-wzyrm-part="lenses">
       {#each rows as row, i}
@@ -1190,7 +1301,7 @@
 
       <!-- Categorized channels -->
       {#each channelsByCategory as group (group.cat.id)}
-        {@const folded = group.cat.collapsed && !pointerDrag.revealed?.has(group.cat.id)}
+        {@const folded = categoryFolded(group.cat) && !pointerDrag.revealed?.has(group.cat.id)}
         {@const catTint = normalizeRowTint(group.cat.tint)}
         {@const catMenuTarget = symbolMenu?.kind === 'category' && symbolMenu.id === group.cat.id}
         {@const catUpdated = justUpdatedKey === `category:${group.cat.id}`}
@@ -1209,10 +1320,10 @@
               data-insert={insertion?.id === group.id ? 'after' : undefined}
               ondragover={(e) => reorderTarget(e, group)} ondragleave={leaveChannel}
               ondrop={(e) => reorderTarget(e, group)}
-              onclick={() => onToggleCategory(group.cat)}
+              onclick={() => toggleCategory(group.cat)}
               oncontextmenu={(e) => categoryMenu(e, group.cat)}
             >
-              <span class="cat-chev"><Icon name={folded ? 'chevron-right' : 'chevron-down'} size={11} /></span>
+              <span class="cat-chev"><Icon name="chevron-right" size={12} /></span>
               <span class="cat-symbol"><ChannelSymbol category={group.cat} size={14} /></span>
               <span class="truncate">{group.cat.name}</span>
             </button>
@@ -1448,6 +1559,8 @@
     color: var(--ink-primary);
     font-weight: 500;
   }
+  .nav-row.thread-parent { font-weight: 500; transition: none; }
+  .nav-row.thread-parent .row-symbol { transition-property: transform; }
   .nav-row[data-row-tint]:not(.multi-selected, .drop, .menu-target) {
     background: var(--r-bg);
     color: var(--ink-primary);
@@ -1534,18 +1647,56 @@
     background: var(--r-bg-hover);
     color: var(--ink-primary);
   }
-  .cat-chev {
+  .threaded {
+    --disclosure-width: 24px;
+  }
+  .threaded .destination {
+    padding-left: var(--disclosure-width);
+    gap: 6px;
+  }
+  .threaded .category-btn {
+    padding-left: 0;
+    gap: 0;
+  }
+  .threaded .cat-symbol {
+    width: 16px;
+    margin-right: 6px;
+  }
+  .thread-toggle {
+    position: absolute;
+    inset: 0 auto 0 0;
+    cursor: pointer;
+    border-radius: var(--radius-control);
+  }
+  .cat-chev, .thread-toggle {
     width: 12px;
     height: 12px;
     flex: none;
     display: inline-grid;
     place-items: center;
-    color: var(--ink-faint);
-    transition: color 90ms;
+    color: var(--ink-muted);
   }
-  .category-btn:hover .cat-chev,
-  .category-btn[data-row-tint] .cat-chev {
-    color: var(--ink-secondary);
+  .threaded .cat-chev, .thread-toggle {
+    width: var(--disclosure-width);
+    height: 100%;
+  }
+  .thread-toggle:is(:hover, :focus-visible),
+  .category-btn:is(:hover, :focus-visible) .cat-chev {
+    color: var(--ink-primary);
+  }
+  .thread-toggle[aria-expanded="true"] :global(svg),
+  .category-btn[aria-expanded="true"] .cat-chev :global(svg) {
+    transform: rotate(90deg);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .thread-toggle :global(svg), .cat-chev :global(svg) {
+      transition: transform 120ms ease-out;
+    }
+  }
+  @media (pointer: coarse), (width < 48rem) {
+    .threaded { --disclosure-width: 40px; }
+    .threaded .destination, .threaded .category-btn, .thread-list button { height: 40px; }
+    .threaded .row-menu, .threaded .cat-menu-btn { top: 8px; }
   }
   .cat-symbol {
     width: 14px;
@@ -1660,6 +1811,11 @@
   .merge-trigger:focus-visible, .merge-clear:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
+  }
+  .thread-list:empty { display: none; }
+  .thread-list {
+    margin-left: calc(var(--disclosure-width) + 8px);
+    padding-left: 5px;
   }
   .thread-list.related { border-color: var(--accent); }
   .thread-list.related button { color: var(--ink-primary); background: var(--accent-soft); }

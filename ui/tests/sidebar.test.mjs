@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { channelLabel, displayChannels } from '../src/lib/channels.ts';
 import { parseBodySegments } from '../src/lib/format.ts';
-import { clampSidebarWidth, inlineRename, isUnusedStarter, lensRows, lensTile, moveLens, sidebarPrefs, toggleEntry } from '../src/lib/sidebar.ts';
+import {
+  clampSidebarWidth, inlineRename, isUnusedStarter, lensRows, lensTile, moveLens, pruneThreadFolds,
+  sidebarPrefs, sidebarStorageKey, toggleEntry, trackThreadNavigation
+} from '../src/lib/sidebar.ts';
 
 test('Field tiles show one wide anchor and two rows with stable names and icons', () => {
   const rows = lensRows(sidebarPrefs(null).order);
@@ -69,6 +72,66 @@ test('favorite channels and views keep distinct stable IDs and can be removed in
   assert.deepEqual(normalized.favorites, ['view:42', 'channel:42']);
   assert.deepEqual(toggleEntry(normalized.favorites, 'view:42'), ['channel:42']);
   assert.deepEqual(toggleEntry(['channel:42'], 'channel:42'), []);
+});
+
+test('thread folds round-trip by channel ID in each library alongside existing sidebar choices', () => {
+  const storage = new Map();
+  const read = library => sidebarPrefs(storage.get(sidebarStorageKey(library)));
+  const write = (library, prefs) => storage.set(sidebarStorageKey(library), JSON.stringify(prefs));
+  const initial = { ...read('one'), width: 270, favorites: ['channel:a'], hidden: ['audio'] };
+  write('one', initial);
+  const toggle = id => {
+    const prefs = read('one');
+    write('one', { ...prefs, collapsedChannels: toggleEntry(prefs.collapsedChannels, id) });
+  };
+  toggle('a');
+  toggle('b');
+  assert.deepEqual(read('one').collapsedChannels, ['a', 'b']);
+  assert.deepEqual(read('two').collapsedChannels, []);
+  assert.deepEqual(read(null).collapsedChannels, []);
+  toggle('a');
+  assert.deepEqual(read('one'), { ...initial, collapsedChannels: ['b'] });
+  toggle('b');
+  assert.deepEqual(read('one'), initial);
+});
+
+test('older and malformed preferences cannot invent thread folds', () => {
+  const parse = collapsedChannels => sidebarPrefs(JSON.stringify({ collapsedChannels })).collapsedChannels;
+  for (const bad of [undefined, null, false, 1, 'a', { a: true }]) assert.deepEqual(parse(bad), []);
+  assert.deepEqual(parse(['a', '', 1, null, '   ', [], 'a', 'b']), ['a', 'b']);
+});
+
+test('entering a thread reveals its channel once, including delayed data and history navigation', () => {
+  const enter = trackThreadNavigation();
+  const channel = { id: 'a', threads: [{ id: 'first' }, { id: 'second' }] };
+  let collapsed = ['a', 'b'];
+  function navigate(thread, parent = channel, library = 'one') {
+    if (enter(library, parent, thread)) collapsed = collapsed.filter(id => id !== parent.id);
+    return collapsed;
+  }
+  assert.deepEqual(navigate(null), ['a', 'b']);
+  assert.deepEqual(navigate('first', { ...channel, threads: [] }), ['a', 'b']);
+  assert.deepEqual(navigate('first'), ['b']);
+  collapsed = toggleEntry(collapsed, 'a');
+  assert.deepEqual(navigate('first', { ...channel, name: 'Renamed' }), ['b', 'a']);
+  assert.deepEqual(navigate('second'), ['b']);
+  collapsed = toggleEntry(collapsed, 'a');
+  assert.deepEqual(navigate(null), ['b', 'a']);
+  assert.deepEqual(navigate('second'), ['b']);
+  collapsed = ['a'];
+  assert.deepEqual(navigate('second', channel, 'two'), []);
+});
+
+test('thread folds survive moves and renames and drop deleted or newly empty channels', () => {
+  const channels = new Map([
+    ['a', { name: 'Moved', category_id: 'group', threads: [{ id: 'new' }] }],
+    ['b', { threads: [] }], ['c', {}]
+  ]);
+  const ids = ['a', 'deleted', 'b', 'c'];
+  const next = pruneThreadFolds(ids, channels);
+  assert.deepEqual(next, ['a']);
+  assert.equal(pruneThreadFolds(next, channels), next);
+  assert.deepEqual(ids, ['a', 'deleted', 'b', 'c']);
 });
 
 test('the sidebar starts at 240px and restores only usable desktop widths', () => {

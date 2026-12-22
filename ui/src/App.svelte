@@ -342,6 +342,7 @@
 
   let categories = $state<Category[]>(cached?.categories ?? []);
   let channels = $state<Channel[]>(cached?.channels ?? []);
+  let channelsReady = $state(false);
   let channelRedirects = $state.raw<ChannelRedirects | undefined>(undefined);
   let channelHub = inTauri ? undefined : initialHub;
   const currentChannels = $derived(channelIndex(channels, [], channelRedirects));
@@ -3070,6 +3071,7 @@
         latestSeq = 0;
         pickedCapture = undefined;
         channels = [];
+        channelsReady = false;
         sidebarRef?.closeSymbolMenu();
         channelRedirects = undefined;
         pendingMergeChannels = null;
@@ -3432,6 +3434,7 @@
       if (initial || !trashRequest) scheduleTrashRefresh();
       if (boot.channel_redirects) channelRedirects = boot.channel_redirects;
       replaceChannels(boot.channels, { syncCaches: initial });
+      channelsReady = true;
       if (initial && activeLibraryId) void shelf.syncChannels(currentChannels).catch(() => {});
       if (viewRevision === viewsAtStart) replaceSavedViews(boot.saved_views ?? boot.views ?? []);
       if (initial || routingRules === rulesAtStart) routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
@@ -6570,6 +6573,7 @@
         bind:this={sidebarRef}
         {categories}
         channels={sidebarChannels}
+        {channelsReady}
         onReorder={handleReorder}
         onMergeChannels={(targets) => { pendingMergeChannels = targets; }}
         {draggingFiles}
