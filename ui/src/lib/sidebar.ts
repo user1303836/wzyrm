@@ -24,6 +24,7 @@ export interface SidebarPrefs {
   order: GlobalLens[];
   hidden: GlobalLens[];
   favorites: string[];
+  collapsedChannels: string[];
   width: number;
   showAll: boolean;
 }
@@ -65,6 +66,25 @@ export function toggleEntry<T>(list: T[], value: T) {
   return list.includes(value) ? list.filter((entry) => entry !== value) : [...list, value];
 }
 
+export function pruneThreadFolds(ids: string[], channels: ReadonlyMap<string, Channel>) {
+  const next = ids.filter(id => channels.get(id)?.threads?.length);
+  return next.length === ids.length ? ids : next;
+}
+
+// A refresh of the same thread must respect a subsequent manual collapse.
+export function trackThreadNavigation() {
+  let previous: { library: string | null; channelId: string; threadId: string } | undefined;
+  return (library: string | null, channel: Channel | undefined, threadId?: string | null) => {
+    if (!threadId || !channel?.threads?.some(th => th.id === threadId)) {
+      previous = undefined;
+      return false;
+    }
+    if (previous?.library === library && previous.channelId === channel.id && previous.threadId === threadId) return false;
+    previous = { library, channelId: channel.id, threadId };
+    return true;
+  };
+}
+
 export function moveLens(order: GlobalLens[], lens: GlobalLens, delta: -1 | 1): GlobalLens[] {
   const index = order.indexOf(lens);
   const to = index + delta;
@@ -84,10 +104,14 @@ export function sidebarPrefs(raw: string | null): SidebarPrefs {
   const favorites = Array.isArray(saved.favorites)
     ? [...new Set(saved.favorites.filter((key) => typeof key === 'string' && /^(channel|view):.+/.test(key)))]
     : [];
+  const collapsedChannels = Array.isArray(saved.collapsedChannels)
+    ? [...new Set(saved.collapsedChannels.filter(id => typeof id === 'string' && id.trim()))]
+    : [];
   return {
     order,
     hidden: hidden.length < order.length ? hidden : [],
     favorites,
+    collapsedChannels,
     width: clampSidebarWidth(saved.width ?? sidebarWidth.default),
     showAll: saved.showAll === true
   };

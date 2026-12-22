@@ -22,13 +22,20 @@ export function rovingList(node: HTMLElement, config: string | { rows: string; s
   let observer: MutationObserver | undefined;
   function updateStops() {
     if (typeof config === 'string') return;
-    const rows = Array.from(node.querySelectorAll<HTMLElement>(config.stops));
-    const current = rows.find(row => row.contains(document.activeElement)) ??
-      rows.find(row => row.matches('[aria-current]') || row.querySelector('[aria-current]')) ?? rows[0];
-    for (const row of rows) {
-      for (const button of row.matches('button') ? [row] : row.querySelectorAll('button')) {
-        button.tabIndex = row === current ? 0 : -1;
-      }
+    const stop = `:is(${config.stops})`;
+    const withinStop = `:is(${stop}, ${stop} *)`;
+    const focused = document.activeElement?.closest<HTMLElement>(config.stops);
+    const current = focused && node.contains(focused) ? focused :
+      node.querySelector(`[aria-current]${withinStop}`)?.closest<HTMLElement>(config.stops) ??
+      node.querySelector<HTMLElement>(config.stops);
+    if (!current) return;
+    // Only newly mounted buttons and the previous stop can still be in the tab order.
+    const tabbable = `button:not([tabindex="-1"])${withinStop}`;
+    for (const button of node.querySelectorAll<HTMLButtonElement>(tabbable)) {
+      if (!current.contains(button)) button.tabIndex = -1;
+    }
+    for (const button of current instanceof HTMLButtonElement ? [current] : current.querySelectorAll('button')) {
+      if (button.tabIndex !== 0) button.tabIndex = 0;
     }
   }
   if (typeof config !== 'string') {

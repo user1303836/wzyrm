@@ -44,6 +44,7 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (id.includes('/node_modules/svelte/')) return 'svelte';
+          if (/\/components\/(Sidebar|ContextMenu|DragPreview|PointerDropPalette|ChannelDestPicker)\.svelte$/.test(id)) return 'channels';
           if (/\/components\/(ItemCard|MediaGrid|AudioBrowser|FilesListView|Lightbox)\.svelte$/.test(id)) return 'media';
         }
       }
