@@ -14,7 +14,6 @@
   import { clearFileTypeIconCache } from './lib/fileIcons';
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
   import { canPreviewWithSpace, createSpacePreview } from './lib/lightboxPeek';
-  import TrashView from './components/TrashView.svelte';
   import { nameForm, submitName, unchangedForm, savedViewPatch } from './lib/nameForm';
   import { UndoStack, priorLocation, priorRoute, tabRestore, conditionalDelete, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
@@ -276,7 +275,6 @@
   import { hubLocation, hubPinControl, storageLocation } from './lib/hubPins';
   import { fileActionLabels, postActionLabels } from './lib/actionLabels';
   import MediaGrid from './components/MediaGrid.svelte';
-  import SemanticGrid from './components/SemanticGrid.svelte';
   import AudioBrowser from './components/AudioBrowser.svelte';
   import PersistentAudioDock from './components/PersistentAudioDock.svelte';
   import { audioEngine, sampleEditor } from './lib/audioEngine';
@@ -293,19 +291,16 @@
   import RecentDevices from './components/RecentDevices.svelte';
   import ShareDialog from './components/ShareDialog.svelte';
   import ShelfBar from './components/ShelfBar.svelte';
-  import ShelfWindowView from './components/ShelfWindowView.svelte';
   import AroundTimeDrawer from './components/AroundTimeDrawer.svelte';
   import ThreadDrawer from './components/ThreadDrawer.svelte';
   import PinnedDrawer from './components/PinnedDrawer.svelte';
-  import MergeChannelsModal from './components/MergeChannelsModal.svelte';
+  import type MergeChannelsModal from './components/MergeChannelsModal.svelte';
   import Lightbox from './components/Lightbox.svelte';
   import BackupReminder from './components/BackupReminder.svelte';
   import { setMediaPlatforms } from './lib/mediaPlatforms';
   import type { SettingsTab } from './components/SettingsModal.svelte';
   import StatusStrip from './components/StatusStrip.svelte';
   import SelectionBar from './components/SelectionBar.svelte';
-  import QuickCaptureView from './components/QuickCaptureView.svelte';
-  import FloatBoardView from './components/FloatBoardView.svelte';
 
   const windowMode =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('mode') : null;
@@ -719,6 +714,8 @@
   const panelRequested = $derived(
     isPairRoute ||
       browserNeedsPairing ||
+      trashOpen ||
+      !!pendingMergeChannels ||
       settingsOpen ||
       addDeviceOpen ||
       onboardingOpen ||
@@ -738,6 +735,8 @@
     } catch {
       if (panelRequested) {
         settingsOpen = addDeviceOpen = onboardingOpen = tabDumpModalOpen = false;
+        trashOpen = false;
+        pendingMergeChannels = null;
         dateTarget = null;
         activeTabDumpId = null;
         activeArena = null;
@@ -5749,7 +5748,10 @@
 
   function dismissWorkspace(e: KeyboardEvent) {
     return dismissLayer(e, [
-      pendingMergeChannels && (() => { mergeModalRef?.handleEscape(); }),
+      pendingMergeChannels && (() => {
+        if (mergeModalRef) mergeModalRef.handleEscape();
+        else pendingMergeChannels = null;
+      }),
       pendingDeleteChannel && (() => { if (!deletingChannel) pendingDeleteChannel = null; }),
       tabDumpModalOpen && (() => tabDumpModalOpen = false),
       addDeviceOpen && (() => addDeviceOpen = false),
@@ -6256,7 +6258,6 @@
     const initialHash = location.hash;
     const stopEdgeScroll = installEdgeScroll(isWorkspaceDragActive);
     const stopLongPress = installLongPress();
-    void loadQuickFind();
     const scrollRestoration = history.scrollRestoration;
     history.scrollRestoration = 'manual';
     navigation.reset(history);
@@ -6410,7 +6411,10 @@
         }
       }
       if (typeof requestIdleCallback === 'function') {
-        warmPanels = requestIdleCallback(loadPanels);
+        warmPanels = requestIdleCallback(() => {
+          void loadPanels();
+          if (!QuickFind) void loadQuickFind();
+        });
       }
       if (boot) {
         void refreshMissingBootstrapData(boot);
@@ -6573,15 +6577,21 @@
     </div>
   {/if}
 {:else if windowMode === 'quick-capture'}
-  <QuickCaptureView />
+  {#await import('./components/QuickCaptureView.svelte') then Capture}
+    <Capture.default />
+  {/await}
 {:else if windowMode === 'quick-find'}
   {#await import('./components/QuickFindWindow.svelte') then Finder}
     <Finder.default />
   {/await}
 {:else if windowMode === 'shelf'}
-  <ShelfWindowView />
+  {#await import('./components/ShelfWindowView.svelte') then Shelf}
+    <Shelf.default />
+  {/await}
 {:else if windowMode === 'float'}
-  <FloatBoardView />
+  {#await import('./components/FloatBoardView.svelte') then Board}
+    <Board.default />
+  {/await}
 {:else}
   <div class="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
     class:mac={tauriMac} class:quiet-mode={quietMode} class:quiet-drawer={hiddenDrawer} data-inactive={inactive || undefined} style:--window-zoom={uiZoom}>
@@ -6992,41 +7002,45 @@
             ]}
             style:margin-bottom={actionsHeight ? `${actionsHeight + 20}px` : undefined}>
             {#if semanticView}
-              <SemanticGrid
-                bind:this={semanticRef}
-                data={semanticData}
-                loading={semanticLoading}
-                error={semanticError}
-                unsupported={semanticUnsupported}
-                mode={semanticMode}
-                onModeChange={(next) => { semanticMode = next; }}
-                themeKey={resolvedTheme}
-                {quietMode}
-                activeNavKind={activeNav.kind}
-                selectedItemId={focusedItemId}
-                {selectedIds}
-                {selectedPosts}
-                {selectedAttachments}
-                {storageAvailable}
-                {storageVolumeLabel}
-                onReconnectStorage={handleReconnectStorage}
-                onRetry={() => void loadSemanticGrid()}
-                onSwitchToGrid={() => changeViewMode('grid')}
-                onFocusItem={(item) => { focusedItemId = item?.id ?? null; }}
-                onSelectFiles={selectFiles}
-                onOpenLightbox={openLightbox}
-                onOpenReader={openReader}
-                onInspectItem={(item, attachmentId) => openInspector(item, attachmentId)}
-                onJumpItem={jumpToResult}
-                onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
-                onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
-                onAddToShelf={(item, att) => void keepOnShelf(item, att)}
-                onAddItemsToShelf={(clusterItems) => void keepItemsOnShelf(clusterItems)}
-                onDownloadAttachment={handleDownloadSingleAttachment}
-                onItemContextMenu={(e, item) => openItemContextMenu(e, item, undefined, { inSemanticGrid: true })}
-                onAttachmentContextMenu={(e, att, item) => openAttachmentContextMenu(e, att, item, undefined, { inSemanticGrid: true })}
-                onDragError={(msg) => showToast(msg)}
-              />
+              {#await import('./components/SemanticGrid.svelte') then MapView}
+                <MapView.default
+                  bind:this={semanticRef}
+                  data={semanticData}
+                  loading={semanticLoading}
+                  error={semanticError}
+                  unsupported={semanticUnsupported}
+                  mode={semanticMode}
+                  onModeChange={(next) => { semanticMode = next; }}
+                  themeKey={resolvedTheme}
+                  {quietMode}
+                  activeNavKind={activeNav.kind}
+                  selectedItemId={focusedItemId}
+                  {selectedIds}
+                  {selectedPosts}
+                  {selectedAttachments}
+                  {storageAvailable}
+                  {storageVolumeLabel}
+                  onReconnectStorage={handleReconnectStorage}
+                  onRetry={() => void loadSemanticGrid()}
+                  onSwitchToGrid={() => changeViewMode('grid')}
+                  onFocusItem={(item) => { focusedItemId = item?.id ?? null; }}
+                  onSelectFiles={selectFiles}
+                  onOpenLightbox={openLightbox}
+                  onOpenReader={openReader}
+                  onInspectItem={(item, attachmentId) => openInspector(item, attachmentId)}
+                  onJumpItem={jumpToResult}
+                  onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+                  onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
+                  onAddToShelf={(item, att) => void keepOnShelf(item, att)}
+                  onAddItemsToShelf={(clusterItems) => void keepItemsOnShelf(clusterItems)}
+                  onDownloadAttachment={handleDownloadSingleAttachment}
+                  onItemContextMenu={(e, item) => openItemContextMenu(e, item, undefined, { inSemanticGrid: true })}
+                  onAttachmentContextMenu={(e, att, item) => openAttachmentContextMenu(e, att, item, undefined, { inSemanticGrid: true })}
+                  onDragError={(msg) => showToast(msg)}
+                />
+              {:catch}
+                <div role="alert">Could not load the map. <button type="button" onclick={() => changeViewMode('grid')}>Show Grid</button></div>
+              {/await}
             {:else if loadingFeed && filteredItems.length === 0}
               <div class="h-full flex flex-col items-center justify-center gap-1.5 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed px-6 text-center">
                 <div class="flex items-center gap-2">
@@ -7598,8 +7612,8 @@
     />
   </div>
 
-  {#if trashOpen}
-    <TrashView entries={trashEntries} version={trashVersion} error={trashError} onRefresh={refreshTrash} onRestore={restoreFromTrash}
+  {#if trashOpen && panels}
+    <panels.TrashView entries={trashEntries} version={trashVersion} error={trashError} onRefresh={refreshTrash} onRestore={restoreFromTrash}
       onPurge={permanentlyDelete} onClose={() => { trashOpen = false; trashEntries = null; }} />
   {/if}
 
@@ -7801,8 +7815,8 @@
     />
   {/if}
 
-  {#if pendingMergeChannels}
-    <MergeChannelsModal
+  {#if pendingMergeChannels && panels}
+    <panels.MergeChannelsModal
       bind:this={mergeModalRef}
       sourceChannels={pendingMergeChannels}
       allChannels={channels}
