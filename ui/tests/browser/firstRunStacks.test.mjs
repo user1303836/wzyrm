@@ -503,6 +503,28 @@ test('large grid crops use a sharper source and recover the thumbnail on preview
   assert.match(await img.getAttribute('src'), /\/fixture\/thumb$/);
 });
 
+test('Grid warms thumbnails outside the viewport and sharpens exposed crops after scrolling', async t => {
+  const items = Array.from({ length: 160 }, (_, i) => {
+    const item = image('wide' + i, 'wide' + i, null, '#31675f');
+    Object.assign(item.attachments[0], {
+      width: 2400, height: 600, thumb_url: '/fixture/thumb' + i, preview_url: '/fixture/display' + i
+    });
+    return item;
+  });
+  const page = await grid(t, items, { width: 1380, deviceScaleFactor: 2 });
+  await page.waitForFunction(() => document.querySelector('[data-sheet-cell] img[src*="/fixture/display"]'));
+  const id = await page.locator('[data-wzyrm-part="feed"]').evaluate(el => {
+    const bottom = el.getBoundingClientRect().bottom;
+    const below = [...el.querySelectorAll('[data-sheet-cell] img')].find(img => img.getBoundingClientRect().top > bottom + 200);
+    return below?.closest('[data-attachment-id]').dataset.attachmentId;
+  });
+  assert.ok(id);
+  const target = tile(page, id);
+  assert.match(await target.locator('img').getAttribute('src'), /\/fixture\/thumb/);
+  await target.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await target.locator('img[src*="/fixture/display"]').waitFor();
+});
+
 test('Retina resizing keeps decoded thumbnails until the final crop is ready', { timeout: 15000 }, async t => {
   const item = image('landscape', 'wide', null, '#31675f');
   Object.assign(item.attachments[0], { width: 1800, height: 1000, thumb_url: '/fixture/thumb', preview_url: '/fixture/display' });

@@ -167,7 +167,7 @@
     }
     function update({ id, url, preview }: ImageSource) {
       cancel();
-      // A null preview freezes the mounted bitmap throughout a live resize.
+      // A null preview keeps the mounted bitmap during a resize or fling.
       if (preview === null && current) return;
       if (current === url) return;
       if (!current || !node.complete || !node.naturalWidth) {
@@ -339,6 +339,14 @@
   const windowThreshold = 48;
   const windowed = $derived(!!scrollContainer && sheet.cells.length > windowThreshold);
   const tabStop = $derived(focusedCell ?? sheet.cells[0]);
+  const moving = $derived(!!resizeWindow || (windowed && scrollStep > 0));
+
+  function deferPreview(cell: Rect) {
+    if (moving) return true;
+    if (!windowed) return false;
+    const margin = preferences.size / 2;
+    return cell.y + cell.height < windowTop - margin || cell.y > windowTop + viewportHeight + margin;
+  }
 
   // Keep the full geometry for ranges, marquee and preview order. Only mount nearby cells.
   function visibleCells(cells: typeof sheet.cells) {
@@ -919,7 +927,7 @@
     {@const folded = stack && !frames.has(stack.lead)}
     {@const visual = visualTile(att)}
     {@const thumbnail = thumbnailSource(att)}
-    {@const preview = resizeWindow && thumbnail && unavailableThumbnails[att.id] !== thumbnail
+    {@const preview = thumbnail && unavailableThumbnails[att.id] !== thumbnail && deferPreview(cell)
       ? null : gridPreviewSource(att, cell.width, cell.height, devicePixelRatio.current ?? 1, !!stack && preferences.layout === 'justified')}
     {@const sharp = preview === unavailablePreviews[att.id] ? '' : preview}
     {@const source = sharp || thumbnail}
@@ -1267,7 +1275,7 @@
     pointer-events: none;
   }
   .scrub-track div { height: 100%; transform-origin: left center; background: var(--accent); }
-  .target img { flex: none; }
+  .target > img { position: absolute; inset: 0; }
   .scrub-sprite { object-fit: fill; }
   .sheet[data-layout="justified"] .in-stack .target > img { object-fit: contain; }
   .target .filename { max-width: 92%; font-size: 12px; color: var(--ink-primary); }
