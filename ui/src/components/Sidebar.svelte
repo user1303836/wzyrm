@@ -11,6 +11,7 @@
     type ContextMenuEntry
   } from '../lib/contextMenu';
   import { nameForm, submitName, unchangedForm } from '../lib/nameForm';
+  import { dismissLayer } from '../lib/layerStack';
   import { navHash } from '../lib/navHistory';
   import { channelLabel } from '../lib/channels';
   import { isMergeableChannel, pruneChannelSelection, updateChannelSelection } from '../lib/channelMerge';
@@ -236,7 +237,7 @@
   let revealedCategory = $state<string | null>(null);
   let configuring = $state(false);
   let configureButton: HTMLButtonElement;
-  let resizing = $state<{ id: number; x: number; start: number; width: number } | null>(null);
+  let resizing = $state<{ id: number; handle: HTMLElement; key: string; x: number; start: number; width: number } | null>(null);
   const width = $derived(resizing?.width ?? prefs.width);
   const recentKey = $derived(recentSymbolsStorageKey(libraryId));
 
@@ -313,27 +314,48 @@
   }
 
   function startResize(e: PointerEvent & { currentTarget: HTMLElement }) {
-    if (e.button !== 0 || !e.isPrimary) return;
+    // Leaving pointer focus here would turn on :focus-visible at the next keypress.
+    e.preventDefault();
+    e.currentTarget.blur();
+    if (e.button !== 0 || !e.isPrimary) return finishResize();
     e.currentTarget.setPointerCapture(e.pointerId);
-    resizing = { id: e.pointerId, x: e.clientX, start: width, width };
+    resizing = { id: e.pointerId, handle: e.currentTarget, key: storageKey, x: e.clientX, start: width, width };
   }
 
   function resize(e: PointerEvent) {
     if (resizing?.id !== e.pointerId) return;
+    if (e.buttons !== 1) {
+      // A second mouse button dispatches pointermove instead of pointerdown.
+      e.preventDefault();
+      return finishResize();
+    }
     resizing.width = clampSidebarWidth(resizing.start + e.clientX - resizing.x);
   }
 
   function finishResize(e?: PointerEvent) {
-    if (!resizing || (e && resizing.id !== e.pointerId)) return;
-    if (width !== prefs.width) save({ width });
+    const drag = resizing;
+    if (!drag || (e && drag.id !== e.pointerId)) return;
+    if (e?.type === 'pointerup' && e.button === 0 && drag.width !== prefs.width) save({ width: drag.width });
     resizing = null;
+    if (drag.handle.hasPointerCapture(drag.id)) drag.handle.releasePointerCapture(drag.id);
   }
+
+  $effect(() => {
+    if (!resizing) return;
+    if (mobile || collapsed || storageKey !== resizing.key) return finishResize();
+    const events = new AbortController();
+    const options = { capture: true, signal: events.signal };
+    window.addEventListener('keydown', e => dismissLayer(e, [finishResize]), options);
+    window.addEventListener('contextmenu', e => { e.preventDefault(); finishResize(); }, options);
+    return () => events.abort();
+  });
 
   function resetWidth() {
     save({ width: sidebarWidth.default });
   }
 
-  function resizeKey(e: KeyboardEvent) {
+  function resizeKey(e: KeyboardEvent & { currentTarget: HTMLElement }) {
+    if (dismissLayer(e, [() => e.currentTarget.blur()])) return;
     let width = prefs.width;
     if (e.key === 'ArrowLeft') width -= 8;
     else if (e.key === 'ArrowRight') width += 8;
@@ -1019,7 +1041,9 @@
     <div class="resize" class:resizing={!!resizing} role="slider" aria-label="Sidebar width" tabindex="0"
       aria-orientation="horizontal" aria-valuemin={sidebarWidth.min} aria-valuemax={sidebarWidth.max}
       aria-valuenow={width} aria-valuetext={`${width} pixels`}
-      onpointerdown={startResize} onpointermove={resize} onlostpointercapture={finishResize}
+      onpointerdown={startResize} onpointermove={resize} onpointerup={finishResize}
+      onpointercancel={finishResize} onlostpointercapture={finishResize}
+      oncontextmenu={(e) => e.preventDefault()}
       title="Drag to resize. Double-click or press Enter to reset."
       ondblclick={resetWidth} onkeydown={resizeKey}></div>
   {/if}
@@ -1464,13 +1488,14 @@
     touch-action: none;
     z-index: 1;
   }
-  .resize:hover, .resize.resizing { background: var(--border-strong); }
-  @supports selector(:has(*)) {
-    .resize:hover, .resize.resizing { background: transparent; }
-    aside:has(> .resize:is(:hover, .resizing)) { border-right-color: var(--border-strong); }
-    aside:has(> .resize.resizing) { box-shadow: inset -1px 0 var(--border-strong); }
+  .resize:is(:hover, .resizing, :focus-visible)::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 50%;
+    border-left: 1px solid var(--border-strong);
   }
-  .resize:focus-visible { background: var(--accent); }
+  .resize:focus-visible { outline: none !important; color: var(--accent); }
+  .resize:focus-visible::before { border-color: currentColor; }
   nav, .lens-row {
     display: grid;
     gap: 5px;
