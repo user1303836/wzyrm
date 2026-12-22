@@ -144,6 +144,31 @@ func TestTagThreeOfNineAttachments(t *testing.T) {
 	}
 }
 
+func TestListTagsCountsEachLiveParentOnceAcrossFilesAndPosts(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	files := []CreateAttachmentInput{{Kind: "file", Filename: "a"}, {Kind: "file", Filename: "b"}}
+	post := recallPost(t, d, CreateItemInput{Tags: []string{"pick"}, Attachments: files})
+	other := recallPost(t, d, CreateItemInput{Attachments: files})
+	ids := []string{post.Attachments[0].ID, other.Attachments[0].ID, other.Attachments[1].ID}
+	if _, _, err := d.BatchModifyAttachmentTags(ctx, ids, []string{"pick", "review"}, nil, "manual", "test"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(review int) {
+		t.Helper()
+		tags, err := d.ListTags(ctx)
+		if err != nil || len(tags) != 2 || tags[0].Name != "pick" || tags[0].Count != 2 ||
+			tags[1].Name != "review" || tags[1].Count != review {
+			t.Fatalf("unexpected live tag counts: %+v, %v", tags, err)
+		}
+	}
+	check(2)
+	if _, _, err := d.DeleteAttachment(ctx, ids[0], "test"); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+}
+
 func TestAttachmentTagSearchIntersectsBeforePaging(t *testing.T) {
 	ctx := t.Context()
 	d := openTestDB(t)

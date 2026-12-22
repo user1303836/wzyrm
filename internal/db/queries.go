@@ -3584,18 +3584,28 @@ func matchSingleTag(items []model.Item, name string) {
 }
 
 func (d *DB) ListTags(ctx context.Context) ([]model.Tag, error) {
-	// Scan assignments sequentially and probe live IDs without loading item bodies.
+	// The item index already has one row per (tag, post). Only file tags need
+	// deduplication, and a tag on the parent takes precedence over its files.
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT t.id, t.name, counts.cnt
+		SELECT t.id, t.name, SUM(counts.cnt) AS total
 		FROM (
-			SELECT it.tag_id, COUNT(DISTINCT it.item_id) AS cnt
-			FROM (`+tagAssignments+`) it
+			SELECT it.tag_id, COUNT(*) AS cnt
+			FROM item_tags it INDEXED BY idx_item_tags_tag_item
 			CROSS JOIN items i INDEXED BY idx_items_active_date
 			WHERE i.id = it.item_id AND i.deleted_at IS NULL
 			GROUP BY it.tag_id
+			UNION ALL
+			SELECT at.tag_id, COUNT(DISTINCT a.item_id)
+			FROM attachment_tags at NOT INDEXED
+			CROSS JOIN attachments a ON a.id = at.attachment_id AND a.deleted_at IS NULL
+			LEFT JOIN item_tags it ON it.item_id = a.item_id AND it.tag_id = at.tag_id
+			CROSS JOIN items i INDEXED BY idx_items_active_date
+			WHERE i.id = a.item_id AND i.deleted_at IS NULL AND it.item_id IS NULL
+			GROUP BY at.tag_id
 		) counts
 		JOIN tags t ON t.id = counts.tag_id
-		ORDER BY counts.cnt DESC, t.name ASC
+		GROUP BY t.id
+		ORDER BY total DESC, t.name ASC
 	`)
 	if err != nil {
 		return nil, err
