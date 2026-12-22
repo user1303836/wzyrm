@@ -197,7 +197,7 @@
   });
   const visibleCells = $derived(
     viewport.width ? visibleCellsForViewport(cells, metrics, camera, viewport, {
-      overscanPx: 260,
+      overscanPx: 128,
       pinnedIds: pinnedCellIds
     }) : []
   );
@@ -248,6 +248,7 @@
     if (animRaf) {
       cancelAnimationFrame(animRaf);
       animRaf = 0;
+      sharpen();
     }
     animTarget = null;
   }
@@ -273,6 +274,8 @@
     const startAt = performance.now();
     const duration = 140;
     animTarget = target;
+    // A zoom-out already knows the final detail level before new rows appear.
+    if (target.scale < start.scale) layoutScale = target.scale;
     const step = (now: number) => {
       const t = Math.max(0, Math.min(1, (now - startAt) / duration));
       const ease = 1 - (1 - t) ** 3;

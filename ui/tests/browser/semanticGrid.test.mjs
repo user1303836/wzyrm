@@ -522,6 +522,32 @@ test('wheel zoom updates the map immediately and lays out crisp cells once the g
   assert.ok(Math.abs(end - zoom.sizes.at(-1)) <= 1);
 });
 
+test('a pan can interrupt Fit before its first frame without leaving the map scaled', async t => {
+  const page = await openApp(t);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('.view-switch [data-view-mode="semantic"]').click();
+  await page.locator('[data-semantic-cell]').first().waitFor();
+  const stage = page.locator('.sg-viewport');
+  const zoom = await stage.evaluate(async el => {
+    const world = el.querySelector('.sg-world');
+    const start = world.offsetWidth;
+    document.querySelector('[data-semantic-zoom="in"]').click();
+    await Promise.resolve();
+    return { start, width: world.offsetWidth, scale: new DOMMatrix(getComputedStyle(world).transform).a };
+  });
+  assert.ok(zoom.width > zoom.start);
+  assert.equal(zoom.scale, 1);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const interrupted = await stage.evaluate(async el => {
+    const world = el.querySelector('.sg-world');
+    document.querySelector('[data-semantic-zoom="reset"]').click();
+    el.dispatchEvent(new WheelEvent('wheel', { deltaX: 20, bubbles: true, cancelable: true }));
+    await new Promise(requestAnimationFrame);
+    return { width: world.offsetWidth, scale: new DOMMatrix(getComputedStyle(world).transform).a };
+  });
+  assert.deepEqual(interrupted, { width: zoom.width, scale: 1 });
+});
+
 test('edge selections stay in the exposed map through every zoom stop, with lines behind the cells', async t => {
   for (const width of [1024, 1280]) {
     const page = await openApp(t, { width, height: 800, theme: 'dark' });
