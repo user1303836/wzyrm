@@ -23,7 +23,7 @@ const photo = async (page, name) => {
 
 function post(id, body, day = 13) {
   return {
-    id, body, channel_id: 'general', channel_slug: 'general', tags: [], attachments: [],
+    id, seq: 1, body, channel_id: 'general', channel_slug: 'general', tags: [], attachments: [],
     author_kind: 'user', source_device: 'Desktop', created_at: `2026-12-${day}T12:30:00Z`
   };
 }
@@ -117,8 +117,9 @@ async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, vi
       return reply({ attachment, metadata: attachment?.metadata, location: {} });
     }
     if (request.method() === 'DELETE' && path.includes('/attachments/')) {
-      const id = path.split('/').at(-1);
+      const [, id, seq] = path.match(/\/attachments\/([^/]+)\/at\/(\d+)$/);
       const item = items.find(item => item.attachments.some(file => file.id === id));
+      if (item.seq !== Number(seq)) return route.fulfill({ status: 409 });
       item.attachments = item.attachments.filter(file => file.id !== id);
       if (!item.attachments.length) items.splice(items.indexOf(item), 1);
       return reply({ item_id: item.id, item_deleted: !item.attachments.length, item });

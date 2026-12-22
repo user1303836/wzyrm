@@ -5903,10 +5903,13 @@
     }
 
     const inInspector = e.target instanceof Element && e.target.closest('[data-wzyrm-part="inspector-drawer"]');
-    const previewKey = !drawerRow && !assigned && e.key === ' ' && !e.shiftKey && canPreviewWithSpace(e.target) && canPreviewWithSpace(document.activeElement);
+    const space = !drawerRow && !assigned && e.key === ' ' && !e.shiftKey;
+    const hover = space && pointToPreview && !inInspector && !threadItem
+      ? feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:hover') : null;
+    const previewKey = space && ((canPreviewWithSpace(e.target) && canPreviewWithSpace(document.activeElement)) ||
+      (hover && e.target === document.activeElement && document.activeElement?.matches('[data-lens][aria-current]')));
     const tile = previewKey && !inInspector && !threadItem && feedViewportEl
-      ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus') ||
-        (pointToPreview ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover') : null)
+      ? feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus') || hover
       : null;
     if (!assigned && browseRef && !tile?.matches('[data-file-row]') && !modalActive && !e.altKey && !e.metaKey && !e.ctrlKey && e.target instanceof HTMLElement &&
         (!editing || e.target.matches('[data-file-row] input[type="checkbox"]'))) {
