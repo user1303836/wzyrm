@@ -154,9 +154,11 @@
     return `${resolved}${sep}retry=${n}`;
   }
 
-  type ImageSource = { id: string; url: string; preview: string | null };
+  type ImageSource = { key: string; id: string; url: string; preview: string | null };
 
   function gridImage(node: HTMLImageElement, initial: ImageSource) {
+    // A reversal can expose the same new row twice before the window settles.
+    resizeWindow?.add(initial.key);
     let pending: HTMLImageElement | undefined;
     let current = '';
     function cancel() {
@@ -421,16 +423,18 @@
     width = canvas.getBoundingClientRect().width;
     const observer = new ResizeObserver(entries => {
       let available = width;
+      let height = viewportHeight;
       for (const entry of entries) {
         if (entry.target === canvas) available = entry.contentRect.width;
-        else viewportHeight = entry.contentRect.height - tools;
+        else height = entry.contentRect.height - tools;
       }
       if (scrubId) canvasLeft = canvas.getBoundingClientRect().left;
       if (drag) {
         measureMarquee(viewport, canvas.getBoundingClientRect());
         scheduleMarquee();
       }
-      if (available > 0 && width !== available) reflow(available);
+      // Anchor and retain the rows from the previous viewport before changing either dimension.
+      if (available > 0 && (width !== available || height !== viewportHeight)) reflow(available, height);
     });
     observer.observe(canvas);
     observer.observe(viewport);
@@ -445,9 +449,9 @@
   // Re-picking the center on every input would follow a different photo at each column break.
   let lock: { key: string; offset: number; scrollTop: number } | undefined;
 
-  function reflow(available: number, next?: SheetPreferences) {
+  function reflow(available: number, height: number, next?: SheetPreferences) {
     const viewport = scrollContainer;
-    if (width !== available || (next && next.size !== preferences.size)) {
+    if (width !== available || height !== viewportHeight || (next && next.size !== preferences.size)) {
       // Keep the starting rows alive if the drag reverses across a column break.
       resizeWindow ??= new Set(windowed ? visibleCells(sheet.cells).map(cell => cell.tile.key) : []);
       clearTimeout(resizeEnd);
@@ -459,6 +463,7 @@
       lock = anchor ? { key: anchor.tile.key, offset: anchor.y + anchor.height / 2 - scrollTop, scrollTop }
         : { key: '', offset: 0, scrollTop };
     }
+    viewportHeight = height;
     width = available;
     if (next) onPreferences(next);
     const current = lock;
@@ -483,7 +488,7 @@
       || (stacking && change.groupByDate !== undefined);
     if (change.stackDuplicates === false || change.groupByDate !== undefined) expanded = new Set();
     extension = undefined;
-    reflow(width, { ...preferences, ...change });
+    reflow(width, viewportHeight, { ...preferences, ...change });
   }
 
   async function toggleStack(stack: ImageStack) {
@@ -967,7 +972,7 @@
           onclick={(e) => handleMediaClick(e, att, tile.item, stack)}>
           {#if visual}
             {#if source && unavailableThumbnails[att.id] !== source}
-              <img use:gridImage={{ id: att.id, url: mediaUrlFor(source, att.id), preview: sharp }} class:svg-mat={isSvgImage(att)}
+              <img use:gridImage={{ key: tile.key, id: att.id, url: mediaUrlFor(source, att.id), preview: sharp }} class:svg-mat={isSvgImage(att)}
                 alt={att.metadata?.alt_text || att.filename} loading={windowed ? 'eager' : 'lazy'} decoding="async" draggable="false"
                 onerror={(e) => {
                   if (thumbnail && e.currentTarget.getAttribute('src') !== mediaUrlFor(thumbnail, att.id)) unavailablePreviews[att.id] = att.preview_url || att.content_url;

@@ -533,6 +533,30 @@ test('Retina resizing keeps decoded thumbnails until the final crop is ready', {
   await img.evaluate(el => el.decode());
 });
 
+test('reversing a size drag keeps newly exposed grid images mounted until it settles', async t => {
+  const items = Array.from({ length: 200 }, (_, i) => image('shot' + i, 'blob' + i, null, '#31675f'));
+  const page = await grid(t, items, { width: 1380 });
+  const slider = page.getByRole('slider', { name: 'Thumbnail size' });
+  const kept = await slider.evaluate(async el => {
+    const images = () => [...document.querySelectorAll('[data-sheet-cell] img')];
+    const change = async size => {
+      el.value = size;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      await Promise.resolve();
+    };
+    const start = new Set(images());
+    await change(el.min);
+    const exposed = images().filter(img => !start.has(img));
+    await change(el.max);
+    await change(el.min);
+    await change(el.max);
+    return { exposed: exposed.length, detached: exposed.filter(img => !img.isConnected).length, total: images().length };
+  });
+  assert.ok(kept.exposed > 0);
+  assert.equal(kept.detached, 0);
+  await page.waitForFunction(total => document.querySelectorAll('[data-sheet-cell] img').length < total, kept.total);
+});
+
 test('changing columns keeps the same virtual rows around a deep scroll anchor', async t => {
   const items = Array.from({ length: 500 }, (_, i) => image('slide' + i, 'slide' + i, null, '#31675f'));
   const page = await grid(t, items, { width: 1380, deviceScaleFactor: 2 });
