@@ -560,7 +560,14 @@ test('external drops target the compact channel or its visible thread, leaving t
   const input = page.locator('main textarea');
   const target = channel(page, 'print');
   await input.fill('Current draft');
-  await target.press('ArrowLeft');
+  await target.focus();
+  // Shrinking the sidebar can dispatch pointerleave after focus has already moved.
+  await sidebar(page).evaluate(el => el.dispatchEvent(new PointerEvent('pointerleave', {
+    pointerType: 'mouse', relatedTarget: document.querySelector('main')
+  })));
+  assert.ok(await target.evaluate(el => el === document.activeElement));
+  await page.keyboard.press('ArrowLeft');
+  await page.locator('[data-sidebar-thread]').waitFor({ state: 'detached' });
   const session = await page.context().newCDPSession(page);
   const footer = button(sidebar(page), 'Settings');
   const pinned = await footer.boundingBox();

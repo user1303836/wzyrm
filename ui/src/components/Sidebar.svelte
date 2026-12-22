@@ -798,12 +798,18 @@
     return activeNav.kind === 'lens' && activeNav.lens === l;
   }
 
+  let pressedButton: HTMLButtonElement | null = null;
+  function rememberPress(e: PointerEvent) {
+    pressedButton = e.pointerType === 'mouse' && e.button === 0 && e.target instanceof Element
+      ? e.target.closest('button') : null;
+  }
+
   function leaveRail(e: PointerEvent) {
-    // Space should peek at a hovered file after a pointer click, but still activate keyboard focus.
-    const focused = document.activeElement;
-    if (e.pointerType === 'mouse' && e.relatedTarget instanceof Element && focused instanceof HTMLButtonElement &&
-        rail.contains(focused) && !focused.matches(':focus-visible') &&
-        (compact || focused.matches('[data-lens], .thread-toggle'))) focused.blur();
+    // Free Space for preview only on the clicked button. A resize can fire pointerleave after focus moves.
+    const button = pressedButton;
+    pressedButton = null;
+    if (e.pointerType === 'mouse' && e.relatedTarget instanceof Element && button && button === document.activeElement &&
+        !button.matches(':focus-visible') && (compact || button.matches('[data-lens], .thread-toggle'))) button.blur();
   }
 
   function lensKey(e: KeyboardEvent, row: number, column: number) {
@@ -1175,6 +1181,8 @@
 
 <aside
   bind:this={rail}
+  onpointerdowncapture={rememberPress}
+  onfocusout={(e) => { if (e.target === pressedButton) pressedButton = null; }}
   onpointerleave={leaveRail}
   inert={mobile && !mobileOpen}
   tabindex="-1"
