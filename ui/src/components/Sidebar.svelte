@@ -220,7 +220,8 @@
   let prefs = $state.raw(sidebarPrefs(null));
   let configuring = $state(false);
   let configureButton: HTMLButtonElement;
-  let resizing = $state<{ id: number; x: number; width: number } | null>(null);
+  let resizing = $state<{ id: number; x: number; start: number; width: number } | null>(null);
+  const width = $derived(resizing?.width ?? prefs.width);
   const storageKey = $derived(sidebarStorageKey(libraryId));
   const recentKey = $derived(recentSymbolsStorageKey(libraryId));
 
@@ -261,19 +262,18 @@
   function startResize(e: PointerEvent & { currentTarget: HTMLElement }) {
     if (e.button !== 0 || !e.isPrimary) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    resizing = { id: e.pointerId, x: e.clientX, width: prefs.width };
+    resizing = { id: e.pointerId, x: e.clientX, start: width, width };
   }
 
   function resize(e: PointerEvent) {
     if (resizing?.id !== e.pointerId) return;
-    const width = clampSidebarWidth(resizing.width + e.clientX - resizing.x);
-    if (width !== prefs.width) prefs = { ...prefs, width };
+    resizing.width = clampSidebarWidth(resizing.start + e.clientX - resizing.x);
   }
 
   function finishResize(e?: PointerEvent) {
     if (!resizing || (e && resizing.id !== e.pointerId)) return;
+    if (width !== prefs.width) save({ width });
     resizing = null;
-    save({ width: prefs.width });
   }
 
   function resetWidth() {
@@ -899,15 +899,15 @@
   aria-label="Channels"
   data-wzyrm-part="rail"
   class:dragging={dragging || !!moving}
-  style:--sidebar-width={`${prefs.width}px`}
-  class={`fixed md:relative inset-y-0 left-0 z-40 shrink-0 w-[240px] md:w-[var(--sidebar-width)] bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] flex flex-col transition-transform duration-150 select-none ${
-    mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
-  } ${collapsed ? 'md:hidden' : ''}`}
+  style:width={`${mobile ? 240 : width}px`}
+  class={`fixed md:relative inset-y-0 left-0 z-40 shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] flex-col select-none ${
+    mobileOpen ? 'flex' : 'hidden'
+  } ${collapsed ? 'md:hidden' : 'md:flex'}`}
 >
   {#if !mobile}
     <div class="resize" class:resizing={!!resizing} role="slider" aria-label="Sidebar width" tabindex="0"
       aria-orientation="horizontal" aria-valuemin={sidebarWidth.min} aria-valuemax={sidebarWidth.max}
-      aria-valuenow={prefs.width} aria-valuetext={`${prefs.width} pixels`}
+      aria-valuenow={width} aria-valuetext={`${width} pixels`}
       onpointerdown={startResize} onpointermove={resize} onlostpointercapture={finishResize}
       title="Drag to resize. Double-click or press Enter to reset."
       ondblclick={resetWidth} onkeydown={resizeKey}></div>
@@ -1338,6 +1338,13 @@
 />
 
 <style>
+  @media (width < 48rem) and (prefers-reduced-motion: no-preference) {
+    aside[role="dialog"] { animation: open-channels 100ms ease-out; }
+  }
+  @keyframes open-channels {
+    from { transform: translateX(-12px); }
+  }
+
   .resize {
     position: absolute;
     inset: 0 -2px 0 auto;

@@ -151,6 +151,24 @@ test('window-edge panels keep the focus ring on controls across all themes', asy
   await opener.and(page.locator(':focus')).waitFor();
 });
 
+test('crossing the sidebar breakpoint never slides desktop channels into place', async t => {
+  const page = await openPage(t);
+  const rail = page.locator('[data-wzyrm-part="rail"]');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 740, height: 720 });
+  await page.getByRole('button', { name: 'Open channels' }).waitFor();
+  assert.equal(await rail.evaluate(el => el.getAnimations().length), 0);
+  await page.setViewportSize({ width: 800, height: 720 });
+  await page.getByRole('slider', { name: 'Sidebar width' }).waitFor();
+  assert.deepEqual(await rail.evaluate(el => [el.getBoundingClientRect().left, el.getAnimations().length]), [0, 0]);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 740, height: 720 });
+  await page.getByRole('button', { name: 'Open channels' }).press('Enter');
+  await rail.locator('button:focus').waitFor();
+  assert.deepEqual(await rail.evaluate(el => [el.getBoundingClientRect().left, el.getAnimations().length]), [0, 0]);
+});
+
 test('mobile channel sidebar shields composer shortcuts and paste at touch and desktop widths', async t => {
   for (const width of [390, 720]) {
     const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: width === 390 });
