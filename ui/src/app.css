@@ -641,6 +641,10 @@ dialog:focus, dialog:focus-visible,
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-toolbar);
 }
+[data-compact] > .shortcut-tip {
+  max-width: min(320px, 100vw - var(--utility-width) - 10px);
+  overflow-wrap: anywhere;
+}
 kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
   padding: 0 4px;
   border: 0;
@@ -819,7 +823,10 @@ kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
 
 .mac .main-header { padding-left: var(--traffic-light-inset); }
 @media (width >= 48rem) {
-  .mac .with-sidebar .main-header { padding-left: 16px; }
+  .mac [data-wzyrm-part="rail"][data-compact] ~ .with-sidebar {
+    --rail-inset: calc(var(--traffic-light-inset) - var(--utility-width));
+  }
+  .mac .with-sidebar [data-wzyrm-part="header"] { padding-left: max(16px, var(--rail-inset, 0px)); }
 }
 
 .header-button, .filter-row button {
@@ -952,7 +959,7 @@ svg[data-icon="play"] { margin-left: 0; }
   }
   .mac .workspace-drawer .workspace-header { padding-left: var(--traffic-light-inset); }
   @media (width >= 48rem) {
-    .mac .with-sidebar .workspace-drawer .workspace-header { padding-left: 14px; }
+    .mac .with-sidebar .workspace-drawer .workspace-header { padding-left: max(14px, var(--rail-inset, 0px)); }
   }
 }
 

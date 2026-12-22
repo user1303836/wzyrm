@@ -11,13 +11,15 @@
     type ContextMenuEntry
   } from '../lib/contextMenu';
   import { nameForm, submitName, unchangedForm } from '../lib/nameForm';
+  import { dismissLayer } from '../lib/layerStack';
   import { navHash } from '../lib/navHistory';
   import { channelLabel } from '../lib/channels';
   import { isMergeableChannel, pruneChannelSelection, updateChannelSelection } from '../lib/channelMerge';
   import { dropChannel, stepChannel, type ChannelGroup, type ChannelMove } from '../lib/channelOrder';
   import {
     clampSidebarWidth, inlineRename, isUnusedStarter, lenses, lensRows, lensTile, moveLens, pruneThreadFolds,
-    sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, trackThreadNavigation, type SidebarPrefs
+    sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, trackSidebarResize, trackThreadNavigation,
+    type SidebarPrefs, type SidebarSize
   } from '../lib/sidebar';
   import {
     loadRecentSymbols,
@@ -226,6 +228,16 @@
     categoryForm = undefined;
   }
 
+  const editor = $derived(renaming ? ('slug' in renaming ? 'Rename channel' : 'Rename category')
+    : editingView ? 'Edit saved view' : channelForm ? 'New channel' : categoryForm ? 'New category' : null);
+
+  function cancelEditor() {
+    if (renaming) renaming = null;
+    else if (editingView) editingView = null;
+    else if (channelForm) cancelChannel();
+    else cancelCategory();
+  }
+
   const storageKey = $derived(sidebarStorageKey(libraryId));
   let prefs = $derived(readPrefs(storageKey));
   const { order, hidden, favorites: favoriteKeys, showAll, collapsedChannels } = $derived(prefs);
@@ -235,9 +247,12 @@
   const threadMotions = new SvelteMap<string, Animation>();
   let revealedCategory = $state<string | null>(null);
   let configuring = $state(false);
-  let configureButton: HTMLButtonElement;
-  let resizing = $state<{ id: number; x: number; start: number; width: number } | null>(null);
+  let configureButton = $state<HTMLButtonElement>();
+  let resizing = $state<SidebarSize & {
+    id: number; handle: HTMLElement; key: string; offset: number; move: ReturnType<typeof trackSidebarResize>;
+  } | null>(null);
   const width = $derived(resizing?.width ?? prefs.width);
+  const compact = $derived(!mobile && (resizing?.compact ?? prefs.compact));
   const recentKey = $derived(recentSymbolsStorageKey(libraryId));
 
   $effect(() => {
@@ -246,10 +261,17 @@
     recentSymbols = loadRecentSymbols(libraryId);
     function sync(event: StorageEvent) {
       if (event.key === key) {
+        finishResize();
         prefs = sidebarPrefs(event.newValue);
+        if (compact) configuring = false;
         const id = document.activeElement?.closest<HTMLElement>('[data-sidebar-thread]')?.dataset.channelDropId;
         if (id && foldedChannels.has(id)) {
-          rail.querySelector<HTMLButtonElement>(`[aria-controls="threads-${CSS.escape(id)}"]`)?.focus();
+          void tick().then(() => {
+            const disclosure = rail?.querySelector<HTMLButtonElement>(`[aria-controls="threads-${CSS.escape(id)}"]`);
+            const channel = channelById.get(id);
+            if (disclosure) focusNearest(disclosure);
+            else if (channel) focusChannel(channel.slug);
+          });
         }
       }
       if (event.key === rKey) recentSymbols = parseRecentSymbols(event.newValue);
@@ -298,6 +320,14 @@
     };
   }
 
+  function threadAction(ch: Channel): ContextMenuAction {
+    const folded = foldedChannels.has(ch.id);
+    return {
+      kind: 'action', id: 'toggle-threads', label: folded ? 'Expand threads' : 'Collapse threads',
+      icon: folded ? 'chevron-right' : 'chevron-down', onSelect: () => toggleThreads(ch.id)
+    };
+  }
+
   function categoryFolded(cat: Category) {
     return cat.collapsed && cat.id !== revealedCategory;
   }
@@ -308,41 +338,80 @@
   }
 
   function positionSettings(dialog: HTMLDialogElement) {
+    if (!configureButton) return;
     const rect = configureButton.getBoundingClientRect();
     dialog.style.top = `${Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - dialog.offsetHeight - 8))}px`;
   }
 
   function startResize(e: PointerEvent & { currentTarget: HTMLElement }) {
-    if (e.button !== 0 || !e.isPrimary) return;
+    // Leaving pointer focus here would turn on :focus-visible at the next keypress.
+    e.preventDefault();
+    e.currentTarget.blur();
+    if (e.button !== 0 || !e.isPrimary) return finishResize();
     e.currentTarget.setPointerCapture(e.pointerId);
-    resizing = { id: e.pointerId, x: e.clientX, start: width, width };
+    resizing = {
+      id: e.pointerId, handle: e.currentTarget, key: storageKey, width, compact,
+      offset: compact ? 0 : width - e.clientX, move: trackSidebarResize({ width, compact })
+    };
   }
 
   function resize(e: PointerEvent) {
     if (resizing?.id !== e.pointerId) return;
-    resizing.width = clampSidebarWidth(resizing.start + e.clientX - resizing.x);
+    if (e.buttons !== 1) {
+      // A second mouse button dispatches pointermove instead of pointerdown.
+      e.preventDefault();
+      return finishResize();
+    }
+    Object.assign(resizing, resizing.move(e.clientX + resizing.offset));
   }
 
   function finishResize(e?: PointerEvent) {
-    if (!resizing || (e && resizing.id !== e.pointerId)) return;
-    if (width !== prefs.width) save({ width });
+    const drag = resizing;
+    if (!drag || (e && drag.id !== e.pointerId)) return;
+    if (e?.type === 'pointerup' && e.button === 0) {
+      const size = drag.move(e.clientX + drag.offset);
+      if (size.width !== prefs.width || size.compact !== prefs.compact) save(size);
+    }
     resizing = null;
+    if (drag.handle.hasPointerCapture(drag.id)) drag.handle.releasePointerCapture(drag.id);
   }
 
-  function resetWidth() {
-    save({ width: sidebarWidth.default });
+  $effect(() => {
+    if (!resizing) return;
+    if (mobile || collapsed || storageKey !== resizing.key) return finishResize();
+    const events = new AbortController();
+    const options = { capture: true, signal: events.signal };
+    window.addEventListener('keydown', e => dismissLayer(e, [finishResize]), options);
+    window.addEventListener('contextmenu', e => { e.preventDefault(); finishResize(); }, options);
+    return () => events.abort();
+  });
+
+  function setCompact(value: boolean, event?: MouseEvent) {
+    configuring = false;
+    save({ compact: value });
+    if (event?.detail === 0) void tick().then(() => configureButton?.focus({ preventScroll: true }));
   }
 
-  function resizeKey(e: KeyboardEvent) {
+  function railTip(label: string, count?: number) {
+    if (compact) return count ? `${label} (${count.toLocaleString()})` : label;
+  }
+
+  function resizeKey(e: KeyboardEvent & { currentTarget: HTMLElement }) {
+    if (dismissLayer(e, [() => e.currentTarget.blur()])) return;
     let width = prefs.width;
+    if (e.key === 'ArrowLeft' && (compact || width === sidebarWidth.min)) {
+      e.preventDefault();
+      if (!compact) setCompact(true);
+      return;
+    }
     if (e.key === 'ArrowLeft') width -= 8;
-    else if (e.key === 'ArrowRight') width += 8;
+    else if (e.key === 'ArrowRight') width += compact ? 0 : 8;
     else if (e.key === 'Home') width = sidebarWidth.min;
     else if (e.key === 'End') width = sidebarWidth.max;
-    else if (e.key === 'Enter') { e.preventDefault(); return resetWidth(); }
+    else if (e.key === 'Enter') width = sidebarWidth.default;
     else return;
     e.preventDefault();
-    save({ width: clampSidebarWidth(width) });
+    save({ compact: false, width: clampSidebarWidth(width) });
   }
 
   function favoriteAction(key: string): ContextMenuAction {
@@ -464,7 +533,7 @@
     return favoriteKeys.map((key) => available.get(key)).filter((entry) => entry !== undefined);
   });
   const visibleLenses = $derived(order.filter((id) => !hidden.includes(id)));
-  const rows = $derived(lensRows(visibleLenses));
+  const rows = $derived(compact ? visibleLenses.map(id => [id]) : lensRows(visibleLenses));
   const views = $derived(savedViews.filter((view) => !favoriteKeys.includes(`view:${view.id}`)));
   const regular = $derived(channels.filter((ch) => ch.kind !== 'scratchpad' && !favoriteKeys.includes(`channel:${ch.id}`)));
   const scratchpad = $derived(channels.find((ch) => ch.kind === 'scratchpad'));
@@ -496,6 +565,7 @@
         placement: symbolMenu.placement,
         actions: [
           ...(ch.kind === 'scratchpad' ? [] : [favoriteAction(`channel:${ch.id}`)]),
+          ...(ch.threads?.length ? [threadAction(ch)] : []),
           ...channelActions(ch, () => startInlineRename(ch))
         ]
       };
@@ -728,11 +798,18 @@
     return activeNav.kind === 'lens' && activeNav.lens === l;
   }
 
+  let pressedButton: HTMLButtonElement | null = null;
+  function rememberPress(e: PointerEvent) {
+    pressedButton = e.pointerType === 'mouse' && e.button === 0 && e.target instanceof Element
+      ? e.target.closest('button') : null;
+  }
+
   function leaveRail(e: PointerEvent) {
-    // Space should peek at a hovered file after a pointer click, but still activate keyboard focus.
-    const focused = document.activeElement;
-    if (e.pointerType === 'mouse' && e.relatedTarget instanceof Element && focused instanceof HTMLButtonElement &&
-        focused.matches(':is([data-lens], .thread-toggle):not(:focus-visible)')) focused.blur();
+    // Free Space for preview only on the clicked button. A resize can fire pointerleave after focus moves.
+    const button = pressedButton;
+    pressedButton = null;
+    if (e.pointerType === 'mouse' && e.relatedTarget instanceof Element && button && button === document.activeElement &&
+        !button.matches(':focus-visible') && (compact || button.matches('[data-lens], .thread-toggle'))) button.blur();
   }
 
   function lensKey(e: KeyboardEvent, row: number, column: number) {
@@ -860,9 +937,108 @@
 {#snippet renameField(label: string)}
   <form class="px-1.5 py-0.5" use:escape={() => renaming = null}
     onsubmit={(e) => { e.preventDefault(); commitInlineRename(); }}>
-    <input use:autofocus={'select'} bind:value={renameDraft} onblur={commitInlineRename} aria-label={label}
+    <input use:autofocus={'select'} bind:value={renameDraft} onblur={compact ? undefined : commitInlineRename} aria-label={label}
       class="w-full h-[28px] px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[13px] text-[var(--ink-primary)] outline-none" />
+    {#if compact}
+      <div class="flex justify-end gap-2 mt-3 text-xs">
+        <button type="button" onclick={cancelEditor} class="cursor-pointer text-[var(--ink-secondary)] px-2">Cancel</button>
+        <button type="submit" disabled={!renameDraft.trim()}
+          class="px-3 h-7 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] cursor-pointer">Rename</button>
+      </div>
+    {/if}
   </form>
+{/snippet}
+
+{#snippet viewField()}
+  <form class="px-1.5 py-1.5 space-y-1.5" onsubmit={submitView} use:escape={() => editingView = null}>
+    <input use:autofocus={'select'} bind:value={viewName} aria-label="View name" required
+      class="w-full h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] text-xs outline-none" />
+    <input bind:value={viewQuery} aria-label="View query" required
+      class="w-full h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] text-xs outline-none" />
+    <div class="flex justify-end gap-1.5 text-[11px]">
+      <button type="button" onclick={() => editingView = null}
+        class="px-2 py-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer">Cancel</button>
+      <button type="submit" disabled={savingView || !viewName.trim() || !viewQuery.trim()}
+        class="px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] cursor-pointer">Save</button>
+    </div>
+  </form>
+{/snippet}
+
+{#snippet creationFields()}
+  {#if channelForm}
+    <form use:restoreFocus use:escape={cancelChannel} onsubmit={submitChannel} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
+      <input
+        use:autofocus
+        bind:value={channelForm.name}
+        readonly={channelForm.busy}
+        aria-label="Channel name"
+        placeholder="channel-name"
+        required
+        class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)]"
+      />
+      {#if categories.length > 0}
+        <select
+          bind:value={newChanCategory}
+          disabled={channelForm.busy}
+          class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11px] text-[var(--ink-secondary)] outline-none"
+        >
+          <option value="">No category</option>
+          {#each categories as cat}
+            <option value={cat.id}>{cat.name}</option>
+          {/each}
+        </select>
+      {/if}
+      {#if channelForm.error}<p role="alert" class="text-xs text-[var(--status-danger-ink)]">{channelForm.error}</p>{/if}
+      <div class="flex justify-end gap-1.5">
+        <button
+          type="button"
+          onclick={cancelChannel}
+          class="text-[11px] px-2 py-0.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          disabled={!channelForm.name.trim()}
+          aria-disabled={channelForm.busy}
+          class="text-[11px] px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
+        >
+          Add
+        </button>
+      </div>
+    </form>
+  {/if}
+
+  {#if categoryForm}
+    <form use:restoreFocus use:escape={cancelCategory} onsubmit={submitCategory} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
+      <input
+        use:autofocus
+        bind:value={categoryForm.name}
+        readonly={categoryForm.busy}
+        aria-label="Category name"
+        placeholder="Category name"
+        required
+        class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)]"
+      />
+      {#if categoryForm.error}<p role="alert" class="text-xs text-[var(--status-danger-ink)]">{categoryForm.error}</p>{/if}
+      <div class="flex justify-end gap-1.5">
+        <button
+          type="button"
+          onclick={cancelCategory}
+          class="text-[11px] px-2 py-0.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          disabled={categoryForm.busy || !categoryForm.name.trim()}
+          class="text-[11px] px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
+        >
+          Create
+        </button>
+      </div>
+    </form>
+  {/if}
 {/snippet}
 
 {#snippet channelRow(ch: Channel, group?: ChannelGroup)}
@@ -871,11 +1047,12 @@
   {@const ttl = formatTTL(ch.default_ttl_sec)}
   {@const folded = !!ch.threads?.length && foldedChannels.has(ch.id)}
   {@const current = isChannelActive(ch.slug) ? 'page' : folded && threadParent === ch.id ? 'location' : undefined}
+  {@const thread = threadParent === ch.id && compact ? ch.threads?.find(th => isChannelActive(ch.slug, th.id)) : null}
   {@const multiSelected = selectedChannelIds.has(ch.id)}
   {@const rowTint = normalizeRowTint(ch.tint)}
   {@const isMenuTarget = symbolMenu?.kind === 'channel' && symbolMenu.id === ch.id}
   {@const isUpdated = justUpdatedKey === `channel:${ch.id}`}
-  {#if renaming?.id === ch.id}
+  {#if !compact && renaming?.id === ch.id}
     {@render renameField(`Rename #${ch.slug}`)}
   {:else}
     <div
@@ -898,9 +1075,11 @@
         data-channel-drop-active={isValidDropHighlight(ch.slug) ? 'true' : undefined}
         data-channel-drop-same={isSameChannelHover(ch.slug) ? 'true' : undefined}
         data-channel-selected={multiSelected ? 'true' : undefined}
+        aria-label={compact ? name : undefined}
+        data-tip={railTip(thread ? `${name} · ${thread.title}` : scratch && ttl ? `${name} · expires after ${ttl}` : name, ch.item_count)}
         aria-current={current}
         aria-pressed={selectedChannelIds.size > 0 && !scratch ? multiSelected : undefined}
-        title={scratch && ttl ? `Scratchpad · expires after ${ttl}` : group ? 'Drag or press Alt + Up or Down to reorder · Cmd/Ctrl or Shift + click to select multiple' : undefined}
+        title={compact ? undefined : scratch && ttl ? `Scratchpad · expires after ${ttl}` : group ? 'Drag or press Alt + Up or Down to reorder · Cmd/Ctrl or Shift + click to select multiple' : undefined}
         draggable={!!group}
         aria-keyshortcuts={group ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
         data-insert={insertion?.id === ch.id ? (insertion.after ? 'after' : 'before') : undefined}
@@ -911,13 +1090,15 @@
         <span class="row-symbol">
           <ChannelSymbol channel={ch} size={16} />
         </span>
-        <span class="truncate">{name}</span>
-        <span class="nav-count font-mono-meta">
-          {#if scratch && ttl}<span>{ttl}</span>{/if}
-          {#if ch.item_count > 0}<span>{ch.item_count}</span>{/if}
-        </span>
+        {#if !compact}
+          <span class="truncate">{name}</span>
+          <span class="nav-count font-mono-meta">
+            {#if scratch && ttl}<span>{ttl}</span>{/if}
+            {#if ch.item_count > 0}<span>{ch.item_count}</span>{/if}
+          </span>
+        {/if}
       </button>
-      {#if ch.threads?.length}
+      {#if ch.threads?.length && !compact}
         <button type="button" class="thread-toggle"
           aria-expanded={!folded} aria-controls={`threads-${ch.id}`}
           aria-label={`${folded ? 'Expand' : 'Collapse'} threads in ${name}`}
@@ -927,19 +1108,22 @@
           <Icon name="chevron-right" size={12} />
         </button>
       {/if}
-      <button type="button" class="row-menu" data-tip aria-label={`Actions for ${name}`} aria-haspopup="menu"
-        onclick={(event) => channelMenu(event, ch)}>
-        <Icon name="more" size={14} />
-      </button>
+      {#if !compact}
+        <button type="button" class="row-menu" data-tip aria-label={`Actions for ${name}`} aria-haspopup="menu"
+          onclick={(event) => channelMenu(event, ch)}>
+          <Icon name="more" size={14} />
+        </button>
+      {/if}
     </div>
   {/if}
   {#if ch.threads?.length}
-    <div class="thread-list border-l border-[var(--border-hairline)] space-y-0.5"
+    <div class={compact ? 'thread-list rail-group' : 'thread-list border-l border-[var(--border-hairline)] space-y-0.5'}
       id={`threads-${ch.id}`} inert={folded} class:related={pointerDrag.hoveredSlug === ch.slug}>
       {#if !folded || threadMotions.has(ch.id)}
         {#each ch.threads as th (th.id)}
           <button type="button" data-sidebar-thread={th.id} data-thread-drop-id={th.id}
             class:file-target={draggingFiles}
+            aria-label={compact ? th.title : undefined} data-tip={railTip(`${name} · ${th.title}`, th.item_count)}
             ondrop={(event) => dropFiles(event, ch, th.id)}
             data-channel-drop-id={ch.id} data-drop-label={th.title} aria-current={isChannelActive(ch.slug, th.id) ? 'page' : undefined}
             onclick={() => { clearChannelSelection(); onSelect({ kind: 'channel', slug: ch.slug, threadId: th.id }); onCloseMobile(); }}
@@ -948,9 +1132,13 @@
                 ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
                 : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
             }`}>
-            <span class="truncate">{th.title}</span>
-            <span class="thread-add"><Icon name="plus" size={14} /></span>
-            {#if th.item_count > 0}<span class="font-mono-meta text-[10.5px]">{th.item_count}</span>{/if}
+            {#if compact}
+              <Icon name="reply" />
+            {:else}
+              <span class="truncate">{th.title}</span>
+              <span class="thread-add"><Icon name="plus" size={14} /></span>
+              {#if th.item_count > 0}<span class="font-mono-meta text-[10.5px]">{th.item_count}</span>{/if}
+            {/if}
           </button>
         {/each}
       {/if}
@@ -959,32 +1147,24 @@
 {/snippet}
 
 {#snippet viewRow(view: SavedView)}
-  {#if editingView?.id === view.id}
-    <form class="px-1.5 py-1.5 space-y-1.5" onsubmit={submitView} use:escape={() => editingView = null}>
-      <input use:autofocus={'select'} bind:value={viewName} aria-label="View name" required
-        class="w-full h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] text-xs outline-none" />
-      <input bind:value={viewQuery} aria-label="View query" required
-        class="w-full h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] text-xs outline-none" />
-      <div class="flex justify-end gap-1.5 text-[11px]">
-        <button type="button" onclick={() => editingView = null}
-          class="px-2 py-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer">Cancel</button>
-        <button type="submit" disabled={savingView || !viewName.trim() || !viewQuery.trim()}
-          class="px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] cursor-pointer">Save</button>
-      </div>
-    </form>
+  {#if !compact && editingView?.id === view.id}
+    {@render viewField()}
   {:else}
     <div class="nav-row" class:active={isViewActive(view.id)}>
-      <button type="button" class="destination" title={view.query}
+      <button type="button" class="destination" title={compact ? undefined : view.query}
+        aria-label={compact ? view.name : undefined} data-tip={railTip(view.name)}
         aria-current={isViewActive(view.id) ? 'page' : undefined}
         onclick={() => { clearChannelSelection(); onSelect({ kind: 'view', view }); onCloseMobile(); }}
         oncontextmenu={(event) => viewMenu(event, view)}>
         <Icon name="bookmark" class="text-[var(--ink-muted)]" />
-        <span class="truncate">{view.name}</span>
+        {#if !compact}<span class="truncate">{view.name}</span>{/if}
       </button>
-      <button type="button" class="row-menu" data-tip aria-label={`Actions for ${view.name}`} aria-haspopup="menu"
-        onclick={(event) => viewMenu(event, view)}>
-        <Icon name="more" size={14} />
-      </button>
+      {#if !compact}
+        <button type="button" class="row-menu" data-tip aria-label={`Actions for ${view.name}`} aria-haspopup="menu"
+          onclick={(event) => viewMenu(event, view)}>
+          <Icon name="more" size={14} />
+        </button>
+      {/if}
     </div>
   {/if}
 {/snippet}
@@ -1001,6 +1181,8 @@
 
 <aside
   bind:this={rail}
+  onpointerdowncapture={rememberPress}
+  onfocusout={(e) => { if (e.target === pressedButton) pressedButton = null; }}
   onpointerleave={leaveRail}
   inert={mobile && !mobileOpen}
   tabindex="-1"
@@ -1008,45 +1190,57 @@
   aria-modal={mobile && mobileOpen ? true : undefined}
   aria-label="Channels"
   data-wzyrm-part="rail"
+  data-compact={compact || undefined}
+  class:compact
   class:dragging={dragging || !!moving}
-  class:threaded={hasThreads}
-  style:width={`${mobile ? 240 : width}px`}
+  class:threaded={hasThreads && !compact}
+  style:width={compact ? 'var(--utility-width)' : `${mobile ? sidebarWidth.default : width}px`}
   class={`fixed md:relative inset-y-0 left-0 z-40 shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] flex-col select-none ${
     mobileOpen ? 'flex' : 'hidden'
   } ${collapsed ? 'md:hidden' : 'md:flex'}`}
 >
   {#if !mobile}
     <div class="resize" class:resizing={!!resizing} role="slider" aria-label="Sidebar width" tabindex="0"
-      aria-orientation="horizontal" aria-valuemin={sidebarWidth.min} aria-valuemax={sidebarWidth.max}
-      aria-valuenow={width} aria-valuetext={`${width} pixels`}
-      onpointerdown={startResize} onpointermove={resize} onlostpointercapture={finishResize}
-      title="Drag to resize. Double-click or press Enter to reset."
-      ondblclick={resetWidth} onkeydown={resizeKey}></div>
+      aria-orientation="horizontal" aria-valuemin={compact ? 0 : sidebarWidth.min} aria-valuemax={sidebarWidth.max}
+      aria-valuenow={compact ? 0 : width} aria-valuetext={compact ? 'Compact icon rail' : `${width} pixels`}
+      onpointerdown={startResize} onpointermove={resize} onpointerup={finishResize}
+      onpointercancel={finishResize} onlostpointercapture={finishResize}
+      oncontextmenu={(e) => e.preventDefault()}
+      title={compact ? 'Drag right or double-click to expand.' : 'Drag to resize or show icons only. Double-click to reset.'}
+      ondblclick={() => compact ? setCompact(false) : save({ width: sidebarWidth.default })} onkeydown={resizeKey}></div>
   {/if}
   <!-- macOS Tauri Overlay Titlebar safe strip -->
   {#if tauriMac}
-    <div data-tauri-drag-region class="h-[var(--titlebar-height)] shrink-0 w-full"></div>
+    <div data-tauri-drag-region class="titlebar h-[var(--titlebar-height)] shrink-0 w-full"></div>
   {/if}
 
-  <!-- Top brand row -->
-  <div
-    data-tauri-drag-region={tauriMac ? '' : undefined}
-    class="h-11 px-3 flex items-center justify-between shrink-0"
-  >
-    <div class="flex items-center gap-2">
-      <span class="brand-mark size-6" aria-hidden="true"></span>
-      <span class="font-semibold tracking-[-0.015em] text-[14px] text-[var(--ink-primary)]">wzyrm</span>
+  {#if compact}
+    <div class="rail-tools">
+      <button type="button" data-tip aria-label="Expand sidebar" bind:this={configureButton} onclick={(e) => setCompact(false, e)}>
+        <Icon name="chevron-right" />
+      </button>
+      <button type="button" data-tip aria-label="Quick Find" data-shortcut={formatComboDisplay(quickFindCombo)}
+        onclick={onOpenSearch}>
+        <Icon name="search" />
+      </button>
     </div>
+  {:else}
+    <div data-tauri-drag-region={tauriMac ? '' : undefined} class="h-11 px-3 flex items-center justify-between shrink-0">
+      <div class="flex items-center gap-2">
+        <span class="brand-mark size-6" aria-hidden="true"></span>
+        <span class="font-semibold tracking-[-0.015em] text-[14px] text-[var(--ink-primary)]">wzyrm</span>
+      </div>
 
-    <button type="button" bind:this={configureButton}
-      onclick={() => configuring = true} aria-haspopup="dialog" aria-expanded={configuring}
-      data-tip aria-label="Configure lenses"
-      class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
-      <Icon name="sliders" size={14} />
-    </button>
-  </div>
+      <button type="button" bind:this={configureButton}
+        onclick={() => configuring = true} aria-haspopup="dialog" aria-expanded={configuring}
+        data-tip aria-label="Configure lenses"
+        class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
+        <Icon name="sliders" size={14} />
+      </button>
+    </div>
+  {/if}
 
-  {#if configuring}
+  {#if configuring && !compact}
     <dialog class="lens-settings" use:showDialog={() => configuring = false} use:positionSettings aria-label="Configure lenses"
       oncancel={() => configuring = false}>
       <div class="p-2">
@@ -1076,28 +1270,37 @@
         <button class="mt-1 px-1.5 text-xs" onclick={() => save({ order: sidebarPrefs(null).order, hidden: [] })}>
           Reset lenses
         </button>
+        {#if !mobile}
+          <div class="mt-1 pt-1 border-t border-[var(--border-hairline)]">
+            <button type="button" class="compact-toggle" onclick={(e) => setCompact(true, e)}>
+              <Icon name="sidebar" />
+              Compact icon rail
+            </button>
+          </div>
+        {/if}
       </div>
     </dialog>
   {/if}
 
-  <!-- Quick Find Bar -->
-  <div class="px-2 pb-1">
-    <button
-      type="button"
-      aria-label="Quick Find" data-shortcut={formatComboDisplay(quickFindCombo)}
-      onclick={() => { onOpenSearch(); onCloseMobile(); }}
-      class="w-full px-[7px] h-9 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[12.5px] text-[var(--ink-muted)] flex items-center justify-between transition cursor-pointer"
-    >
-      <span class="flex items-center gap-3 truncate">
-        <Icon name="search" size={16} />
-        <span class="truncate">Quick Find</span>
-      </span>
-      {#if quickFindCombo}<kbd>{formatComboDisplay(quickFindCombo)}</kbd>{/if}
-    </button>
-  </div>
+  {#if !compact}
+    <div class="px-2 pb-1">
+      <button
+        type="button"
+        aria-label="Quick Find" data-shortcut={formatComboDisplay(quickFindCombo)}
+        onclick={() => { onOpenSearch(); onCloseMobile(); }}
+        class="w-full px-[7px] h-9 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[12.5px] text-[var(--ink-muted)] flex items-center justify-between transition cursor-pointer"
+      >
+        <span class="flex items-center gap-3 truncate">
+          <Icon name="search" size={16} />
+          <span class="truncate">Quick Find</span>
+        </span>
+        {#if quickFindCombo}<kbd>{formatComboDisplay(quickFindCombo)}</kbd>{/if}
+      </button>
+    </div>
+  {/if}
 
   <!-- Scrollable navigation -->
-  <div data-workspace-rail class="flex-1 overflow-y-auto px-2 pt-1 pb-3 space-y-4"
+  <div data-workspace-rail class={compact ? 'rail-list' : 'flex-1 overflow-y-auto px-2 pt-1 pb-3 space-y-4'}
     use:rovingList={{
       rows: '.lens-row, .nav-row, .thread-list:not([inert]) > [data-sidebar-thread], button[aria-expanded]:not(.thread-toggle), [data-sidebar-tag]',
       stops: '.channel-row, .thread-list:not([inert]) > [data-sidebar-thread]'
@@ -1108,16 +1311,19 @@
         <div class="lens-row" class:pair={row.length === 2}>
           {#each row as id, j (id)}
             {@const tile = lensTile(id, wide, libraryCount, freshDevices)}
-            <button type="button" class="lens" class:wide data-lens={id}
+            <button type="button" class="lens" class:wide={wide && !compact} data-lens={id}
               aria-label={tile.label}
               aria-current={isLensActive(id) ? 'page' : undefined}
-              title={tile.description ?? (tile.caption !== tile.label ? tile.label : undefined)}
+              data-tip={railTip(tile.fresh ? `${tile.label} · ${tile.description}` : tile.label, id === 'everything' ? libraryCount : 0)}
+              title={compact ? undefined : tile.description ?? (tile.caption !== tile.label ? tile.label : undefined)}
               onkeydowncapture={(e) => lensKey(e, i, j)}
               onclick={() => { clearChannelSelection(); onSelect({ kind: 'lens', lens: id }); onCloseMobile(); }}>
-              <Icon name={tile.icon} size={wide ? 17 : 19} />
-              <span>{tile.caption}</span>
-              {#if tile.count}<span class="lens-count font-mono-meta">{tile.count}</span>{/if}
-              {#if tile.fresh}<span class="arrival" aria-hidden="true"></span>{/if}
+              <Icon name={tile.icon} size={compact ? 16 : wide ? 17 : 19} />
+              {#if !compact}
+                <span>{tile.caption}</span>
+                {#if tile.count}<span class="lens-count font-mono-meta">{tile.count}</span>{/if}
+              {/if}
+              {#if tile.fresh}<span class="arrival" class:indicator={compact} aria-hidden="true"></span>{/if}
             </button>
           {/each}
         </div>
@@ -1126,8 +1332,8 @@
 
     {#if views.length}
       <section aria-label="Saved views">
-        <h2 class="section-title">Views</h2>
-        <div class="space-y-0.5">
+        {#if !compact}<h2 class="section-title">Views</h2>{/if}
+        <div class={compact ? 'rail-group' : 'space-y-0.5'}>
           {#each views as view (view.id)}{@render viewRow(view)}{/each}
         </div>
       </section>
@@ -1135,8 +1341,8 @@
 
     {#if favorites.length}
       <section aria-label="Favorites">
-        <h2 class="section-title">Favorites</h2>
-        <div class="space-y-0.5">
+        {#if !compact}<h2 class="section-title">Favorites</h2>{/if}
+        <div class={compact ? 'rail-group' : 'space-y-0.5'}>
           {#each favorites as entry (entry.id)}
             {#if 'slug' in entry}
               {@render channelRow(entry)}
@@ -1151,42 +1357,44 @@
     <!-- Channels & Categories -->
     <div>
       <span class="sr-only" role="status">{announcement}</span>
-      <div class="px-2 mb-1 flex items-center justify-between" role="group" aria-label="Channels"
+      <div class={compact ? 'rail-divider' : 'px-2 mb-1 flex items-center justify-between'} role="group" aria-label="Channels"
         data-insert={insertion?.id === null ? 'after' : undefined}
         ondragover={(e) => reorderTarget(e, topGroup)} ondragleave={leaveChannel}
         ondrop={(e) => reorderTarget(e, topGroup)}>
-        <span class="text-[11px] font-medium tracking-[0.01em] text-[var(--ink-muted)]">Channels</span>
-        <div class="flex items-center gap-0.5">
-          <button
-            type="button"
-            onclick={() => {
-              cancelChannel();
-              if (categoryForm) cancelCategory();
-              else categoryForm = nameForm();
-            }}
-            class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-            data-tip
-            aria-label="New category"
-          >
-            <Icon name="folder-plus" size={13} />
-          </button>
-          <button
-            type="button"
-            onclick={() => {
-              cancelCategory();
-              if (channelForm) cancelChannel();
-              else channelForm = nameForm();
-            }}
-            class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-            data-tip
-            aria-label="New channel"
-          >
-            <Icon name="plus" size={13} />
-          </button>
-        </div>
+        {#if !compact}
+          <span class="text-[11px] font-medium tracking-[0.01em] text-[var(--ink-muted)]">Channels</span>
+          <div class="flex items-center gap-0.5">
+            <button
+              type="button"
+              onclick={() => {
+                cancelChannel();
+                if (categoryForm) cancelCategory();
+                else categoryForm = nameForm();
+              }}
+              class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+              data-tip
+              aria-label="New category"
+            >
+              <Icon name="folder-plus" size={13} />
+            </button>
+            <button
+              type="button"
+              onclick={() => {
+                cancelCategory();
+                if (channelForm) cancelChannel();
+                else channelForm = nameForm();
+              }}
+              class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+              data-tip
+              aria-label="New channel"
+            >
+              <Icon name="plus" size={13} />
+            </button>
+          </div>
+        {/if}
       </div>
 
-      {#if selectedChannels.length >= 2 && onMergeChannels}
+      {#if !compact && selectedChannels.length >= 2 && onMergeChannels}
         <div class="merge-bar" role="region" aria-label="Selected channels" data-sidebar-merge-bar="true">
           <span class="merge-count">{selectedChannels.length} selected</span>
           <div class="merge-bar-actions">
@@ -1211,90 +1419,19 @@
         </div>
       {/if}
 
-      {#if channelForm}
-        <form use:restoreFocus use:escape={cancelChannel} onsubmit={submitChannel} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
-          <input
-            use:autofocus
-            bind:value={channelForm.name}
-            readonly={channelForm.busy}
-            aria-label="Channel name"
-            placeholder="channel-name"
-            required
-            class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)]"
-          />
-          {#if categories.length > 0}
-            <select
-              bind:value={newChanCategory}
-              disabled={channelForm.busy}
-              class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11px] text-[var(--ink-secondary)] outline-none"
-            >
-              <option value="">No category</option>
-              {#each categories as cat}
-                <option value={cat.id}>{cat.name}</option>
-              {/each}
-            </select>
-          {/if}
-          {#if channelForm.error}<p role="alert" class="text-xs text-[var(--status-danger-ink)]">{channelForm.error}</p>{/if}
-          <div class="flex justify-end gap-1.5">
-            <button
-              type="button"
-              onclick={cancelChannel}
-              class="text-[11px] px-2 py-0.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={!channelForm.name.trim()}
-              aria-disabled={channelForm.busy}
-              class="text-[11px] px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
-            >
-              Add
-            </button>
-          </div>
-        </form>
-      {/if}
+      {#if !compact}{@render creationFields()}{/if}
 
-      {#if categoryForm}
-        <form use:restoreFocus use:escape={cancelCategory} onsubmit={submitCategory} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
-          <input
-            use:autofocus
-            bind:value={categoryForm.name}
-            readonly={categoryForm.busy}
-            aria-label="Category name"
-            placeholder="Category name"
-            required
-            class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)]"
-          />
-          {#if categoryForm.error}<p role="alert" class="text-xs text-[var(--status-danger-ink)]">{categoryForm.error}</p>{/if}
-          <div class="flex justify-end gap-1.5">
-            <button
-              type="button"
-              onclick={cancelCategory}
-              class="text-[11px] px-2 py-0.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={categoryForm.busy || !categoryForm.name.trim()}
-              class="text-[11px] px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
-            >
-              Create
-            </button>
-          </div>
-        </form>
-      {/if}
-
-      <div class="space-y-0.5">
+      <div class={compact ? 'rail-group' : 'space-y-0.5'}>
         {#each topGroup.channels as ch (ch.id)}
           {@render channelRow(ch, topGroup)}
         {/each}
         {#if starters.length}
+          {@const label = prefs.showAll ? 'Show fewer' : 'More channels'}
           <button type="button" class="more-channels" class:invisible={dragging && !prefs.showAll} aria-expanded={prefs.showAll}
+            aria-label={label} data-tip={railTip(label)}
             onclick={() => save({ showAll: !prefs.showAll })}>
-            <Icon name={prefs.showAll ? 'chevron-up' : 'chevron-down'} size={14} />
-            {prefs.showAll ? 'Show fewer' : 'More channels'}
+            <Icon name={prefs.showAll ? 'chevron-up' : 'chevron-down'} size={compact ? 16 : 14} />
+            {#if !compact}{label}{/if}
           </button>
         {/if}
       </div>
@@ -1306,7 +1443,7 @@
         {@const catMenuTarget = symbolMenu?.kind === 'category' && symbolMenu.id === group.cat.id}
         {@const catUpdated = justUpdatedKey === `category:${group.cat.id}`}
         <div class="category-block mt-3">
-          {#if renaming?.id === group.cat.id}
+          {#if !compact && renaming?.id === group.cat.id}
             {@render renameField('Rename category')}
           {:else}
             <button
@@ -1316,6 +1453,8 @@
               class:just-updated={catUpdated}
               data-row-tint={catTint ?? undefined}
               aria-expanded={!folded}
+              aria-label={group.cat.name}
+              data-tip={railTip(`${group.cat.name} · ${folded ? 'Expand' : 'Collapse'} category`)}
               data-drop-category={folded ? group.cat.id : undefined}
               data-insert={insertion?.id === group.id ? 'after' : undefined}
               ondragover={(e) => reorderTarget(e, group)} ondragleave={leaveChannel}
@@ -1323,23 +1462,25 @@
               onclick={() => toggleCategory(group.cat)}
               oncontextmenu={(e) => categoryMenu(e, group.cat)}
             >
-              <span class="cat-chev"><Icon name="chevron-right" size={12} /></span>
-              <span class="cat-symbol"><ChannelSymbol category={group.cat} size={14} /></span>
-              <span class="truncate">{group.cat.name}</span>
+              <span class="cat-chev"><Icon name="chevron-right" size={compact ? 10 : 12} /></span>
+              <span class="cat-symbol"><ChannelSymbol category={group.cat} size={compact ? 16 : 14} /></span>
+              {#if !compact}<span class="truncate">{group.cat.name}</span>{/if}
             </button>
-            <button
-              type="button"
-              class="cat-menu-btn"
-              data-tip
-              aria-label={`Actions for ${group.cat.name}`}
-              aria-haspopup="menu"
-              onclick={(e) => categoryMenu(e, group.cat)}
-            >
-              <Icon name="more" size={13} />
-            </button>
+            {#if !compact}
+              <button
+                type="button"
+                class="cat-menu-btn"
+                data-tip
+                aria-label={`Actions for ${group.cat.name}`}
+                aria-haspopup="menu"
+                onclick={(e) => categoryMenu(e, group.cat)}
+              >
+                <Icon name="more" size={13} />
+              </button>
+            {/if}
           {/if}
           {#if !folded}
-            <div class="space-y-0.5 mt-0.5">
+            <div class={compact ? 'rail-group' : 'space-y-0.5 mt-0.5'}>
               {#each group.channels as ch (ch.id)}{@render channelRow(ch, group)}{/each}
             </div>
           {/if}
@@ -1348,20 +1489,20 @@
     </div>
 
     {#if scratchpad}
-      <div class="pt-2 border-t border-[var(--border-hairline)]">
+      <div class={compact ? 'rail-scratch' : 'pt-2 border-t border-[var(--border-hairline)]'}>
         {@render channelRow(scratchpad)}
       </div>
     {/if}
 
     {#if dragging && !prefs.showAll && starters.length}
       <!-- Keep visible drop targets stationary when revealing folded channels. -->
-      <div class="space-y-0.5">
+      <div class={compact ? 'rail-group' : 'space-y-0.5'}>
         {#each starters as ch (ch.id)}{@render channelRow(ch)}{/each}
       </div>
     {/if}
 
     <!-- Tags -->
-    {#if tags.length > 0}
+    {#if !compact && tags.length > 0}
       <div>
         <button
           type="button"
@@ -1398,18 +1539,28 @@
     {/if}
   </div>
 
-  <!-- Hermes-style bottom utility anchor -->
-  <div class="p-2 border-t border-[var(--border-hairline)] shrink-0 space-y-0.5" hidden={draggingFiles}>
-    <button type="button" class="w-full h-[30px] px-2 rounded-md text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-3 cursor-pointer"
+  <div class={compact ? 'rail-tools rail-footer' : 'p-2 border-t border-[var(--border-hairline)] shrink-0 space-y-0.5'}
+    hidden={!compact && draggingFiles}>
+    {#if compact && selectedChannels.length >= 2 && onMergeChannels}
+      <button type="button" data-tip aria-label={`Merge ${selectedChannels.length} channels`}
+        onclick={() => onMergeChannels?.(selectedChannels)}>
+        <Icon name="merge" />
+      </button>
+    {/if}
+    <button type="button" aria-label={compact ? 'Recently Deleted' : undefined} data-tip={railTip('Recently Deleted', trashCount)}
+      class="w-full h-[30px] px-2 rounded-md text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-3 cursor-pointer"
       onclick={() => { onOpenTrash(); onCloseMobile(); }}>
       <Icon name="trash" size={16} class="text-[var(--ink-muted)]" />
-      <span>Recently Deleted</span>
-      {#if trashCount > 0}<span class="ml-auto text-[11px] font-mono-meta text-[var(--ink-muted)]">{trashCount}</span>{/if}
+      {#if !compact}
+        <span>Recently Deleted</span>
+        {#if trashCount > 0}<span class="ml-auto text-[11px] font-mono-meta text-[var(--ink-muted)]">{trashCount}</span>{/if}
+      {/if}
     </button>
     {#if onOpenAddDevice}
       <button
         type="button"
         data-sidebar-add-device="true"
+        aria-label="Add a device" data-tip={railTip('Add a device')}
         onclick={() => {
           onOpenAddDevice();
           onCloseMobile();
@@ -1418,13 +1569,13 @@
       >
         <span class="flex items-center gap-3">
           <Icon name="qr-code" size={16} class="text-[var(--ink-muted)]" />
-          <span>Add a device</span>
+          {#if !compact}<span>Add a device</span>{/if}
         </span>
       </button>
     {/if}
     <button
       type="button"
-      aria-label="Settings" data-shortcut={formatComboDisplay(settingsCombo)}
+      aria-label="Settings" data-tip={railTip('Settings')} data-shortcut={formatComboDisplay(settingsCombo)}
       onclick={() => {
         onOpenSettings();
         onCloseMobile();
@@ -1433,12 +1584,25 @@
     >
       <span class="flex items-center gap-3">
         <Icon name="settings" size={16} class="text-[var(--ink-muted)]" />
-        <span>Settings</span>
+        {#if !compact}<span>Settings</span>{/if}
       </span>
-      {#if settingsCombo}<kbd>{formatComboDisplay(settingsCombo)}</kbd>{/if}
+      {#if settingsCombo && !compact}<kbd>{formatComboDisplay(settingsCombo)}</kbd>{/if}
     </button>
   </div>
 </aside>
+
+{#if compact && editor && !resizing && !collapsed}
+  <dialog class="rail-editor" aria-label={editor} use:showDialog={cancelEditor} oncancel={cancelEditor}>
+    <h2 data-tauri-drag-region class="text-sm font-medium mb-3">{editor}</h2>
+    {#if renaming}
+      {@render renameField('slug' in renaming ? `Rename #${renaming.slug}` : 'Rename category')}
+    {:else if editingView}
+      {@render viewField()}
+    {:else}
+      {@render creationFields()}
+    {/if}
+  </dialog>
+{/if}
 
 <SymbolContextMenu
   target={activeSymbolMenuTarget}
@@ -1464,13 +1628,15 @@
     touch-action: none;
     z-index: 1;
   }
-  .resize:hover, .resize.resizing { background: var(--border-strong); }
-  @supports selector(:has(*)) {
-    .resize:hover, .resize.resizing { background: transparent; }
-    aside:has(> .resize:is(:hover, .resizing)) { border-right-color: var(--border-strong); }
-    aside:has(> .resize.resizing) { box-shadow: inset -1px 0 var(--border-strong); }
+  .resize:is(:hover, .resizing, :focus-visible)::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 50%;
+    border-left: 1px solid var(--border-strong);
   }
-  .resize:focus-visible { background: var(--accent); }
+  .resize:focus-visible { outline: none !important; color: var(--accent); }
+  .resize:focus-visible::before { border-color: currentColor; }
+  .compact:has(> .titlebar) .resize { top: var(--titlebar-height); }
   nav, .lens-row {
     display: grid;
     gap: 5px;
@@ -1516,7 +1682,7 @@
     font-weight: 400;
     letter-spacing: 0;
   }
-  .lens:not(:hover, [aria-current]) :is(:global(svg), .lens-count) { color: var(--ink-muted); }
+  aside:not(.compact) .lens:not(:hover, [aria-current]) :is(:global(svg), .lens-count) { color: var(--ink-muted); }
   .lens:hover {
     background: var(--bg-hover);
     border-color: var(--border-strong);
@@ -1752,7 +1918,7 @@
     pointer-events: auto;
   }
   aside:not(.dragging) .category-block:has(> .cat-menu-btn:is(:hover, :focus-visible)) > .category-btn,
-  aside:not(.dragging) .category-btn:is(:hover, :focus-visible, .menu-target) {
+  aside:not(.dragging, .compact) .category-btn:is(:hover, :focus-visible, .menu-target) {
     padding-right: 26px;
     color: var(--ink-primary);
   }
@@ -1894,7 +2060,7 @@
     pointer-events: none;
   }
   aside:not(.dragging) .nav-row:is(:hover, :focus-within, .menu-target) .row-menu { opacity: 1; pointer-events: auto; }
-  aside:not(.dragging) .nav-row:is(:hover, :focus-within, .menu-target) .destination { padding-right: 28px; }
+  aside:not(.dragging, .compact) .nav-row:is(:hover, :focus-within, .menu-target) .destination { padding-right: 28px; }
   aside:not(.dragging) .nav-row:is(:hover, :focus-within, .menu-target) .nav-count { display: none; }
   .row-menu:hover { background: var(--bg-canvas); color: var(--ink-primary); }
   @media (hover: none), (width < 48rem) {
@@ -1916,11 +2082,118 @@
     font-size: 13px;
   }
   .lens-settings::backdrop { background: transparent; }
+  .rail-editor {
+    width: min(320px, 100vw - 24px);
+    margin: auto;
+    padding: 16px;
+    border-radius: var(--radius-overlay);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-popover);
+    color: var(--ink-primary);
+  }
+  .rail-editor::backdrop { background: var(--bg-overlay); }
+  .rail-editor form { margin: 0; padding: 0; border: 0; background: none; }
   .lens-settings input { accent-color: var(--accent); }
+  .lens-settings .compact-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 32px;
+    padding-inline: 6px;
+  }
   .lens-settings button:hover:enabled { background: var(--bg-hover); color: var(--ink-primary); }
   .lens-settings button:disabled { cursor: default; opacity: 0.45; }
   .lens-settings button:focus-visible, .nav-row button:focus-visible, .more-channels:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -1px;
   }
+
+  .rail-tools, .rail-group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+  }
+  .rail-tools {
+    flex: none;
+    padding: max(4px, (var(--titlebar-height) - 32px) / 2) 0 1px 1px;
+  }
+  .rail-footer {
+    padding-block: 6px;
+    border-top: 1px solid var(--border-hairline);
+  }
+  .rail-list {
+    flex: 1;
+    min-height: 0;
+    padding: 4px 0 4px 1px;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+  .rail-list::-webkit-scrollbar { display: none; }
+  .rail-list .lens-row { grid-template-columns: 32px; justify-content: center; }
+  .rail-tools button, .rail-list :is(.lens, .destination, .category-btn, .more-channels, [data-sidebar-thread]) {
+    display: grid;
+    place-items: center;
+    place-content: center;
+    width: 32px;
+    height: 32px;
+    margin-inline: auto;
+    padding: 0;
+    border-radius: var(--radius-control);
+    cursor: pointer;
+  }
+  .rail-tools button, .rail-list .lens {
+    position: relative;
+    color: var(--ink-secondary);
+    border: 0;
+    background: transparent;
+    transition: background-color 90ms;
+  }
+  .rail-tools button :global(svg), .rail-list .destination > :global(svg) { color: inherit; }
+  .rail-tools button:hover, .rail-list .lens:hover { color: var(--ink-primary); background: var(--bg-hover); }
+  .rail-list .lens[aria-current] { color: var(--accent); background: var(--accent-soft); }
+  .rail-list .indicator { inset: 5px 5px auto auto; width: 4px; height: 4px; }
+  .rail-divider, .rail-list > section::before, .rail-scratch::before, .rail-list .category-block::before {
+    content: '';
+    display: block;
+    margin: 9px auto;
+    width: 20px;
+    height: 1px;
+    background: var(--border-subtle);
+  }
+  .rail-list .category-block { margin-top: 0; }
+  .rail-list .category-btn { position: relative; }
+  .rail-list .cat-symbol { width: 16px; height: 16px; }
+  .rail-list .cat-chev { position: absolute; right: 0; bottom: 0; width: 10px; height: 10px; }
+  .rail-list .category-btn + .rail-group { margin-top: 5px; }
+  .rail-list .nav-row { width: 32px; margin-inline: auto; scroll-margin-block: 4px; }
+  .rail-list .nav-row:is(.active, .thread-parent)::before {
+    content: '';
+    position: absolute;
+    inset: 8px auto 8px -5px;
+    width: 2px;
+    border-radius: 0 2px 2px 0;
+    background: var(--r-ink, var(--accent));
+  }
+  .rail-list .nav-row.thread-parent::before {
+    inset: 14px auto 14px -4px;
+    width: 4px;
+    border-radius: 50%;
+  }
+  .rail-list .thread-list {
+    position: relative;
+    margin: 0;
+    padding: 0;
+    color: var(--ink-muted);
+  }
+  .rail-list .thread-list::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 -3px;
+    border-left: 1px solid var(--border-subtle);
+  }
+  .rail-list [data-sidebar-thread][aria-current] { background: var(--accent-soft); color: var(--accent); }
 </style>

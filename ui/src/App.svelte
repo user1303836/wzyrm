@@ -6618,7 +6618,7 @@
         freshDevices={freshDeviceSaves.length > 0}
         {savedViews}
         {activeNav}
-        collapsed={sidebarCollapsed}
+        collapsed={sidebarCollapsed || quietMode}
         mobile={narrowSidebar.current}
         mobileOpen={mobileSidebarOpen && !quietMode}
         {tauriMac}
