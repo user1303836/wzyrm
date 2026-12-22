@@ -1689,7 +1689,10 @@
     transform: rotate(90deg);
   }
   @media (prefers-reduced-motion: no-preference) {
+    /* Keep the transform at rest so starting and finishing motion need no extra layout. */
+    .thread-list { transform: translateY(0); }
     .thread-toggle :global(svg), .cat-chev :global(svg) {
+      transform: rotate(0deg);
       transition: transform 120ms ease-out;
     }
   }
