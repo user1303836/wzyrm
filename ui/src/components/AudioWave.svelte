@@ -1,3 +1,40 @@
+<script module lang="ts">
+  const waves = new Map<Element, { initial: boolean; draw: (rect: DOMRectReadOnly) => void }>();
+  const pending = new Map<Element, DOMRectReadOnly>();
+  let observer: ResizeObserver | undefined;
+  let settle: number;
+
+  function measure(node: HTMLElement, draw: (rect: DOMRectReadOnly) => void) {
+    waves.set(node, { initial: true, draw });
+    // The SVG scales during the drag. Re-bin all visible waveforms together at rest.
+    observer ??= new ResizeObserver(entries => {
+      for (const { target, contentRect } of entries) {
+        const wave = waves.get(target);
+        if (!wave || !contentRect.width) continue;
+        if (wave.initial) {
+          wave.initial = false;
+          wave.draw(contentRect);
+        } else pending.set(target, contentRect);
+      }
+      if (!pending.size) return;
+      clearTimeout(settle);
+      settle = window.setTimeout(() => {
+        for (const [element, rect] of pending) waves.get(element)?.draw(rect);
+        pending.clear();
+      }, 100);
+    });
+    observer.observe(node);
+    return {
+      destroy() {
+        observer?.unobserve(node);
+        waves.delete(node);
+        pending.delete(node);
+        if (!pending.size) clearTimeout(settle);
+      }
+    };
+  }
+</script>
+
 <script lang="ts">
   import { devicePixelRatio } from 'svelte/reactivity/window';
   import { audioEngine, audioPosition } from '../lib/audioEngine';
@@ -13,7 +50,7 @@
   } = $props();
 
   let hover = $state<number>();
-  let box = $state<DOMRectReadOnly>();
+  let box = $state.raw<DOMRectReadOnly>();
   const wave = $derived(audioWave(peaks, box, devicePixelRatio.current ?? 1));
   const progress = $derived(active && duration ? Math.max(0, Math.min(1, $audioPosition / duration)) : 0);
   const path = $derived(box && wave.bars.map(({ peak, left, right }) => {
@@ -27,7 +64,7 @@
   }
 </script>
 
-<button type="button" class="audio-wave" bind:contentRect={box} class:active class:playing={active && $audioEngine.playing}
+<button type="button" class="audio-wave" use:measure={rect => box = rect} class:active class:playing={active && $audioEngine.playing}
   {disabled} aria-label={'Seek in ' + name}
   onpointerdown={e => {
     if (e.button !== 0) return;

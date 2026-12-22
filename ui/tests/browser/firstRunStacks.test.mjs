@@ -162,6 +162,36 @@ async function save(page, note = 'Piano sketch') {
   await page.locator('main article').filter({ hasText: note }).waitFor();
 }
 
+test('audio rows stretch the existing waveform while resizing and sharpen at the final width', async t => {
+  const page = await workspace(t, { deviceScaleFactor: 2, width: 1340 });
+  const item = post('take', '');
+  item.attachments.push({
+    id: 'clip', item_id: item.id, kind: 'audio', filename: 'take.wav', duration_ms: 5000,
+    waveform: Array.from({ length: 160 }, (_, i) => (i % 17) / 17)
+  });
+  await page.route('**/api/v1/audio?*', route => route.fulfill({ json: {
+    rows: [{ attachment_id: 'clip' }], items: [item], total_count: 1, total_files: 1, has_more: false
+  } }));
+  await button(page, 'Audio').click();
+  const wave = button(page, 'Seek in take.wav').locator('svg');
+  await wave.waitFor();
+  const initial = await wave.getAttribute('viewBox');
+  const paths = await wave.evaluate(async svg => {
+    const list = svg.closest('[data-wzyrm-part="audio-browser"]');
+    const seen = new Set();
+    for (let i = 0; i < 6; i++) {
+      list.style.width = 1000 - i * 27 + 'px';
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      seen.add(svg.querySelector('path').getAttribute('d'));
+    }
+    return seen.size;
+  });
+  assert.equal(paths, 1);
+  await page.waitForFunction(({ svg, initial }) => svg.getAttribute('viewBox') !== initial &&
+    svg.viewBox.baseVal.width === Math.round(svg.getBoundingClientRect().width * devicePixelRatio),
+    { svg: await wave.elementHandle(), initial });
+});
+
 test('hidden windows defer periodic status requests and catch up once on return', async t => {
   const page = await workspace(t);
   await page.clock.install();
