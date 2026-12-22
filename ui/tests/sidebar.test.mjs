@@ -4,7 +4,7 @@ import { channelLabel, displayChannels } from '../src/lib/channels.ts';
 import { parseBodySegments } from '../src/lib/format.ts';
 import {
   clampSidebarWidth, inlineRename, isUnusedStarter, lensRows, lensTile, moveLens, pruneThreadFolds,
-  sidebarPrefs, sidebarStorageKey, toggleEntry, trackThreadNavigation
+  sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, trackSidebarResize, trackThreadNavigation
 } from '../src/lib/sidebar.ts';
 
 test('Field tiles show one wide anchor and two rows with stable names and icons', () => {
@@ -141,6 +141,56 @@ test('the sidebar starts at 240px and restores only usable desktop widths', () =
   assert.equal(clampSidebarWidth(580), 360);
   assert.equal(sidebarPrefs('{"width":400}').width, 360);
   assert.equal(sidebarPrefs('{"width":"256"}').width, 240);
+});
+
+test('compact mode is opt-in, independent of expanded width and scoped to one library', () => {
+  const storage = new Map();
+  const read = id => sidebarPrefs(storage.get(sidebarStorageKey(id)));
+  const previous = { ...read('one'), width: 317, favorites: ['channel:42'], hidden: ['audio'], collapsedChannels: ['42'] };
+  storage.set(sidebarStorageKey('one'), JSON.stringify({ ...previous, compact: true }));
+  assert.deepEqual(read('one'), { ...previous, compact: true });
+  assert.equal(read('two').compact, false);
+  assert.equal(read(null).compact, false);
+  storage.set(sidebarStorageKey('one'), JSON.stringify({ ...read('one'), compact: false }));
+  assert.deepEqual(read('one'), previous);
+});
+
+test('legacy and malformed sidebar records keep safe widths and never imply compact mode', () => {
+  for (const compact of [undefined, false, null, 'true', 1, {}, []]) {
+    const prefs = sidebarPrefs(JSON.stringify({ compact, width: 288 }));
+    assert.equal(prefs.compact, false);
+    assert.equal(prefs.width, 288);
+  }
+  for (const [width, expected] of [[-7, 196], [null, 240], ['312', 240], [287.7, 288], [500, 360]]) {
+    const prefs = sidebarPrefs(JSON.stringify({ compact: true, width }));
+    assert.equal(prefs.compact, true);
+    assert.equal(prefs.width, expected);
+  }
+});
+
+test('the expanded drag stops at the minimum before the notch, then keeps the original width', () => {
+  const start = { width: 287, compact: false };
+  const move = trackSidebarResize(start);
+  assert.deepEqual(move(900), { width: sidebarWidth.max, compact: false });
+  assert.deepEqual(move(214.6), { width: 215, compact: false });
+  for (const x of [196, 175, 137]) assert.deepEqual(move(x), { width: 196, compact: false });
+  for (const x of [136, 137, 135, -20, 150]) assert.deepEqual(move(x), { width: 287, compact: true });
+  for (const x of [152, 151, 145, 230, 287]) assert.deepEqual(move(x), start);
+  assert.deepEqual(move(272), { width: 272, compact: false });
+  assert.deepEqual(start, { width: 287, compact: false });
+});
+
+test('a new drag from the rail restores the saved width until the pointer catches up', () => {
+  for (const width of [196, 240, 301, 360]) {
+    const move = trackSidebarResize({ compact: true, width });
+    for (const x of [42, 80, 111]) assert.deepEqual(move(x), { compact: true, width });
+    for (const x of [112, 111, 113, 98, 180, width]) assert.deepEqual(move(x), { compact: false, width });
+    assert.deepEqual(move(400), { compact: false, width: 360 });
+    assert.deepEqual(move(260), { compact: false, width: 260 });
+    assert.deepEqual(move(96), { compact: true, width });
+    assert.deepEqual(move(100), { compact: true, width });
+    assert.deepEqual(move(112), { compact: false, width });
+  }
 });
 
 test('Scratchpad is a display name while ordinary channel labels retain their prefix', () => {

@@ -26,6 +26,7 @@ export interface SidebarPrefs {
   favorites: string[];
   collapsedChannels: string[];
   width: number;
+  compact: boolean;
   showAll: boolean;
 }
 
@@ -60,6 +61,26 @@ export function clampSidebarWidth(width: number) {
   return Number.isFinite(width)
     ? Math.max(sidebarWidth.min, Math.min(sidebarWidth.max, Math.round(width)))
     : sidebarWidth.default;
+}
+
+export type SidebarSize = Pick<SidebarPrefs, 'width' | 'compact'>;
+
+export function trackSidebarResize({ width, compact }: SidebarSize) {
+  // Keep the thresholds fixed for the gesture. Switching pairs at the snap would immediately undo it.
+  const collapseAt = compact ? 96 : sidebarWidth.min - 60;
+  const expandAt = collapseAt + 16;
+  let tracking = !compact;
+  return (edge: number): SidebarSize => {
+    if (edge <= collapseAt) {
+      compact = true;
+      tracking = false;
+    } else if (edge >= expandAt) {
+      compact = false;
+      // Hold the restored width until the pointer reaches its edge.
+      if (edge >= width) tracking = true;
+    }
+    return { compact, width: tracking ? clampSidebarWidth(edge) : width };
+  };
 }
 
 export function toggleEntry<T>(list: T[], value: T) {
@@ -113,6 +134,7 @@ export function sidebarPrefs(raw: string | null): SidebarPrefs {
     favorites,
     collapsedChannels,
     width: clampSidebarWidth(saved.width ?? sidebarWidth.default),
+    compact: saved.compact === true,
     showAll: saved.showAll === true
   };
 }
