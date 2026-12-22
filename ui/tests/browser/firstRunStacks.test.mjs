@@ -345,6 +345,23 @@ for (const desktop of [false, true]) {
   });
 }
 
+test('Quick Find defers distant recent thumbnails without moving results or losing keyboard targets', async t => {
+  const items = Array.from({ length: 40 }, (_, i) => image('recent' + i, 'entry' + i, null, '#31675f'));
+  const page = await workspace(t, { items });
+  await button(page, 'Quick Find').click();
+  const results = page.locator('#qf-results[aria-busy="false"]');
+  const last = results.locator('[data-attachment-id="recent39"]');
+  await last.waitFor({ state: 'attached' });
+  assert.equal(await results.getByRole('option').count(), 40);
+  assert.equal(await last.locator('img').count(), 0);
+  const height = await results.evaluate(el => el.scrollHeight);
+  await page.getByRole('combobox', { name: 'Quick Find' }).press('ArrowUp');
+  await last.locator('img').waitFor();
+  assert.equal(await last.getAttribute('aria-selected'), 'true');
+  assert.equal(await results.evaluate(el => el.scrollHeight), height);
+  assert.ok(await results.evaluate(el => el.scrollTop > 0));
+});
+
 const examples = () => [
   image('ridge', 'a', '92a45b6c71a5984d', '#31675f'),
   image('desk', 'c', 'abddfaaaeeff938c', '#834130'),

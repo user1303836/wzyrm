@@ -127,8 +127,6 @@
   let list: HTMLDivElement;
   let resultBounds = $state<DOMRectReadOnly>();
   let furthest = $state(0);
-  // Match text is 75px before padding. Leave room for the next few rows as the list scrolls.
-  const detailedRows = $derived(Math.ceil((furthest + (resultBounds?.height ?? 600)) / 75) + 3);
 
   function scrollResults() {
     if (!grid) furthest = Math.max(furthest, list.scrollTop);
@@ -145,6 +143,8 @@
   let pointer: { x: number; y: number } | undefined;
 
   const term = $derived(parsed.query);
+  // Recent rows are 51px with padding. Match text alone is 75px.
+  const detailedRows = $derived(Math.ceil((furthest + (resultBounds?.height ?? 600)) / (term ? 75 : 51)) + 3);
   const searching = $derived(Boolean(term || visual));
   const unscoped = $derived(withoutChannelScope(term));
   const search = $derived(scope && searching && unscoped === null ? `in:#${scope} ${term}`.trim() : term);
@@ -800,8 +800,8 @@
   }
 
   function stepVertical(direction: number) {
-    const rows = Array.from(list.querySelectorAll<HTMLElement>('[data-qf-idx]'));
     if (!grid) return pick(index + direction, true);
+    const rows = Array.from(list.querySelectorAll<HTMLElement>('[data-qf-idx]'));
     const closest = gridNeighbor(rows, index, direction);
     pick(closest ?? (direction > 0 ? 0 : keys.length - 1), true);
   }
@@ -1190,7 +1190,7 @@
               {@const use = item.last_used}
               {@const usage = use && formatUsage(use)}
               {@const i = group.start + n}
-              {@const detailed = grid || group.strip || !term || visual || usageSearch || n < detailedRows || i === index}
+              {@const detailed = grid || group.strip || visual || usageSearch || n < detailedRows || i === index}
               <button
                 id={`qf-result-${i}`} data-qf-idx={i} data-item-id={item.id} data-attachment-id={file?.id}
                 role="option" aria-selected={i === index} aria-label={usage ? title + ', ' + usage : title} tabindex="-1"
