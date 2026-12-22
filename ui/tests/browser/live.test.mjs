@@ -3838,11 +3838,17 @@ for (const legacy of [false, true]) {
       await button('Close settings').click();
     } else {
       assert.equal(await button('Older hub').count(), 0);
-      await page.route('**/api/v1/audio?*', route => route.fulfill({ status: 503, json: { error: 'busy' } }), { times: 1 });
+      // A waveform-ready event can refresh the list before Retry is visible.
+      await page.route('**/api/v1/audio?*', route => route.fulfill({ status: 503, json: { error: 'busy' } }));
     }
     await button('Audio', views).click();
     const status = page.locator('[data-library-status]');
-    if (!legacy) await button('Retry', status).click();
+    if (!legacy) {
+      const retry = button('Retry', status);
+      await retry.waitFor();
+      await page.unroute('**/api/v1/audio?*');
+      await retry.click();
+    }
     await button('Loop').click();
     await page.getByLabel('Search audio').fill(prefix);
     for (const file of attachments) {
