@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.22] - 2026-12-22
+
+Buttery Retina gallery resizing, broad UI and backend responsiveness gains, and collapsible sidebar channels for threads.
+
+### Added
+
+- **Collapsible Channels with Threads:** Channels containing threads now show an aligned disclosure chevron in the sidebar (with optional right-click **Collapse/Expand threads** and keyboard `ArrowLeft`/`ArrowRight` folding) that persists per library, auto-reveals when navigating to a thread, preserves multi-selection and drag-and-drop targets while folded, and animates thread lists with reversible compositor-only `transform` and `opacity` micro-motion.
+
+### Improved
+
+- **Zero-Flash Retina Gallery Resizing & Scrolling:** Freezes mounted gallery bitmaps during live window resizing and fast flings, pre-decodes sharper crops off-DOM once settled, synchronizes `ResizeObserver` sizing with scroll anchors across drag reversals, and isolates desktop sidebar drag width—eliminating tile flashing, forced layouts, and re-render glitches while resizing.
+- **Faster Semantic Grid, Quick Find, Audio & Startup:** Uses live compositor scaling for Semantic Grid zoom (restoring crisp 1:1 cells and territory contours at rest), defers offscreen Quick Find thumbnails and secondary modals/views off the initial bundle (`-73 KiB` gzipped), scales audio waveforms cleanly during live resize, suspends background status polling while hidden, adds `304` weak-ETag revalidation for cached video sprites, and speeds up SQLite `ListTags` queries via the covering index.
+
 ## [0.4.21] - 2026-12-21
 
 Ableton-inspired channel & category vector symbols, optional soft row-wash tints, and an inline-flip right-click symbol picker across all themes.
@@ -344,7 +357,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.21...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.22...HEAD
+[0.4.22]: https://github.com/user1303836/wzyrm/compare/v0.4.21...v0.4.22
 [0.4.21]: https://github.com/user1303836/wzyrm/compare/v0.4.20...v0.4.21
 [0.4.20]: https://github.com/user1303836/wzyrm/compare/v0.4.19...v0.4.20
 [0.4.19]: https://github.com/user1303836/wzyrm/compare/v0.4.18...v0.4.19
