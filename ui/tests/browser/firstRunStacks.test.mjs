@@ -427,6 +427,72 @@ test('large grid crops use a sharper source and recover the thumbnail on preview
   assert.match(await img.getAttribute('src'), /\/fixture\/thumb$/);
 });
 
+test('Retina resizing keeps decoded thumbnails until the final crop is ready', { timeout: 15000 }, async t => {
+  const item = image('landscape', 'wide', null, '#31675f');
+  Object.assign(item.attachments[0], { width: 1800, height: 1000, thumb_url: '/fixture/thumb', preview_url: '/fixture/display' });
+  const page = await grid(t, [item], { width: 1380, deviceScaleFactor: 2 });
+  const img = tile(page, 'landscape').locator('img');
+  await img.evaluate(el => el.decode());
+  assert.match(await img.getAttribute('src'), /\/fixture\/thumb$/);
+  const pending = Promise.withResolvers();
+  await page.route('**/fixture/display', route => pending.resolve(route));
+  const changes = await img.evaluate(async el => {
+    let count = 0;
+    const observer = new MutationObserver(entries => count += entries.length);
+    observer.observe(el, { attributes: true, attributeFilter: ['src'] });
+    const slider = document.querySelector('[aria-label="Thumbnail size"]');
+    for (const size of [300, 200, 290, 190, 300]) {
+      slider.value = size;
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise(requestAnimationFrame);
+    }
+    observer.disconnect();
+    return count;
+  });
+  assert.equal(changes, 0);
+  const route = await pending.promise;
+  assert.ok(await img.evaluate(el => el.complete && el.naturalWidth && el.src.endsWith('/fixture/thumb')));
+  await route.fallback();
+  await page.waitForFunction(() => document.querySelector('[data-sheet-cell] img')?.src.endsWith('/fixture/display'));
+  await img.evaluate(el => el.decode());
+});
+
+test('changing columns keeps the same virtual rows around a deep scroll anchor', async t => {
+  const items = Array.from({ length: 500 }, (_, i) => image('slide' + i, 'slide' + i, null, '#31675f'));
+  const page = await grid(t, items, { width: 1380, deviceScaleFactor: 2 });
+  const feed = page.locator('[data-wzyrm-part="feed"]');
+  await feed.evaluate(el => el.scrollTop = el.scrollHeight * 0.5);
+  const middle = tile(page, 'slide250');
+  await middle.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await middle.focus();
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const measure = () => middle.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return rect.top + rect.height / 2 - el.closest('[data-wzyrm-part="feed"]').getBoundingClientRect().top;
+  });
+  const initial = await measure();
+  await feed.evaluate(el => {
+    window.mountedIds = [];
+    const observer = new MutationObserver(records => {
+      for (const { addedNodes } of records) for (const node of addedNodes) {
+        if (node.dataset?.sheetCell) window.mountedIds.push(node.dataset.itemId);
+      }
+    });
+    observer.observe(el, { subtree: true, childList: true });
+    window.stopMonitoring = () => { observer.disconnect(); return window.mountedIds; };
+  });
+  for (const width of [1150, 940, 800, 740, 1140, 1380]) {
+    await page.setViewportSize({ width, height: 790 });
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const offset = await measure();
+    assert.ok(Math.abs(offset - initial) <= 1, `${width}: ${initial} to ${offset}`);
+  }
+  const visited = await page.evaluate(() => window.stopMonitoring());
+  const distant = visited.filter(id => Math.abs(Number(id.split('slide')[1]) - 250) >= 60);
+  assert.deepEqual(distant, []);
+  assert.ok(await middle.evaluate(el => el === document.activeElement));
+});
+
 test('a long contact sheet keeps focus, ranges and the same photo across window boundaries', async t => {
   const items = Array.from({ length: 160 }, (_, i) => image('take' + i, 'blob' + i, null, '#31675f'));
   const page = await grid(t, items);
