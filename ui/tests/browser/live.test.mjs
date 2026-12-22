@@ -27,7 +27,7 @@ after(async () => {
   await closeHub?.();
 });
 
-// The number of existing posts changes both map detail levels and history pagination.
+// Existing posts can change map detail, history pagination and the position of a new audio clip.
 async function freshLibrary(t) {
   const hub = await startHub();
   const context = await browser.newContext({ baseURL: hub.baseURL, serviceWorkers: 'block' });
@@ -3639,7 +3639,7 @@ test('composer queues the rest of a split in order if the connection drops', asy
 });
 
 test('dragging a WebM voice memo slice advertises the WAV the hub actually exports', async t => {
-  const page = await openPage(t);
+  const page = await openPage(t, await freshLibrary(t));
   const path = join(home, 'voice-trim.webm');
   execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'libopus', path],
     { timeout: 5000 });
@@ -3652,8 +3652,13 @@ test('dragging a WebM voice memo slice advertises the WAV the hub actually expor
   assert.equal(file.kind, 'audio');
   const player = page.locator('[data-audio-id="' + file.id + '"]');
   await player.getByRole('button', { name: 'Toggle slice selection' }).click();
-  await page.waitForFunction(id => document.querySelector('[data-audio-id="' + id + '"] audio')?.duration > 0, file.id);
-  const { x, y, width } = await player.locator('canvas').boundingBox();
+  await page.waitForFunction(id => {
+    const duration = document.querySelector('[data-audio-id="' + id + '"] audio')?.duration;
+    return Number.isFinite(duration) && duration > 0;
+  }, file.id);
+  const canvas = player.locator('canvas');
+  await canvas.scrollIntoViewIfNeeded();
+  const { x, y, width } = await canvas.boundingBox();
   await page.mouse.move(x + width * 0.2, y + 10);
   await page.mouse.down();
   await page.mouse.move(x + width * 0.7, y + 10, { steps: 4 });
