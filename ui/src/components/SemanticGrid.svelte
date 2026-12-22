@@ -119,7 +119,7 @@
 
   let toolbarRef = $state<ReturnType<typeof SemanticGridToolbar> | null>(null);
   let viewportEl = $state<HTMLDivElement | null>(null);
-  let viewport = $state<ViewportSize>({ width: 0, height: 0 });
+  let viewport = $state.raw<ViewportSize>({ width: 0, height: 0 });
 
   let activeTopicId = $state<string | null>(null);
   let hoveredTopicId = $state<string | null>(null);
@@ -132,7 +132,9 @@
   let helpOpen = $state(false);
   let reconnecting = $state(false);
 
-  let camera = $state<CameraState>({ tx: 0, ty: 0, scale: 1 });
+  let camera = $state.raw<CameraState>({ tx: 0, ty: 0, scale: 1 });
+  let layoutScale = $state<number>();
+  let zoomEnd = 0;
   let baseScale = $state(1);
   let userMovedCamera = $state(false);
   let animRaf = 0;
@@ -155,21 +157,21 @@
   const selectedTopic = $derived(selectedCell ? topicById.get(selectedCell.topic_id) ?? null : null);
   const activeTopic = $derived(activeTopicId ? topicById.get(activeTopicId) ?? null : null);
 
-  const camScale = $derived(camera.scale);
+  const camScale = $derived(layoutScale ?? camera.scale);
   const worldW = $derived(Math.max(0, Math.round(metrics.worldWidth * camScale)));
   const worldH = $derived(Math.max(0, Math.round(metrics.worldHeight * camScale)));
 
   const territory = $derived(computeTerritoryGeometry(cells, metrics, camScale));
   const islandLabels = $derived(computeIslandLabels(topics, metrics, camScale));
 
-  const currentZoomMult = $derived(zoomMultiplier(camScale, baseScale));
+  const currentZoomMult = $derived(zoomMultiplier(camera.scale, baseScale));
   const bounds = $derived(zoomBounds(baseScale));
   const renderedCellW = $derived(metrics.cellWidth * camScale);
-  const lod = $derived(lodTierForZoom(currentZoomMult, renderedCellW, cells.length));
+  const lod = $derived(lodTierForZoom(zoomMultiplier(camScale, baseScale), renderedCellW, cells.length));
   const labelOpacity = $derived(islandLabelOpacity(currentZoomMult));
   const directDragEnabled = $derived(currentZoomMult <= 1.06);
-  const canZoomOut = $derived(camScale > bounds.minScale + 0.01);
-  const canZoomIn = $derived(camScale < bounds.maxScale - 0.01);
+  const canZoomOut = $derived(camera.scale > bounds.minScale + 0.01);
+  const canZoomIn = $derived(camera.scale < bounds.maxScale - 0.01);
   const isResettable = $derived(userMovedCamera || Math.abs(currentZoomMult - 1) > 0.06);
 
   const relatedItems = $derived(
@@ -194,10 +196,10 @@
     return ids;
   });
   const visibleCells = $derived(
-    visibleCellsForViewport(cells, metrics, camera, viewport, {
+    viewport.width ? visibleCellsForViewport(cells, metrics, camera, viewport, {
       overscanPx: 260,
       pinnedIds: pinnedCellIds
-    })
+    }) : []
   );
 
   const footerTopic = $derived(activeTopic ?? selectedTopic);
@@ -225,6 +227,23 @@
     }, 160);
   }
 
+  function sharpen() {
+    clearTimeout(zoomEnd);
+    layoutScale = undefined;
+  }
+
+  // Keep hit testing and culling live. Rebuild screen-space contours and tile detail at rest.
+  function zoomTo(next: CameraState) {
+    if (next.scale !== camera.scale) {
+      layoutScale ??= camera.scale;
+      // Don't populate a zoomed-out map with hundreds of detail cards.
+      if (next.scale < layoutScale * 0.6) layoutScale = Math.min(next.scale, baseScale);
+      clearTimeout(zoomEnd);
+      zoomEnd = window.setTimeout(sharpen, 85);
+    }
+    camera = next;
+  }
+
   function stopCameraAnimation() {
     if (animRaf) {
       cancelAnimationFrame(animRaf);
@@ -246,6 +265,7 @@
         Math.abs(camera.ty - target.ty) < 0.5 &&
         Math.abs(camera.scale - target.scale) < 0.001)
     ) {
+      sharpen();
       camera = target;
       return;
     }
@@ -254,18 +274,19 @@
     const duration = 140;
     animTarget = target;
     const step = (now: number) => {
-      const t = Math.min(1, (now - startAt) / duration);
+      const t = Math.max(0, Math.min(1, (now - startAt) / duration));
       const ease = 1 - (1 - t) ** 3;
-      camera = {
+      zoomTo({
         tx: start.tx + (target.tx - start.tx) * ease,
         ty: start.ty + (target.ty - start.ty) * ease,
         scale: start.scale + (target.scale - start.scale) * ease
-      };
+      });
       if (t < 1) {
         animRaf = requestAnimationFrame(step);
       } else {
         animRaf = 0;
         animTarget = null;
+        sharpen();
         camera = target;
       }
     };
@@ -298,6 +319,8 @@
     if (key === lastDatasetKey) return;
     lastDatasetKey = key;
     untrack(() => {
+      stopCameraAnimation();
+      sharpen();
       if (activeTopicId && !topicById.has(activeTopicId)) activeTopicId = null;
       if (selectedId && !cellById.has(selectedId)) {
         selectedId = null;
@@ -328,6 +351,7 @@
   $effect(() => {
     const el = viewportEl;
     if (!el) return;
+    let lastResize = -Infinity;
     const syncSize = (w: number, h: number) => {
       const nextW = Math.round(w);
       const nextH = Math.round(h);
@@ -350,7 +374,15 @@
           }
         );
         baseScale = reframed.baseScale;
-        animateCameraTo(reframed.camera, reframed.shouldAnimate);
+        const now = performance.now();
+        if (now - lastResize < 140) {
+          // Repeatedly restarting the drawer transition leaves a live resize a frame behind.
+          stopCameraAnimation();
+          zoomTo(reframed.camera);
+        } else {
+          animateCameraTo(reframed.camera, reframed.shouldAnimate);
+        }
+        lastResize = now;
       });
     };
 
@@ -364,6 +396,7 @@
     return () => {
       observer.disconnect();
       stopCameraAnimation();
+      sharpen();
       clearTimeout(hoverTimer);
     };
   });
@@ -377,31 +410,18 @@
       e.preventDefault();
       stopCameraAnimation();
 
-      const rect = el.getBoundingClientRect();
-      const anchorX = e.clientX - rect.left;
-      const anchorY = e.clientY - rect.top;
-
-      // Trackpad pinch (ctrlKey) or Mod+wheel always zooms around pointer.
-      if (e.ctrlKey || e.metaKey) {
-        const factor = Math.exp(-e.deltaY * 0.009);
-        camera = zoomAroundPoint(camera, camera.scale * factor, anchorX, anchorY, metrics, viewport, baseScale);
-        userMovedCamera = true;
-        return;
-      }
-
-      // Two-finger pan when zoomed in and gesture has lateral motion or Shift.
+      const pinch = e.ctrlKey || e.metaKey;
       const mult = zoomMultiplier(camera.scale, baseScale);
-      if (mult > 1.05 && (Math.abs(e.deltaX) > 2 || e.shiftKey)) {
+      if (!pinch && mult > 1.05 && (Math.abs(e.deltaX) > 2 || e.shiftKey)) {
         camera = panCamera(camera, -e.deltaX, -e.deltaY, metrics, viewport);
         userMovedCamera = true;
         return;
       }
 
-      // Vertical mousewheel / scroll zooms smoothly around pointer.
-      const factor = Math.exp(-e.deltaY * 0.0022);
-      const next = zoomAroundPoint(camera, camera.scale * factor, anchorX, anchorY, metrics, viewport, baseScale);
-      camera = next;
-      userMovedCamera = Math.abs(zoomMultiplier(next.scale, baseScale) - 1) > 0.04;
+      const rect = el.getBoundingClientRect();
+      const factor = Math.exp(-e.deltaY * (pinch ? 0.009 : 0.0022));
+      zoomTo(zoomAroundPoint(camera, camera.scale * factor, e.clientX - rect.left, e.clientY - rect.top, metrics, viewport, baseScale));
+      userMovedCamera = pinch || Math.abs(zoomMultiplier(camera.scale, baseScale) - 1) > 0.04;
     };
 
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -467,7 +487,7 @@
         const midY = (pts[0].y + pts[1].y) / 2;
         const rect = viewportEl.getBoundingClientRect();
         stopCameraAnimation();
-        camera = zoomAroundPoint(
+        zoomTo(zoomAroundPoint(
           camera,
           pinchState.scale * (dist / pinchState.dist),
           midX - rect.left,
@@ -475,7 +495,7 @@
           metrics,
           viewport,
           baseScale
-        );
+        ));
         userMovedCamera = true;
         return;
       }
@@ -932,7 +952,7 @@
           class:panning={isPanning}
           style:width={`${worldW}px`}
           style:height={`${worldH}px`}
-          style:transform={`translate3d(${Math.round(camera.tx)}px, ${Math.round(camera.ty)}px, 0)`}
+          style:transform={`translate3d(${Math.round(camera.tx)}px, ${Math.round(camera.ty)}px, 0) scale(${camera.scale / camScale})`}
         >
           <!-- Layer 1: Inset Zero-Overlap Territory Contours (Crisp Screen-Space SVG) -->
           <svg
@@ -1258,6 +1278,7 @@
     min-width: 0;
     min-height: 0;
     overflow: clip;
+    contain: strict;
     background: var(--bg-canvas);
     touch-action: none;
     user-select: none;
@@ -1278,6 +1299,8 @@
     position: absolute;
     left: 0;
     top: 0;
+    transform-origin: 0 0;
+    contain: layout style size;
   }
   .sg-world.panning {
     will-change: transform;
