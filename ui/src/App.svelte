@@ -6425,11 +6425,32 @@
       if (!browserNeedsPairing) reconnectSocket();
     })();
 
-    const statusInterval = setInterval(() => {
-      if (!isOffline) refreshStatus();
-      if (!isOffline && !saving && offlineDrops.some(drop => drop.uploading)) void flushOfflineQueue();
-      checkAutomatically();
-    }, 30000);
+    const interval = 30000;
+    let statusTimer = 0;
+    let nextStatus = Date.now() + interval;
+    function scheduleStatus() {
+      clearTimeout(statusTimer);
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now >= nextStatus) {
+        nextStatus = now + interval;
+        if (!isOffline) void refreshStatus();
+        checkAutomatically();
+      }
+      statusTimer = window.setTimeout(scheduleStatus, nextStatus - now);
+    }
+    scheduleStatus();
+    document.addEventListener('visibilitychange', scheduleStatus);
+
+    // A hidden tab may be the only survivor of an interrupted upload.
+    const uploading = $derived(offlineDrops.some(drop => drop.uploading));
+    $effect(() => {
+      if (!uploading) return;
+      const timer = setInterval(() => {
+        if (!isOffline && !saving) void flushOfflineQueue();
+      }, interval);
+      return () => clearInterval(timer);
+    });
 
     const onOnline = () => {
       isOffline = false;
@@ -6502,7 +6523,8 @@
       if (inTauri) document.removeEventListener('click', onExternalLinkClick, true);
       if (tabDumpRefreshTimer) clearTimeout(tabDumpRefreshTimer);
       cancelLiveRefresh();
-      clearInterval(statusInterval);
+      clearTimeout(statusTimer);
+      document.removeEventListener('visibilitychange', scheduleStatus);
       if (disconnectWS) disconnectWS();
       window.removeEventListener('beforeunload', warnUnpersisted);
       window.removeEventListener('storage', syncDeviceSettings);

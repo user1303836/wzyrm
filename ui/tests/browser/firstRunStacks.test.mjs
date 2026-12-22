@@ -162,6 +162,35 @@ async function save(page, note = 'Piano sketch') {
   await page.locator('main article').filter({ hasText: note }).waitFor();
 }
 
+test('hidden windows defer periodic status requests and catch up once on return', async t => {
+  const page = await workspace(t);
+  await page.clock.install();
+  await page.reload();
+  await page.locator('main textarea').waitFor();
+  await page.evaluate(() => {
+    window.statusChecks = 0;
+    const original = window.fetch;
+    window.fetch = (...args) => {
+      if (String(args[0]).includes('/api/v1/status')) window.statusChecks++;
+      return original(...args);
+    };
+    window.hiddenTab = hidden => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    window.hiddenTab(true);
+  });
+  const count = () => page.evaluate(() => window.statusChecks);
+  await page.clock.fastForward(65000);
+  assert.equal(await count(), 0);
+  await page.evaluate(() => window.hiddenTab(false));
+  assert.equal(await count(), 1);
+  await page.evaluate(() => { window.hiddenTab(true); window.hiddenTab(false); });
+  assert.equal(await count(), 1);
+  await page.clock.fastForward(31000);
+  assert.equal(await count(), 2);
+});
+
 test('a fresh browser waits for a confirmed save and retires both hints on copy', async t => {
   const pause = Promise.withResolvers();
   const page = await workspace(t, { beforeSave: pause.promise });
