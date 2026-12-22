@@ -361,7 +361,7 @@ test('Shelf collects Grid drags while collapsed, Lightbox and Quick Find shortcu
   const input = qf.getByRole('combobox');
   await input.fill('Study 4');
   await qf.getByRole('option').filter({ hasText: 'Study 4.jpg' }).first().waitFor();
-  await input.press('Control+Shift+s');
+  await input.press('ControlOrMeta+Shift+s');
   await expectCount(page, 4);
   await input.press('Escape');
   await page.locator('[data-sheet-cell] [aria-label="On shelf"]').first().waitFor();

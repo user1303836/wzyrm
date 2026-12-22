@@ -486,6 +486,68 @@ test('Semantic Grid view switcher, layout, topic filtering, inline search, and D
   assert.equal(overflow, false);
 });
 
+test('wheel zoom updates the map immediately and lays out crisp cells once the gesture ends', async t => {
+  const page = await openApp(t);
+  await page.locator('.view-switch [data-view-mode="semantic"]').click();
+  await page.locator('[data-semantic-cell]').first().waitFor();
+  const stage = page.locator('.sg-viewport');
+  const zoom = await stage.evaluate(async el => {
+    const rect = el.getBoundingClientRect();
+    const world = el.querySelector('.sg-world');
+    const start = world.offsetWidth;
+    let cellWrites = 0;
+    const observer = new MutationObserver(records => {
+      for (const record of records) if (record.target.matches('[data-semantic-cell]')) cellWrites++;
+    });
+    observer.observe(world, { attributes: true, subtree: true, attributeFilter: ['style'] });
+    const sizes = [];
+    for (let i = 0; i < 5; i++) {
+      el.dispatchEvent(new WheelEvent('wheel', {
+        clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+        deltaY: -24, bubbles: true, cancelable: true
+      }));
+      await new Promise(requestAnimationFrame);
+      sizes.push(world.getBoundingClientRect().width);
+    }
+    observer.disconnect();
+    return { start, sizes, cellWrites };
+  });
+  assert.ok(zoom.sizes.every((w, i) => w > (zoom.sizes[i - 1] ?? zoom.start)));
+  assert.equal(zoom.cellWrites, 0);
+  await page.waitForFunction(start => {
+    const world = document.querySelector('.sg-world');
+    return world.offsetWidth > start && new DOMMatrix(getComputedStyle(world).transform).a === 1;
+  }, zoom.start);
+  const end = await stage.locator('.sg-world').evaluate(el => el.offsetWidth);
+  assert.ok(Math.abs(end - zoom.sizes.at(-1)) <= 1);
+});
+
+test('a pan can interrupt Fit before its first frame without leaving the map scaled', async t => {
+  const page = await openApp(t);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('.view-switch [data-view-mode="semantic"]').click();
+  await page.locator('[data-semantic-cell]').first().waitFor();
+  const stage = page.locator('.sg-viewport');
+  const zoom = await stage.evaluate(async el => {
+    const world = el.querySelector('.sg-world');
+    const start = world.offsetWidth;
+    document.querySelector('[data-semantic-zoom="in"]').click();
+    await Promise.resolve();
+    return { start, width: world.offsetWidth, scale: new DOMMatrix(getComputedStyle(world).transform).a };
+  });
+  assert.ok(zoom.width > zoom.start);
+  assert.equal(zoom.scale, 1);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const interrupted = await stage.evaluate(async el => {
+    const world = el.querySelector('.sg-world');
+    document.querySelector('[data-semantic-zoom="reset"]').click();
+    el.dispatchEvent(new WheelEvent('wheel', { deltaX: 20, bubbles: true, cancelable: true }));
+    await new Promise(requestAnimationFrame);
+    return { width: world.offsetWidth, scale: new DOMMatrix(getComputedStyle(world).transform).a };
+  });
+  assert.deepEqual(interrupted, { width: zoom.width, scale: 1 });
+});
+
 test('edge selections stay in the exposed map through every zoom stop, with lines behind the cells', async t => {
   for (const width of [1024, 1280]) {
     const page = await openApp(t, { width, height: 800, theme: 'dark' });

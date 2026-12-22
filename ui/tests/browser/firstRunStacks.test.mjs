@@ -23,7 +23,7 @@ const photo = async (page, name) => {
 
 function post(id, body, day = 13) {
   return {
-    id, body, channel_id: 'general', channel_slug: 'general', tags: [], attachments: [],
+    id, seq: 1, body, channel_id: 'general', channel_slug: 'general', tags: [], attachments: [],
     author_kind: 'user', source_device: 'Desktop', created_at: `2026-12-${day}T12:30:00Z`
   };
 }
@@ -117,8 +117,9 @@ async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, vi
       return reply({ attachment, metadata: attachment?.metadata, location: {} });
     }
     if (request.method() === 'DELETE' && path.includes('/attachments/')) {
-      const id = path.split('/').at(-1);
+      const [, id, seq] = path.match(/\/attachments\/([^/]+)\/at\/(\d+)$/);
       const item = items.find(item => item.attachments.some(file => file.id === id));
+      if (item.seq !== Number(seq)) return route.fulfill({ status: 409 });
       item.attachments = item.attachments.filter(file => file.id !== id);
       if (!item.attachments.length) items.splice(items.indexOf(item), 1);
       return reply({ item_id: item.id, item_deleted: !item.attachments.length, item });
@@ -160,6 +161,65 @@ async function save(page, note = 'Piano sketch') {
   await composer.press('Enter');
   await page.locator('main article').filter({ hasText: note }).waitFor();
 }
+
+test('audio rows stretch the existing waveform while resizing and sharpen at the final width', async t => {
+  const page = await workspace(t, { deviceScaleFactor: 2, width: 1340 });
+  const item = post('take', '');
+  item.attachments.push({
+    id: 'clip', item_id: item.id, kind: 'audio', filename: 'take.wav', duration_ms: 5000,
+    waveform: Array.from({ length: 160 }, (_, i) => (i % 17) / 17)
+  });
+  await page.route('**/api/v1/audio?*', route => route.fulfill({ json: {
+    rows: [{ attachment_id: 'clip' }], items: [item], total_count: 1, total_files: 1, has_more: false
+  } }));
+  await button(page, 'Audio').click();
+  const wave = button(page, 'Seek in take.wav').locator('svg');
+  await wave.waitFor();
+  const initial = await wave.getAttribute('viewBox');
+  const paths = await wave.evaluate(async svg => {
+    const list = svg.closest('[data-wzyrm-part="audio-browser"]');
+    const seen = new Set();
+    for (let i = 0; i < 6; i++) {
+      list.style.width = 1000 - i * 27 + 'px';
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      seen.add(svg.querySelector('path').getAttribute('d'));
+    }
+    return seen.size;
+  });
+  assert.equal(paths, 1);
+  await page.waitForFunction(({ svg, initial }) => svg.getAttribute('viewBox') !== initial &&
+    svg.viewBox.baseVal.width === Math.round(svg.getBoundingClientRect().width * devicePixelRatio),
+    { svg: await wave.elementHandle(), initial });
+});
+
+test('hidden windows defer periodic status requests and catch up once on return', async t => {
+  const page = await workspace(t);
+  await page.clock.install();
+  await page.reload();
+  await page.locator('main textarea').waitFor();
+  await page.evaluate(() => {
+    window.statusChecks = 0;
+    const original = window.fetch;
+    window.fetch = (...args) => {
+      if (String(args[0]).includes('/api/v1/status')) window.statusChecks++;
+      return original(...args);
+    };
+    window.hiddenTab = hidden => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    window.hiddenTab(true);
+  });
+  const count = () => page.evaluate(() => window.statusChecks);
+  await page.clock.fastForward(65000);
+  assert.equal(await count(), 0);
+  await page.evaluate(() => window.hiddenTab(false));
+  assert.equal(await count(), 1);
+  await page.evaluate(() => { window.hiddenTab(true); window.hiddenTab(false); });
+  assert.equal(await count(), 1);
+  await page.clock.fastForward(31000);
+  assert.equal(await count(), 2);
+});
 
 test('a fresh browser waits for a confirmed save and retires both hints on copy', async t => {
   const pause = Promise.withResolvers();
@@ -344,6 +404,39 @@ for (const desktop of [false, true]) {
   });
 }
 
+test('Quick Find renders one page while loading recents and keeps the full offline fallback', async t => {
+  const items = Array.from({ length: 100 }, (_, i) => post('cached' + i, 'Cached note ' + i));
+  const page = await workspace(t, { items });
+  const pending = Promise.withResolvers();
+  await page.route('**/api/v1/items?limit=40', route => pending.resolve(route));
+  await button(page, 'Quick Find').click();
+  const request = await pending.promise;
+  const results = page.locator('#qf-results');
+  assert.equal(await results.getByRole('option').count(), 40);
+  await request.abort();
+  await page.locator('#qf-results[aria-busy="false"]').waitFor();
+  assert.equal(await results.getByRole('option').count(), 100);
+  await page.getByRole('combobox', { name: 'Quick Find' }).press('ArrowUp');
+  await results.getByRole('option', { name: 'Cached note 99', selected: true }).waitFor();
+});
+
+test('Quick Find defers distant recent thumbnails without moving results or losing keyboard targets', async t => {
+  const items = Array.from({ length: 40 }, (_, i) => image('recent' + i, 'entry' + i, null, '#31675f'));
+  const page = await workspace(t, { items });
+  await button(page, 'Quick Find').click();
+  const results = page.locator('#qf-results[aria-busy="false"]');
+  const last = results.locator('[data-attachment-id="recent39"]');
+  await last.waitFor({ state: 'attached' });
+  assert.equal(await results.getByRole('option').count(), 40);
+  assert.equal(await last.locator('img').count(), 0);
+  const height = await results.evaluate(el => el.scrollHeight);
+  await page.getByRole('combobox', { name: 'Quick Find' }).press('ArrowUp');
+  await last.locator('img').waitFor();
+  assert.equal(await last.getAttribute('aria-selected'), 'true');
+  assert.equal(await results.evaluate(el => el.scrollHeight), height);
+  assert.ok(await results.evaluate(el => el.scrollTop > 0));
+});
+
 const examples = () => [
   image('ridge', 'a', '92a45b6c71a5984d', '#31675f'),
   image('desk', 'c', 'abddfaaaeeff938c', '#834130'),
@@ -424,6 +517,118 @@ test('large grid crops use a sharper source and recover the thumbnail on preview
   await page.locator('[data-attachment-id="horizon"] img[src$="/fixture/thumb"]').first().waitFor();
   await img.evaluate(el => el.decode());
   assert.match(await img.getAttribute('src'), /\/fixture\/thumb$/);
+});
+
+test('Grid warms thumbnails outside the viewport and sharpens exposed crops after scrolling', async t => {
+  const items = Array.from({ length: 160 }, (_, i) => {
+    const item = image('wide' + i, 'wide' + i, null, '#31675f');
+    Object.assign(item.attachments[0], {
+      width: 2400, height: 600, thumb_url: '/fixture/thumb' + i, preview_url: '/fixture/display' + i
+    });
+    return item;
+  });
+  const page = await grid(t, items, { width: 1380, deviceScaleFactor: 2 });
+  await page.waitForFunction(() => document.querySelector('[data-sheet-cell] img[src*="/fixture/display"]'));
+  const id = await page.locator('[data-wzyrm-part="feed"]').evaluate(el => {
+    const bottom = el.getBoundingClientRect().bottom;
+    const below = [...el.querySelectorAll('[data-sheet-cell] img')].find(img => img.getBoundingClientRect().top > bottom + 200);
+    return below?.closest('[data-attachment-id]').dataset.attachmentId;
+  });
+  assert.ok(id);
+  const target = tile(page, id);
+  assert.match(await target.locator('img').getAttribute('src'), /\/fixture\/thumb/);
+  await target.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await target.locator('img[src*="/fixture/display"]').waitFor();
+});
+
+test('Retina resizing keeps decoded thumbnails until the final crop is ready', { timeout: 15000 }, async t => {
+  const item = image('landscape', 'wide', null, '#31675f');
+  Object.assign(item.attachments[0], { width: 1800, height: 1000, thumb_url: '/fixture/thumb', preview_url: '/fixture/display' });
+  const page = await grid(t, [item], { width: 1380, deviceScaleFactor: 2 });
+  const img = tile(page, 'landscape').locator('img');
+  await img.evaluate(el => el.decode());
+  assert.match(await img.getAttribute('src'), /\/fixture\/thumb$/);
+  const pending = Promise.withResolvers();
+  await page.route('**/fixture/display', route => pending.resolve(route));
+  const changes = await img.evaluate(async el => {
+    let count = 0;
+    const observer = new MutationObserver(entries => count += entries.length);
+    observer.observe(el, { attributes: true, attributeFilter: ['src'] });
+    const slider = document.querySelector('[aria-label="Thumbnail size"]');
+    for (const size of [300, 200, 290, 190, 300]) {
+      slider.value = size;
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise(requestAnimationFrame);
+    }
+    observer.disconnect();
+    return count;
+  });
+  assert.equal(changes, 0);
+  const route = await pending.promise;
+  assert.ok(await img.evaluate(el => el.complete && el.naturalWidth && el.src.endsWith('/fixture/thumb')));
+  await route.fallback();
+  await page.waitForFunction(() => document.querySelector('[data-sheet-cell] img')?.src.endsWith('/fixture/display'));
+  await img.evaluate(el => el.decode());
+});
+
+test('reversing a size drag keeps newly exposed grid images mounted until it settles', async t => {
+  const items = Array.from({ length: 200 }, (_, i) => image('shot' + i, 'blob' + i, null, '#31675f'));
+  const page = await grid(t, items, { width: 1380 });
+  const slider = page.getByRole('slider', { name: 'Thumbnail size' });
+  const kept = await slider.evaluate(async el => {
+    const images = () => [...document.querySelectorAll('[data-sheet-cell] img')];
+    const change = async size => {
+      el.value = size;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      await Promise.resolve();
+    };
+    const start = new Set(images());
+    await change(el.min);
+    const exposed = images().filter(img => !start.has(img));
+    await change(el.max);
+    await change(el.min);
+    await change(el.max);
+    return { exposed: exposed.length, detached: exposed.filter(img => !img.isConnected).length, total: images().length };
+  });
+  assert.ok(kept.exposed > 0);
+  assert.equal(kept.detached, 0);
+  await page.waitForFunction(total => document.querySelectorAll('[data-sheet-cell] img').length < total, kept.total);
+});
+
+test('changing columns keeps the same virtual rows around a deep scroll anchor', async t => {
+  const items = Array.from({ length: 500 }, (_, i) => image('slide' + i, 'slide' + i, null, '#31675f'));
+  const page = await grid(t, items, { width: 1380, deviceScaleFactor: 2 });
+  const feed = page.locator('[data-wzyrm-part="feed"]');
+  await feed.evaluate(el => el.scrollTop = el.scrollHeight * 0.5);
+  const middle = tile(page, 'slide250');
+  await middle.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await middle.focus();
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const measure = () => middle.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return rect.top + rect.height / 2 - el.closest('[data-wzyrm-part="feed"]').getBoundingClientRect().top;
+  });
+  const initial = await measure();
+  await feed.evaluate(el => {
+    window.mountedIds = [];
+    const observer = new MutationObserver(records => {
+      for (const { addedNodes } of records) for (const node of addedNodes) {
+        if (node.dataset?.sheetCell) window.mountedIds.push(node.dataset.itemId);
+      }
+    });
+    observer.observe(el, { subtree: true, childList: true });
+    window.stopMonitoring = () => { observer.disconnect(); return window.mountedIds; };
+  });
+  for (const width of [1150, 940, 800, 740, 1140, 1380]) {
+    await page.setViewportSize({ width, height: 790 });
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const offset = await measure();
+    assert.ok(Math.abs(offset - initial) <= 1, `${width}: ${initial} to ${offset}`);
+  }
+  const visited = await page.evaluate(() => window.stopMonitoring());
+  const distant = visited.filter(id => Math.abs(Number(id.split('slide')[1]) - 250) >= 60);
+  assert.deepEqual(distant, []);
+  assert.ok(await middle.evaluate(el => el === document.activeElement));
 });
 
 test('a long contact sheet keeps focus, ranges and the same photo across window boundaries', async t => {

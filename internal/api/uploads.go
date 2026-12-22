@@ -429,32 +429,36 @@ func (s *Server) handleServeAttachmentSprite(w http.ResponseWriter, r *http.Requ
 	}
 
 	spritePath := att.SpritePath
-	needsRegen := spritePath == "" || !strings.HasSuffix(spritePath, media.SpriteFilenameSuffix)
-	if !needsRegen {
-		if st, statErr := os.Stat(spritePath); statErr != nil || st.Size() <= 0 {
-			needsRegen = true
+	serve := func(path string) bool {
+		f, err := os.Open(path)
+		if err != nil {
+			return false
 		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil || st.Size() <= 0 {
+			return false
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		w.Header().Set("ETag", fmt.Sprintf(`W/"sprite-%x-%x"`, st.Size(), st.ModTime().UnixNano()))
+		http.ServeContent(w, r, att.ID+media.SpriteFilenameSuffix, att.CreatedAt, f)
+		return true
 	}
-	if needsRegen && att.Kind == "video" && s.media != nil && s.media.HasFFmpeg() {
+	if strings.HasSuffix(spritePath, media.SpriteFilenameSuffix) && serve(spritePath) {
+		return
+	}
+	if att.Kind == "video" && s.media != nil && s.media.HasFFmpeg() {
 		if sp, _, genErr := s.media.EnsureVideoSprite(r.Context(), att); genErr == nil && sp != "" {
 			spritePath = sp
 		}
 	}
 	if spritePath == "" {
 		writeError(w, http.StatusNotFound, "sprite not ready")
-		return
-	}
-
-	f, err := os.Open(spritePath)
-	if err != nil {
+	} else if !serve(spritePath) {
 		writeError(w, http.StatusNotFound, "sprite missing")
-		return
 	}
-	defer f.Close()
-	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-	http.ServeContent(w, r, att.ID+media.SpriteFilenameSuffix, att.CreatedAt, f)
 }
 
 func (s *Server) attachmentPath(ctx context.Context, att *model.Attachment, item *model.Item) (string, string) {

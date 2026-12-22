@@ -124,9 +124,9 @@
   let viewportHeight = $state(0);
   let windowTop = $state(0);
   let scrollStep = $state(0);
-  let scrubbing = $state(false);
-  let zoomEnd = 0;
-  $effect(() => () => clearTimeout(zoomEnd));
+  let resizeWindow = $state.raw<Set<string>>();
+  let resizeEnd = 0;
+  $effect(() => () => clearTimeout(resizeEnd));
   let focused = $state('');
   let collapsed = $state.raw(new Set<string>());
   let expanded = $state.raw(new Set<string>());
@@ -152,6 +152,42 @@
     if (n <= 0) return resolved;
     const sep = resolved.includes('?') ? '&' : '?';
     return `${resolved}${sep}retry=${n}`;
+  }
+
+  type ImageSource = { key: string; id: string; url: string; preview: string | null };
+
+  function gridImage(node: HTMLImageElement, initial: ImageSource) {
+    // A reversal can expose the same new row twice before the window settles.
+    resizeWindow?.add(initial.key);
+    let pending: HTMLImageElement | undefined;
+    let current = '';
+    function cancel() {
+      pending?.removeAttribute('src');
+      pending = undefined;
+    }
+    function update({ id, url, preview }: ImageSource) {
+      cancel();
+      // A null preview keeps the mounted bitmap during a resize or fling.
+      if (preview === null && current) return;
+      if (current === url) return;
+      if (!current || !node.complete || !node.naturalWidth) {
+        node.src = current = url;
+        return;
+      }
+      const next = pending = new Image();
+      next.src = url;
+      void next.decode().then(() => {
+        if (next !== pending) return;
+        pending = undefined;
+        node.src = current = url;
+      }, () => {
+        if (next !== pending) return;
+        pending = undefined;
+        if (preview) unavailablePreviews[id] = preview;
+      });
+    }
+    update(initial);
+    return { update, destroy: cancel };
   }
 
   function visualTile(att: Attachment) {
@@ -300,20 +336,29 @@
   });
   const gridAttachments = $derived(sheet.cells.flatMap(cell => cell.file ? [cell.file] : []));
   const focusedCell = $derived(cellFor(focused));
-  const windowThreshold = 80;
+  const windowThreshold = 48;
   const windowed = $derived(!!scrollContainer && sheet.cells.length > windowThreshold);
   const tabStop = $derived(focusedCell ?? sheet.cells[0]);
+  const moving = $derived(!!resizeWindow || (windowed && scrollStep > 0));
+
+  function deferPreview(cell: Rect) {
+    if (moving) return true;
+    if (!windowed) return false;
+    const margin = preferences.size / 2;
+    return cell.y + cell.height < windowTop - margin || cell.y > windowTop + viewportHeight + margin;
+  }
 
   // Keep the full geometry for ranges, marquee and preview order. Only mount nearby cells.
   function visibleCells(cells: typeof sheet.cells) {
     if (!windowed) return cells;
     // Leave time to load the next rows even when a fling crosses several in a frame.
     const row = preferences.size + 12;
-    const overscan = scrubbing ? Math.max(240, row) : Math.min(preferences.size * 10, Math.max(480, row * 3, scrollStep * 3));
+    const overscan = resizeWindow ? Math.max(240, row) : Math.min(preferences.size * 10, Math.max(480, row * 3, scrollStep * 3));
     const top = windowTop - overscan, bottom = windowTop + viewportHeight + overscan;
     const active = tabStop, post = focusedCell?.tile.item;
     const gallery = (post?.attachments?.length ?? 0) <= windowThreshold ? post : undefined;
     return cells.filter(cell => cell === active || cell.tile.item === gallery || (cell.y < bottom && cell.y + cell.height > top)
+      || resizeWindow?.has(cell.tile.key)
       || (cell.tile.position === 0 && frames.has(cell.tile.key)));
   }
 
@@ -334,10 +379,11 @@
       top = viewport.scrollTop;
       if (lock?.scrollTop === top) return;
       lock = undefined;
-      scrubbing = false;
+      resizeWindow = undefined;
       cancelAnimationFrame(settle);
       if (!pending) pending = requestAnimationFrame(() => {
         pending = 0;
+        if (lock) return;
         scrollStep = Math.abs(top - windowTop);
         windowTop = top;
         if (scrollStep) settle = requestAnimationFrame(() => { scrollStep = 0; });
@@ -379,22 +425,24 @@
     const viewport = scrollContainer;
     if (!viewport) return;
     const tools = toolbarHeight;
-    const measure = () => {
-      viewportHeight = viewport.clientHeight - tools;
-      const bounds = canvas.getBoundingClientRect();
-      canvasLeft = bounds.left;
-      if (drag) {
-        measureMarquee(viewport, bounds);
-        scheduleMarquee();
-      }
-      return bounds.width;
-    };
     // Quiet Mode restores the whole viewport after this layout, before the next resize callback.
     lock = undefined;
-    width = measure();
-    const observer = new ResizeObserver(() => {
-      const available = measure();
-      if (available > 0 && width !== available) reflow(available);
+    viewportHeight = viewport.clientHeight - tools;
+    width = canvas.getBoundingClientRect().width;
+    const observer = new ResizeObserver(entries => {
+      let available = width;
+      let height = viewportHeight;
+      for (const entry of entries) {
+        if (entry.target === canvas) available = entry.contentRect.width;
+        else height = entry.contentRect.height - tools;
+      }
+      if (scrubId) canvasLeft = canvas.getBoundingClientRect().left;
+      if (drag) {
+        measureMarquee(viewport, canvas.getBoundingClientRect());
+        scheduleMarquee();
+      }
+      // Anchor and retain the rows from the previous viewport before changing either dimension.
+      if (available > 0 && (width !== available || height !== viewportHeight)) reflow(available, height);
     });
     observer.observe(canvas);
     observer.observe(viewport);
@@ -409,38 +457,46 @@
   // Re-picking the center on every input would follow a different photo at each column break.
   let lock: { key: string; offset: number; scrollTop: number } | undefined;
 
-  function reflow(available: number, next?: SheetPreferences) {
+  function reflow(available: number, height: number, next?: SheetPreferences) {
     const viewport = scrollContainer;
+    if (width !== available || height !== viewportHeight || (next && next.size !== preferences.size)) {
+      // Keep the starting rows alive if the drag reverses across a column break.
+      resizeWindow ??= new Set(windowed ? visibleCells(sheet.cells).map(cell => cell.tile.key) : []);
+      clearTimeout(resizeEnd);
+      resizeEnd = window.setTimeout(() => { resizeWindow = undefined; }, 110);
+    }
     if (viewport && !lock) {
       const { scrollTop } = viewport;
       const anchor = sheetAnchor(sheet.cells, focusedCell, { x: 0, y: scrollTop, width, height: viewportHeight });
       lock = anchor ? { key: anchor.tile.key, offset: anchor.y + anchor.height / 2 - scrollTop, scrollTop }
         : { key: '', offset: 0, scrollTop };
     }
+    viewportHeight = height;
     width = available;
     if (next) onPreferences(next);
     const current = lock;
     if (!viewport || !current?.key) return;
-    void tick().then(() => {
-      if (!canvas?.isConnected || lock !== current) return;
-      const moved = cellFor(current.key);
-      if (!moved) return;
-      viewport.scrollTop = moved.y + moved.height / 2 - current.offset;
+    const moved = cellFor(current.key);
+    if (!moved) return;
+    // Move the virtual window and scroll together, while the observer's layout is still clean.
+    const target = Math.max(0, moved.y + moved.height / 2 - current.offset);
+    windowTop = target;
+    viewport.scrollTop = target;
+    current.scrollTop = viewport.scrollTop;
+    if (target > current.scrollTop + 1) {
+      // Near the end, the destination may not exist until the taller sheet is mounted.
+      flushSync();
+      viewport.scrollTop = target;
       windowTop = current.scrollTop = viewport.scrollTop;
-    });
+    }
   }
 
   function changePreferences(change: Partial<SheetPreferences>) {
-    if (change.size !== undefined) {
-      scrubbing = !!zoomEnd;
-      clearTimeout(zoomEnd);
-      zoomEnd = window.setTimeout(() => { scrubbing = false; zoomEnd = 0; }, 80);
-    }
     showStackNotice = change.stackDuplicates === true || (change.stackDuplicates === false && !grouped.stackCount)
       || (stacking && change.groupByDate !== undefined);
     if (change.stackDuplicates === false || change.groupByDate !== undefined) expanded = new Set();
     extension = undefined;
-    reflow(width, { ...preferences, ...change });
+    reflow(width, viewportHeight, { ...preferences, ...change });
   }
 
   async function toggleStack(stack: ImageStack) {
@@ -788,8 +844,7 @@
               class:stacked={!!stack && !frame}
               data-stack-id={stack ? stack.lead : undefined}
               class:selected={isSelected(cell.file?.id ?? tile.item.id)}
-              style:left={`${cell.x}px`} style:top={`${cell.y}px`}
-              style:width={`${cell.width}px`} style:height={`${cell.height}px`}
+              style={`left:${cell.x}px;top:${cell.y}px;width:${cell.width}px;height:${cell.height}px`}
               draggable={tile.kind !== 'attachment' && !inTauri && !tile.item._queued}
               onpointerdown={(e) => { if (tile.kind !== 'attachment') handlePointerDown(e, tile.item); }}
               ondragstart={(e) => { if (tile.kind !== 'attachment') handleDragStart(e, tile.item); }}
@@ -872,8 +927,10 @@
     {@const folded = stack && !frames.has(stack.lead)}
     {@const visual = visualTile(att)}
     {@const thumbnail = thumbnailSource(att)}
-    {@const preview = gridPreviewSource(att, cell.width, cell.height, devicePixelRatio.current ?? 1, !!stack && preferences.layout === 'justified')}
-    {@const source = preview && preview !== unavailablePreviews[att.id] ? preview : thumbnail}
+    {@const preview = thumbnail && unavailableThumbnails[att.id] !== thumbnail && deferPreview(cell)
+      ? null : gridPreviewSource(att, cell.width, cell.height, devicePixelRatio.current ?? 1, !!stack && preferences.layout === 'justified')}
+    {@const sharp = preview === unavailablePreviews[att.id] ? '' : preview}
+    {@const source = sharp || thumbnail}
     {@const short = cell.height < 96}
     {@const isSel = isSelected(att.id)}
     <div class="attachment" class:visual class:short class:in-stack={!!stack} oncontextmenu={(e) => onAttachmentContextMenu?.(e, att, tile.item)}
@@ -914,6 +971,7 @@
           ondragstart={(e) => handleDragStart(e, tile.item, att)}
           onpointermove={(e) => {
             if (!drag && att.kind === 'video' && att.sprite_url && (att.sprite_frames ?? 0) > 1) {
+              if (scrubId !== att.id) canvasLeft = canvas.getBoundingClientRect().left;
               scrubId = att.id;
               scrubX = e.clientX;
             }
@@ -922,10 +980,10 @@
           onclick={(e) => handleMediaClick(e, att, tile.item, stack)}>
           {#if visual}
             {#if source && unavailableThumbnails[att.id] !== source}
-              <img src={mediaUrlFor(source, att.id)} class:svg-mat={isSvgImage(att)}
-                alt={att.metadata?.alt_text || att.filename} loading={windowed && source === att.thumb_url ? 'eager' : 'lazy'} draggable="false"
-                onerror={() => {
-                  if (source !== thumbnail && thumbnail) unavailablePreviews[att.id] = source;
+              <img use:gridImage={{ key: tile.key, id: att.id, url: mediaUrlFor(source, att.id), preview: sharp }} class:svg-mat={isSvgImage(att)}
+                alt={att.metadata?.alt_text || att.filename} loading={windowed ? 'eager' : 'lazy'} decoding="async" draggable="false"
+                onerror={(e) => {
+                  if (thumbnail && e.currentTarget.getAttribute('src') !== mediaUrlFor(thumbnail, att.id)) unavailablePreviews[att.id] = att.preview_url || att.content_url;
                   else if (!storageAvailable && !att.source_offline) markMediaFailed(att.id);
                   else unavailableThumbnails[att.id] = source;
                 }}
@@ -1192,7 +1250,7 @@
   .check[aria-pressed="false"] :global(svg) { visibility: hidden; }
   .cell:has(.target:focus-visible) { outline: 2px solid var(--accent); outline-offset: 0; }
   .attachment, .target, .offline { width: 100%; height: 100%; border-radius: inherit; overflow: hidden; }
-  .attachment { position: relative; background: var(--bg-subtle); container: tile / inline-size; }
+  .attachment { position: relative; background: var(--bg-subtle); container: tile / inline-size; contain: strict; }
   .attachment:not(.visual) { border: 1px solid var(--border-subtle); }
   .target, .offline {
     position: relative;
@@ -1217,7 +1275,7 @@
     pointer-events: none;
   }
   .scrub-track div { height: 100%; transform-origin: left center; background: var(--accent); }
-  .target img { flex: none; }
+  .target > img { position: absolute; inset: 0; }
   .scrub-sprite { object-fit: fill; }
   .sheet[data-layout="justified"] .in-stack .target > img { object-fit: contain; }
   .target .filename { max-width: 92%; font-size: 12px; color: var(--ink-primary); }

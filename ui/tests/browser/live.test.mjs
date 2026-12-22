@@ -27,6 +27,14 @@ after(async () => {
   await closeHub?.();
 });
 
+// Existing posts can change map detail, history pagination and the position of a new audio clip.
+async function freshLibrary(t) {
+  const hub = await startHub();
+  const context = await browser.newContext({ baseURL: hub.baseURL, serviceWorkers: 'block' });
+  t.after(async () => { await context.close(); await hub.close(); });
+  return context;
+}
+
 async function openPage(t, sharedContext) {
   const context = sharedContext ?? await browser.newContext({ baseURL, serviceWorkers: 'block' });
   if (!sharedContext) t.after(() => context.close());
@@ -141,6 +149,24 @@ test('window-edge panels keep the focus ring on controls across all themes', asy
   await rail.locator('button:focus-visible').waitFor();
   await page.keyboard.press('Escape');
   await opener.and(page.locator(':focus')).waitFor();
+});
+
+test('crossing the sidebar breakpoint never slides desktop channels into place', async t => {
+  const page = await openPage(t);
+  const rail = page.locator('[data-wzyrm-part="rail"]');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 740, height: 720 });
+  await page.getByRole('button', { name: 'Open channels' }).waitFor();
+  assert.equal(await rail.evaluate(el => el.getAnimations().length), 0);
+  await page.setViewportSize({ width: 800, height: 720 });
+  await page.getByRole('slider', { name: 'Sidebar width' }).waitFor();
+  assert.deepEqual(await rail.evaluate(el => [el.getBoundingClientRect().left, el.getAnimations().length]), [0, 0]);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 740, height: 720 });
+  await page.getByRole('button', { name: 'Open channels' }).press('Enter');
+  await rail.locator('button:focus').waitFor();
+  assert.deepEqual(await rail.evaluate(el => [el.getBoundingClientRect().left, el.getAnimations().length]), [0, 0]);
 });
 
 test('mobile channel sidebar shields composer shortcuts and paste at touch and desktop widths', async t => {
@@ -667,8 +693,8 @@ test('a surviving tab resumes an interrupted upload after its owner disappears',
   await trigger.getByText('1 uploading').waitFor();
   await first.close();
   await other.clock.fastForward(31000);
-  await other.locator('article').getByText(text, { exact: true }).waitFor();
   await trigger.waitFor({ state: 'detached' });
+  await other.locator('article').getByText(text, { exact: true }).waitFor();
 });
 
 test('real IndexedDB keeps a large file across an interrupted chunk upload', async t => {
@@ -985,9 +1011,10 @@ async function uploadImages(page, names) {
   const buffer = await (await page.request.get('/icon-512.png')).body();
   const files = names.map(name => ({ name, mimeType: 'image/png', buffer }));
   await page.locator('main input[type=file]').setInputFiles(files);
-  const created = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  const created = page.waitForResponse(r => /\/api\/v1\/channels\/[^/]+\/items$/.test(r.url()) && r.request().method() === 'POST');
   await page.locator('main textarea').press('Enter');
   const post = await (await created).json();
+  assert.equal(post.channel_slug, 'general');
   const card = page.locator(`main article[data-item-id="${post.id}"]`);
   await card.waitFor();
   return { card, post };
@@ -1038,7 +1065,7 @@ test('touch users can see Stream and Pinned file selectors before selecting anyt
 });
 
 test('one Semantic Grid drag adds a grouped post once to a populated Shelf', async t => {
-  const page = await openPage(t);
+  const page = await openPage(t, await freshLibrary(t));
   const seed = await save(page, 'Existing reference');
   const origin = page.locator('article[data-item-id="' + seed.id + '"]');
   await origin.focus();
@@ -1055,7 +1082,7 @@ test('one Semantic Grid drag adds a grouped post once to a populated Shelf', asy
 });
 
 test('Space activates the focused Semantic Grid Jump button without opening a preview', async t => {
-  const page = await openPage(t);
+  const page = await openPage(t, await freshLibrary(t));
   const { post, card } = await uploadImages(page, ['semantic-space.png']);
   await page.locator('[data-view-mode="semantic"]').click();
   const cell = page.locator('[data-semantic-cell="' + post.id + '"]');
@@ -1511,9 +1538,9 @@ test('a deleted filmstrip selection cannot remain the active Quick Find file', a
   form.append('body', 'filmstripcheck');
   for (const name of ['retained.txt', 'removed.txt']) form.append('files', new Blob([name], { type: 'text/plain' }), name);
   const post = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form })).json();
-  const input = await find(page, 'filmstripcheck');
+  await find(page, 'filmstripcheck');
   const [first, second] = post.attachments;
-  await input.press('Alt+ArrowRight');
+  await page.getByRole('group', { name: 'Attachments' }).getByRole('button', { name: 'Select retained.txt' }).press('Alt+ArrowRight');
   const selected = id => page.locator(`#qf-results [aria-selected="true"][data-attachment-id="${id}"]`);
   await selected(second.id).waitFor();
   assert.equal((await page.request.delete('/api/v1/attachments/' + second.id)).status(), 200);
@@ -1525,7 +1552,7 @@ test('Saved around this time tracks edits and cannot jump to a deleted anchor', 
   const anchor = await save(page, 'aroundpivot');
   const other = await save(page, 'Nearby note');
   const input = await find(page, 'aroundpivot');
-  await input.press('Control+j');
+  await input.press('ControlOrMeta+j');
   await page.getByRole('menuitem', { name: 'Saved around this time' }).click();
   const drawer = page.locator('[data-wzyrm-part="around-time"]');
   await drawer.locator(`[data-around-id="${other.id}"]`).waitFor();
@@ -1646,7 +1673,7 @@ test('Quick Find closes the action menu if its selected file vanishes', async t 
   form.append('files', new Blob(['document']), 'lost.txt');
   const post = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form })).json();
   const input = await find(page, post.body);
-  await input.press('Control+j');
+  await input.press('ControlOrMeta+j');
   const menu = page.getByRole('menu', { name: 'Item actions' });
   await menu.getByText('Share 24h Link to File').waitFor();
   await input.press('End');
@@ -1655,7 +1682,7 @@ test('Quick Find closes the action menu if its selected file vanishes', async t 
   if (await menu.isVisible()) await input.press('Enter');
   await menu.waitFor({ state: 'detached' });
   assert.equal(await page.getByRole('dialog').count(), 1);
-  await input.press('Control+j');
+  await input.press('ControlOrMeta+j');
   await menu.getByText('Share 24h Link to Item').waitFor();
 });
 
@@ -2460,7 +2487,7 @@ test('connecting two libraries copies complete items to the renamed channel and 
   await page.getByText('Connect Existing Hub', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Hub Address' }).fill(baseURL);
   await page.locator('[data-bring-local-items]').check();
-  await page.getByRole('button', { name: 'Test & Connect' }).click();
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await page.getByText(/Copied 1 item\. 1 could not be copied/).waitFor();
   assert.equal(posts.length, 1);
   assert.equal(posts[0].url(), baseURL + '/api/v1/channels/' + general.id + '/items');
@@ -3612,7 +3639,7 @@ test('composer queues the rest of a split in order if the connection drops', asy
 });
 
 test('dragging a WebM voice memo slice advertises the WAV the hub actually exports', async t => {
-  const page = await openPage(t);
+  const page = await openPage(t, await freshLibrary(t));
   const path = join(home, 'voice-trim.webm');
   execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'libopus', path],
     { timeout: 5000 });
@@ -3625,8 +3652,13 @@ test('dragging a WebM voice memo slice advertises the WAV the hub actually expor
   assert.equal(file.kind, 'audio');
   const player = page.locator('[data-audio-id="' + file.id + '"]');
   await player.getByRole('button', { name: 'Toggle slice selection' }).click();
-  await page.waitForFunction(id => document.querySelector('[data-audio-id="' + id + '"] audio')?.duration > 0, file.id);
-  const { x, y, width } = await player.locator('canvas').boundingBox();
+  await page.waitForFunction(id => {
+    const duration = document.querySelector('[data-audio-id="' + id + '"] audio')?.duration;
+    return Number.isFinite(duration) && duration > 0;
+  }, file.id);
+  const canvas = player.locator('canvas');
+  await canvas.scrollIntoViewIfNeeded();
+  const { x, y, width } = await canvas.boundingBox();
   await page.mouse.move(x + width * 0.2, y + 10);
   await page.mouse.down();
   await page.mouse.move(x + width * 0.7, y + 10, { steps: 4 });
@@ -3806,11 +3838,17 @@ for (const legacy of [false, true]) {
       await button('Close settings').click();
     } else {
       assert.equal(await button('Older hub').count(), 0);
-      await page.route('**/api/v1/audio?*', route => route.fulfill({ status: 503, json: { error: 'busy' } }), { times: 1 });
+      // A waveform-ready event can refresh the list before Retry is visible.
+      await page.route('**/api/v1/audio?*', route => route.fulfill({ status: 503, json: { error: 'busy' } }));
     }
     await button('Audio', views).click();
     const status = page.locator('[data-library-status]');
-    if (!legacy) await button('Retry', status).click();
+    if (!legacy) {
+      const retry = button('Retry', status);
+      await retry.waitFor();
+      await page.unroute('**/api/v1/audio?*');
+      await retry.click();
+    }
     await button('Loop').click();
     await page.getByLabel('Search audio').fill(prefix);
     for (const file of attachments) {
@@ -4791,7 +4829,7 @@ test('Inspector, Around Time and Semantic Grid agree on remaining Tab Dump count
     const inspector = await drawer.getByText(/^\d+ (of \d+ )?tabs$/).textContent();
     await drawer.getByRole('button', { name: 'Close inspector' }).click();
     const input = await find(page, title);
-    await input.press('Control+j');
+    await input.press('ControlOrMeta+j');
     await page.getByRole('menuitem', { name: 'Saved around this time' }).click();
     const anchor = page.locator('[data-around-id="' + item.id + '"][data-anchor="true"]');
     const anchorCount = anchor.getByText(/^Tab dump ·/);
@@ -5371,7 +5409,7 @@ test('large library finds old files and samples and keeps the Quick Find cursor 
   const cursor = () => results.evaluate(el => [el.querySelector('[aria-selected=true]').dataset.itemId, el.scrollTop]);
   const before = await cursor();
   assert.ok(before[0] && before[1] > 0);
-  await input.press('Control+Enter');
+  await input.press('ControlOrMeta+Enter');
   await page.getByText('Showing 60 of 60 results').waitFor();
   assert.deepEqual(await cursor(), before);
   const ids = await results.getByRole('option').evaluateAll(rows => rows.map(row => row.dataset.itemId));
@@ -6029,8 +6067,7 @@ test('selecting a Tab Dump title keeps the selection and Enter still opens it', 
 });
 
 test('channel sidebar restores each stream reading position until returning to latest', async t => {
-  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
-  t.after(() => context.close());
+  const context = await freshLibrary(t);
   for (const slug of ['general', 'notes']) {
     for (let i = 0; i < 32; i++) {
       const response = await context.request.post('/api/v1/channels/' + slug + '/items', { data: { body: slug + ' page ' + i } });

@@ -127,8 +127,6 @@
   let list: HTMLDivElement;
   let resultBounds = $state<DOMRectReadOnly>();
   let furthest = $state(0);
-  // Match text is 75px before padding. Leave room for the next few rows as the list scrolls.
-  const detailedRows = $derived(Math.ceil((furthest + (resultBounds?.height ?? 600)) / 75) + 3);
 
   function scrollResults() {
     if (!grid) furthest = Math.max(furthest, list.scrollTop);
@@ -145,6 +143,8 @@
   let pointer: { x: number; y: number } | undefined;
 
   const term = $derived(parsed.query);
+  // Recent rows are 51px with padding. Match text alone is 75px.
+  const detailedRows = $derived(Math.ceil((furthest + (resultBounds?.height ?? 600)) / (term ? 75 : 51)) + 3);
   const searching = $derived(Boolean(term || visual));
   const unscoped = $derived(withoutChannelScope(term));
   const search = $derived(scope && searching && unscoped === null ? `in:#${scope} ${term}`.trim() : term);
@@ -196,7 +196,8 @@
     const controller = new AbortController();
     const signal = controller.signal;
     recentError = false;
-    const request = slug ? fetchChannelItems(slug, { limit: 40, signal }) : fetchGlobalItems('everything', undefined, 40, { signal });
+    const request = slug ? fetchChannelItems(slug, { limit: quickFindPageSize, signal })
+      : fetchGlobalItems('everything', undefined, quickFindPageSize, { signal });
     const other = slug ? null : fetchGlobalItems('recent', undefined, 4, { signal }).catch(() => null);
     void Promise.all([request, other]).then(([items, arrivals]) => {
       if (signal.aborted) return;
@@ -353,7 +354,6 @@
     : liveChannels);
   const cached = $derived(recentItems.filter((item) => !item._queued && (!scope || item.channel_slug === scope)));
   const liveGroups = $derived.by(() => {
-    const local = recents ?? cached;
     const groups: ResultGroup[] = [];
     let offset = channelHits.length;
     function add(label: string, items: Item[], strip?: Hit[]) {
@@ -378,7 +378,7 @@
       const tagNames = chips.filter(chip => chip.kind === 'tag').map(chip => chip.value);
       const instant: Item[] = [];
       if ((loading || searchError) && (!chips.length || (tagNames.length === chips.length && !parsed.text.trim()))) {
-        sources: for (const source of [local, cached]) {
+        sources: for (const source of [recents ?? [], cached]) {
           for (const it of source) {
             if (tagNames.length) {
               const tagged = taggedItem(it, tagNames);
@@ -397,6 +397,7 @@
       for (const it of [...results, ...instant]) if (!unique.has(it.id)) unique.set(it.id, it);
       add('Matches', [...unique.values()]);
     } else {
+      const local = recents ?? (recentError ? cached : cached.slice(0, quickFindPageSize));
       const scoped = (rows: Hit[]) => scope ? rows.filter((hit) => hit.item.channel_slug === scope) : rows;
       const used = scoped(recall.used), opened = scoped(recall.opened);
       const shown = new Set([...used, ...opened].map((hit) => hit.item.id));
@@ -800,8 +801,8 @@
   }
 
   function stepVertical(direction: number) {
-    const rows = Array.from(list.querySelectorAll<HTMLElement>('[data-qf-idx]'));
     if (!grid) return pick(index + direction, true);
+    const rows = Array.from(list.querySelectorAll<HTMLElement>('[data-qf-idx]'));
     const closest = gridNeighbor(rows, index, direction);
     pick(closest ?? (direction > 0 ? 0 : keys.length - 1), true);
   }
@@ -1190,7 +1191,7 @@
               {@const use = item.last_used}
               {@const usage = use && formatUsage(use)}
               {@const i = group.start + n}
-              {@const detailed = grid || group.strip || !term || visual || usageSearch || n < detailedRows || i === index}
+              {@const detailed = grid || group.strip || visual || usageSearch || n < detailedRows || i === index}
               <button
                 id={`qf-result-${i}`} data-qf-idx={i} data-item-id={item.id} data-attachment-id={file?.id}
                 role="option" aria-selected={i === index} aria-label={usage ? title + ', ' + usage : title} tabindex="-1"

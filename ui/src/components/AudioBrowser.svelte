@@ -383,9 +383,11 @@
   .columns, .regions {
     --inset: 13px;
     --controls: 64px;
-    --column-gap: clamp(6px, 1.2cqi, 20px);
+    --column-gap: clamp(6px, 1.2%, 20px);
   }
   .columns {
+    /* Resolve the gap in grid layout, including both insets, without restyling every row on resize. */
+    --column-gap: clamp(6px, 1.2% + var(--inset) * 0.024, 20px);
     display: grid;
     grid-template-columns: var(--controls) minmax(130px, 1.12fr) minmax(115px, 1fr) 53px 40px 35px 112px minmax(68px, 0.47fr) 102px;
     column-gap: var(--column-gap);
