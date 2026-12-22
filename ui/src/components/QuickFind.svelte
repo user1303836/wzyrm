@@ -196,7 +196,8 @@
     const controller = new AbortController();
     const signal = controller.signal;
     recentError = false;
-    const request = slug ? fetchChannelItems(slug, { limit: 40, signal }) : fetchGlobalItems('everything', undefined, 40, { signal });
+    const request = slug ? fetchChannelItems(slug, { limit: quickFindPageSize, signal })
+      : fetchGlobalItems('everything', undefined, quickFindPageSize, { signal });
     const other = slug ? null : fetchGlobalItems('recent', undefined, 4, { signal }).catch(() => null);
     void Promise.all([request, other]).then(([items, arrivals]) => {
       if (signal.aborted) return;
@@ -353,7 +354,6 @@
     : liveChannels);
   const cached = $derived(recentItems.filter((item) => !item._queued && (!scope || item.channel_slug === scope)));
   const liveGroups = $derived.by(() => {
-    const local = recents ?? cached;
     const groups: ResultGroup[] = [];
     let offset = channelHits.length;
     function add(label: string, items: Item[], strip?: Hit[]) {
@@ -378,7 +378,7 @@
       const tagNames = chips.filter(chip => chip.kind === 'tag').map(chip => chip.value);
       const instant: Item[] = [];
       if ((loading || searchError) && (!chips.length || (tagNames.length === chips.length && !parsed.text.trim()))) {
-        sources: for (const source of [local, cached]) {
+        sources: for (const source of [recents ?? [], cached]) {
           for (const it of source) {
             if (tagNames.length) {
               const tagged = taggedItem(it, tagNames);
@@ -397,6 +397,7 @@
       for (const it of [...results, ...instant]) if (!unique.has(it.id)) unique.set(it.id, it);
       add('Matches', [...unique.values()]);
     } else {
+      const local = recents ?? (recentError ? cached : cached.slice(0, quickFindPageSize));
       const scoped = (rows: Hit[]) => scope ? rows.filter((hit) => hit.item.channel_slug === scope) : rows;
       const used = scoped(recall.used), opened = scoped(recall.opened);
       const shown = new Set([...used, ...opened].map((hit) => hit.item.id));

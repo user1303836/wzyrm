@@ -159,7 +159,7 @@ export function searchTerms(query: string) {
 export function matchingAttachments(item: Item, query: string): Attachment[] {
   if (item.last_used) return item.attachments?.filter(file => file.id === item.last_used?.attachment_id) ?? [];
   let attachments = matchedAttachments(item);
-  if (!attachments.length) return attachments;
+  if (!attachments.length || (!query && !item.similarity?.attachment_id && !item.match_context?.attachment_id)) return attachments;
   const { filters, text } = parseSearchFilters(query, undefined, true);
   const tags: string[] = [], kinds: string[] = [], extensions: string[] = [];
   let url = false;

@@ -404,6 +404,22 @@ for (const desktop of [false, true]) {
   });
 }
 
+test('Quick Find renders one page while loading recents and keeps the full offline fallback', async t => {
+  const items = Array.from({ length: 100 }, (_, i) => post('cached' + i, 'Cached note ' + i));
+  const page = await workspace(t, { items });
+  const pending = Promise.withResolvers();
+  await page.route('**/api/v1/items?limit=40', route => pending.resolve(route));
+  await button(page, 'Quick Find').click();
+  const request = await pending.promise;
+  const results = page.locator('#qf-results');
+  assert.equal(await results.getByRole('option').count(), 40);
+  await request.abort();
+  await page.locator('#qf-results[aria-busy="false"]').waitFor();
+  assert.equal(await results.getByRole('option').count(), 100);
+  await page.getByRole('combobox', { name: 'Quick Find' }).press('ArrowUp');
+  await results.getByRole('option', { name: 'Cached note 99', selected: true }).waitFor();
+});
+
 test('Quick Find defers distant recent thumbnails without moving results or losing keyboard targets', async t => {
   const items = Array.from({ length: 40 }, (_, i) => image('recent' + i, 'entry' + i, null, '#31675f'));
   const page = await workspace(t, { items });
