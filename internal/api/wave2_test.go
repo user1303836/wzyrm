@@ -618,6 +618,14 @@ func TestWave2AudioSliceVideoSpriteAndMetadata(t *testing.T) {
 	if spRec.Code != http.StatusOK || spRec.Header().Get("Content-Type") != "image/jpeg" || spRec.Body.Len() < 500 {
 		t.Fatalf("expected 200 image/jpeg sprite, got %d ct=%s bytes=%d", spRec.Code, spRec.Header().Get("Content-Type"), spRec.Body.Len())
 	}
+	tag := spRec.Header().Get("ETag")
+	if tag == "" {
+		t.Fatal("missing sprite ETag")
+	}
+	again := doReq(h, http.MethodGet, readyVid.Attachments[0].SpriteURL, nil, map[string]string{"If-None-Match": tag})
+	if again.Code != http.StatusNotModified || again.Body.Len() != 0 {
+		t.Fatalf("cached sprite returned %d and %d bytes", again.Code, again.Body.Len())
+	}
 }
 
 type apiRoundTripFunc func(*http.Request) (*http.Response, error)
