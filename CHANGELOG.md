@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.23] - 2026-12-22
+
+Notched compact icon rail mode for the left sidebar and a fix for the persistent resize-divider highlight.
+
+### Added
+
+- **Notched Compact Icon Rail:** Dragging the left sidebar resize divider past its `196px` minimum (`60px` further left with `16px` hysteresis) snaps into a `42px` icon-only rail mirroring the right utility bar. Channels render with their bespoke vector symbols and soft row-wash tints inside an independently scrollable middle section (keeping `Expand` / `Quick Find` pinned at top and `Recently Deleted` / `Add a device` / `Settings` pinned at bottom), with unclipped top-layer hover/keyboard tooltips, full drag-and-drop and right-click symbol picker support, macOS overlay titlebar clearance, and per-library persistence. Drag right past the notch, double-click the divider, click **Expand sidebar**, or toggle **Configure lenses → Compact icon rail** to return to your saved width.
+
+### Fixed
+
+- **Persistent Sidebar Resize Highlight:** Prevents mouse resizing from leaving keyboard focus trapped on the full-height divider (which caused modifier keys like Caps Lock, Shift, Ctrl, Option, Cmd, or Escape to stick a double-bordered blue focus bar on the edge), cancels and rolls back interrupted drags (`Escape`, `pointercancel`, `lostpointercapture`, blur, or secondary clicks), and draws a single restrained `1px` accent hairline on genuine `Tab` focus.
+
 ## [0.4.22] - 2026-12-22
 
 Buttery Retina gallery resizing, broad UI and backend responsiveness gains, and collapsible sidebar channels for threads.
@@ -357,7 +369,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.22...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.23...HEAD
+[0.4.23]: https://github.com/user1303836/wzyrm/compare/v0.4.22...v0.4.23
 [0.4.22]: https://github.com/user1303836/wzyrm/compare/v0.4.21...v0.4.22
 [0.4.21]: https://github.com/user1303836/wzyrm/compare/v0.4.20...v0.4.21
 [0.4.20]: https://github.com/user1303836/wzyrm/compare/v0.4.19...v0.4.20
