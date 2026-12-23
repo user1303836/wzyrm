@@ -96,9 +96,9 @@ export function waveformPalette(canvas: HTMLCanvasElement) {
   const style = getComputedStyle(canvas);
   const token = (name: string) => style.getPropertyValue('--' + name).trim();
   return {
-    accent: token('accent'), wash: token('accent-soft'), muted: token('ink-muted'),
+    accent: token('accent'), wash: token('wave-selection') || token('accent-soft'), muted: token('ink-muted'),
     canvasColor: token('bg-canvas'), sidebar: token('bg-sidebar'), font: token('font-mono'),
-    ink: token('wave-played'), ghost: style.color, danger: token('status-danger'),
+    ink: token('wave-played'), ghost: style.color, danger: token('wave-clip') || token('status-danger'),
     hairline: token('border-hairline'), grid: token('border-subtle'), tick: token('border-strong'),
     warm: token('sample-low'), bright: token('sample-high')
   };
@@ -121,6 +121,8 @@ export function drawWaveform(canvas: HTMLCanvasElement, palette: ReturnType<type
   const { accent, muted, canvasColor, ink, ghost, danger, hairline, grid, warm, bright } = palette;
   const pixel = 1 / dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // Clear before filling so translucent --bg-sidebar themes never ghost across redraws.
+  ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = palette.sidebar;
   ctx.fillRect(0, 0, width, height);
   ctx.fillStyle = canvasColor;

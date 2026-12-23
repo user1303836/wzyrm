@@ -334,6 +334,7 @@
 {#if menu.open}
   <div
     bind:this={menuEl}
+    data-wzyrm-part="context-menu"
     data-wzyrm-context-menu
     role="menu"
     aria-label={menu.label ?? 'Context actions'}
@@ -436,6 +437,7 @@
   {#if openSubmenu}
     <div
       bind:this={subMenuEl}
+      data-wzyrm-part="context-menu"
       data-wzyrm-context-menu
       data-wzyrm-context-submenu={openSubmenu.id}
       role="menu"

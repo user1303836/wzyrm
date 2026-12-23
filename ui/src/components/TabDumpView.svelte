@@ -665,7 +665,7 @@
   {/if}
 {/snippet}
 
-<div class="dump flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--bg-canvas)] relative">
+<div data-wzyrm-part="tab-dump" class="dump flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--bg-canvas)] relative">
   <!-- Full-canvas header matching App.svelte height + macOS traffic-light clearance -->
   <header
     data-wzyrm-part="header"
@@ -1003,7 +1003,7 @@
                         >
                           <AssetThumbnail item={tab} attachment={visualAtt} fill />
                           {#if visualAtt.kind === 'video'}
-                            <span class="pointer-events-none absolute bottom-1.5 right-1.5 font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white inline-flex items-center gap-1">
+                            <span class="pointer-events-none absolute bottom-1.5 right-1.5 font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--media-badge-bg)] text-[var(--media-badge-ink)] inline-flex items-center gap-1">
                               <Icon name="play" size={9} />
                               {#if visualAtt.duration_ms}<span>{formatDuration(visualAtt.duration_ms)}</span>{/if}
                             </span>
@@ -1050,7 +1050,7 @@
                             type="button"
                             onpointerdown={(e) => handleTabPointerDown(e, tab)}
                             onclick={(e) => e.stopPropagation()}
-                            class="p-0.5 rounded-sm text-[var(--ink-faint)] group-hover:text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-grab active:cursor-grabbing touch-none shrink-0"
+                            class="p-0.5 rounded-sm text-[var(--ink-muted)] group-hover:text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-grab active:cursor-grabbing touch-none shrink-0"
                             title="Drag onto a sidebar channel to extract"
                             aria-label={`Drag ${title} to a channel`}
                           >
@@ -1256,7 +1256,7 @@
                     type="button"
                     onpointerdown={(e) => handleTabPointerDown(e, tab)}
                     onclick={(e) => e.stopPropagation()}
-                    class="mt-0.5 p-0.5 rounded-sm text-[var(--ink-faint)] group-hover:text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-grab active:cursor-grabbing touch-none shrink-0"
+                    class="mt-0.5 p-0.5 rounded-sm text-[var(--ink-muted)] group-hover:text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-grab active:cursor-grabbing touch-none shrink-0"
                     title="Drag onto a sidebar channel to extract"
                     aria-label={`Drag ${title} to a channel`}
                   >

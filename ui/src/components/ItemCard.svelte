@@ -895,7 +895,7 @@
           {/if}
 
           {@render tagsFor(img, true)}
-          <div class="pointer-events-none absolute bottom-1.5 right-1.5 opacity-0 group-hover/img:opacity-100 transition font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white/95">
+          <div class="pointer-events-none absolute bottom-1.5 right-1.5 opacity-0 group-hover/img:opacity-100 transition font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--media-badge-bg)] text-[var(--media-badge-ink)]">
             {#if img.width && img.height}{img.width}×{img.height} · {/if}{formatBytes(img.size_bytes)}
           </div>
         </div>
@@ -917,7 +917,7 @@
           class={`group/vid relative rounded-lg overflow-hidden border transition ${
             isSel
               ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
-              : 'border-[var(--border-subtle)] bg-black'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-media)]'
           }`}
         >
           {#if onToggleSelectAttachment}

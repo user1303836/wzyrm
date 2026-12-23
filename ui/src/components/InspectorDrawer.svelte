@@ -473,13 +473,13 @@
                 <span class="flex h-24 items-center justify-center"><Icon name="image" size={18} /></span>
               {/if}
             </button>
-            <span class="pointer-events-none absolute top-2 right-2 font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white uppercase">
+            <span class="pointer-events-none absolute top-2 right-2 font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--media-badge-bg)] text-[var(--media-badge-ink)] uppercase">
               {effectiveMeta.format || fileExtension(effectiveAtt.filename)}
             </span>
           </div>
           <div class="-mt-2">{@render fileTitle(effectiveAtt)}</div>
         {:else if effectiveAtt.kind === 'video'}
-          <div class="rounded-lg border border-[var(--border-subtle)] bg-black overflow-hidden relative">
+          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-media)] overflow-hidden relative">
             <button
               type="button"
               {...attachmentDragProps(effectiveAtt, onToast, selectedAttachments)}
@@ -492,25 +492,25 @@
                   src={resolveAssetUrl(effectiveAtt.thumb_url)}
                   alt={effectiveAtt.filename}
                   draggable="false"
-                  class="w-full max-h-[196px] object-contain bg-black block"
+                  class="w-full max-h-[196px] object-contain bg-[var(--bg-media)] block"
                 />
               {:else}
-                <div class="h-32 flex items-center justify-center text-white/60">
+                <div class="h-32 flex items-center justify-center text-[var(--media-control-ink)] opacity-60">
                   <Icon name="video" size={24} />
                 </div>
               {/if}
               <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <span class="w-9 h-9 rounded-full bg-black/65 border border-white/20 text-white flex items-center justify-center">
+                <span class="w-9 h-9 rounded-full bg-[var(--media-badge-bg)] border border-[var(--media-badge-border)] text-[var(--media-control-ink)] flex items-center justify-center">
                   <Icon name="play" size={14} />
                 </span>
               </div>
               <div class="pointer-events-none absolute top-2 right-2 flex items-center gap-1">
                 {#if effectiveAtt.duration_ms}
-                  <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white">
+                  <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--media-badge-bg)] text-[var(--media-badge-ink)]">
                     {formatDuration(effectiveAtt.duration_ms)}
                   </span>
                 {/if}
-                <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white uppercase">
+                <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--media-badge-bg)] text-[var(--media-badge-ink)] uppercase">
                   {fileExtension(effectiveAtt.filename)}
                 </span>
               </div>

@@ -452,13 +452,13 @@
             >
               <img use:stripFade src={meta.objectUrl} alt={f.name} draggable="false" class="w-full h-full object-cover"
                 onerror={(event) => imagePreviewFailed(f, event.currentTarget.getAttribute('src'))} />
-              <div class="absolute inset-x-0 bottom-0 px-1 py-0.5 bg-black/65 text-[9px] font-mono-meta text-white/95 truncate opacity-0 group-hover/prev:opacity-100 transition">
+              <div class="absolute inset-x-0 bottom-0 px-1 py-0.5 bg-[var(--media-badge-bg)] text-[9px] font-mono-meta text-[var(--media-badge-ink)] truncate opacity-0 group-hover/prev:opacity-100 transition">
                 {f.name}
               </div>
               <button
                 type="button"
                 onclick={() => removeFile(idx)}
-                class="absolute top-1 right-1 w-[18px] h-[18px] rounded-full bg-black/70 hover:bg-black text-white flex items-center justify-center transition cursor-pointer"
+                class="absolute top-1 right-1 w-[18px] h-[18px] rounded-full bg-[var(--media-badge-bg)] hover:bg-[var(--bg-media)] text-[var(--media-control-ink)] flex items-center justify-center transition cursor-pointer"
                 aria-label={`Remove ${f.name}`}
               >
                 <Icon name="x" size={11} strokeWidth={2} />
@@ -478,17 +478,17 @@
                 </div>
               {/if}
               <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <span class="w-6 h-6 rounded-full bg-black/65 text-white flex items-center justify-center">
+                <span class="w-6 h-6 rounded-full bg-[var(--media-badge-bg)] text-[var(--media-control-ink)] flex items-center justify-center">
                   <Icon name="play" size={10} />
                 </span>
               </div>
-              <span class="pointer-events-none absolute bottom-1 left-1 px-1 py-0.2 rounded-sm bg-black/70 font-mono-meta text-[9px] text-white">
+              <span class="pointer-events-none absolute bottom-1 left-1 px-1 py-0.2 rounded-sm bg-[var(--media-badge-bg)] font-mono-meta text-[9px] text-[var(--media-badge-ink)]">
                 {meta.durationMs ? formatDuration(meta.durationMs) : formatBytes(f.size)}
               </span>
               <button
                 type="button"
                 onclick={() => removeFile(idx)}
-                class="absolute top-1 right-1 w-[18px] h-[18px] rounded-full bg-black/70 hover:bg-black text-white flex items-center justify-center transition cursor-pointer"
+                class="absolute top-1 right-1 w-[18px] h-[18px] rounded-full bg-[var(--media-badge-bg)] hover:bg-[var(--bg-media)] text-[var(--media-control-ink)] flex items-center justify-center transition cursor-pointer"
                 aria-label={`Remove ${f.name}`}
               >
                 <Icon name="x" size={11} strokeWidth={2} />

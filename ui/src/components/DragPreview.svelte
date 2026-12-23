@@ -137,6 +137,7 @@
   <div
     popover="manual"
     use:topLayer
+    data-wzyrm-part="drag-preview"
     data-drag-preview="true"
     data-drag-preview-mode={displayMode}
     aria-hidden="true"
@@ -154,8 +155,8 @@
               {#if card.thumb.url}
                 <img src={card.thumb.url} alt="" class="w-full h-full object-cover block" />
                 {#if card.thumb.isVideo}
-                  <div class="absolute inset-0 flex items-center justify-center bg-black/20">
-                    <span class="w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center">
+                  <div class="absolute inset-0 flex items-center justify-center bg-[var(--media-scrim)]">
+                    <span class="w-5 h-5 rounded-full bg-[var(--media-badge-bg)] text-[var(--media-control-ink)] flex items-center justify-center">
                       <Icon name="play" size={9} />
                     </span>
                   </div>
@@ -202,8 +203,8 @@
         <div class="relative w-full h-[80px] bg-[var(--bg-subtle)] overflow-hidden">
           <img src={thumb.url!} alt="" class="w-full h-full object-cover block" />
           {#if thumb.isVideo}
-            <div class="absolute inset-0 flex items-center justify-center bg-black/20">
-              <span class="w-6 h-6 rounded-full bg-black/70 text-white flex items-center justify-center">
+            <div class="absolute inset-0 flex items-center justify-center bg-[var(--media-scrim)]">
+              <span class="w-6 h-6 rounded-full bg-[var(--media-badge-bg)] text-[var(--media-control-ink)] flex items-center justify-center">
                 <Icon name="play" size={11} />
               </span>
             </div>

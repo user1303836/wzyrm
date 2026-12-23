@@ -201,8 +201,14 @@
     const styles = getComputedStyle(canvasEl);
     const token = (name: string) => styles.getPropertyValue('--' + name).trim();
     return {
-      rest: styles.color, hover: token('ink-muted'), cursor: token('ink-primary'), baseline: token('border-strong'),
-      accent: token('accent'), selection: token('accent-soft'), played: token('wave-played')
+      rest: styles.color,
+      hover: token('wave-hover') || token('ink-muted'),
+      cursor: token('wave-cursor') || token('ink-primary'),
+      baseline: token('wave-baseline') || token('border-strong'),
+      accent: token('accent'),
+      playing: token('wave-playing') || token('accent'),
+      selection: token('wave-selection') || token('accent-soft'),
+      played: token('wave-played')
     };
   });
 
@@ -217,7 +223,7 @@
     if (canvas.height !== h) canvas.height = h;
     ctx.clearRect(0, 0, w, h);
 
-    const played = playing ? colors.accent : colors.played;
+    const played = playing ? colors.playing : colors.played;
     const progX = Math.round(progress * w);
     const hovX = hoverRatio !== null ? Math.round(hoverRatio * w) : -1;
     const line = Math.max(1, Math.round(scale));
@@ -728,7 +734,6 @@
   .clocks.full { grid-column: 1 / -1; }
   canvas {
     grid-area: 2 / 2;
-    --wave-rest: color-mix(in srgb, var(--ink-primary) 52%, transparent);
     color: var(--wzyrm-wave-rest, var(--wave-rest));
   }
 </style>

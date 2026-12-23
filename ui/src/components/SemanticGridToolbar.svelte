@@ -3,7 +3,7 @@
   import { tick } from 'svelte';
   import type { BuiltinThemeId } from '../lib/theme';
   import type { SemanticGridMode, SemanticGridTopic } from '../lib/types';
-  import { formatZoomMultiplier, getTopicColorToken } from '../lib/semanticGrid';
+  import { formatZoomMultiplier, getTopicColorToken, type ResolvedSemanticGridPalette } from '../lib/semanticGrid';
   import Icon from './Icon.svelte';
 
   let {
@@ -17,6 +17,7 @@
     mode,
     colorCapable,
     themeKey,
+    palette,
     zoomMultiplier,
     canZoomOut,
     canZoomIn,
@@ -42,6 +43,7 @@
     mode: SemanticGridMode;
     colorCapable: boolean;
     themeKey: BuiltinThemeId;
+    palette?: ResolvedSemanticGridPalette;
     zoomMultiplier: number;
     canZoomOut: boolean;
     canZoomIn: boolean;
@@ -161,6 +163,7 @@
         aria-selected={activeTopicId === null}
         class="sg-topic-chip"
         class:active={activeTopicId === null}
+        data-wzyrm-part="semantic-topic"
         data-semantic-topic="all"
         onclick={() => onSelectTopic(null)}
       >
@@ -169,7 +172,7 @@
       </button>
 
       {#each topics as topic (topic.id)}
-        {@const token = getTopicColorToken(topic.color_slot, themeKey, topic.dominant_color, preferDominant)}
+        {@const token = getTopicColorToken(topic.color_slot, palette ?? themeKey, topic.dominant_color, preferDominant)}
         {@const isActive = activeTopicId === topic.id}
         {@const isHovered = hoveredTopicId === topic.id}
         {@const displayCount = hasQuery ? (topicMatchCounts.get(topic.id) ?? 0) : topic.count}
@@ -181,10 +184,13 @@
           class:active={isActive}
           class:hovered={isHovered}
           class:empty-match={hasQuery && displayCount === 0}
+          data-wzyrm-part="semantic-topic"
           data-semantic-topic={topic.id}
           style:--chip-swatch={token.swatch}
           style:--chip-tint={token.surfaceHover}
           style:--chip-border={token.contour}
+          style:--chip-ink={token.ink}
+          style:--chip-muted={token.inkMuted}
           title={topic.summary ? `${topic.label} — ${topic.summary}` : topic.label}
           onmouseenter={() => onHoverTopic(topic.id)}
           onmouseleave={() => { if (hoveredTopicId === topic.id) onHoverTopic(null); }}
@@ -468,9 +474,12 @@
     cursor: pointer;
     transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease, opacity 110ms ease;
   }
-  .sg-topic-chip:hover {
+  .sg-topic-chip:hover:not(.active) {
     background: var(--chip-tint, var(--bg-hover));
-    color: var(--ink-primary);
+    color: var(--chip-ink, var(--ink-primary));
+  }
+  .sg-topic-chip:hover:not(.active) .sg-chip-count {
+    color: var(--chip-muted, var(--ink-secondary));
   }
   .sg-topic-chip.active {
     background: var(--action-primary-bg);
@@ -599,7 +608,7 @@
     align-items: center;
     gap: 1px;
     padding: 2px;
-    border-radius: calc(var(--radius-control) + 1px);
+    border-radius: min(calc(var(--radius-control) + 1px), calc(var(--radius-control) * 2));
     background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
     flex: none;

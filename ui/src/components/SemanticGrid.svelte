@@ -19,6 +19,7 @@
     lodTierForZoom,
     panCamera,
     reframeCameraOnResize,
+    resolveSemanticGridPalette,
     scaledCellRect,
     stepZoomMultiplier,
     visibleCellsForViewport,
@@ -117,9 +118,37 @@
   // Silence unused prop warning while honoring contract signature cleanly.
   $effect(() => { void activeNavKind; });
 
+  let rootEl = $state<HTMLElement | null>(null);
   let toolbarRef = $state<ReturnType<typeof SemanticGridToolbar> | null>(null);
   let viewportEl = $state<HTMLDivElement | null>(null);
   let viewport = $state.raw<ViewportSize>({ width: 0, height: 0 });
+  let themeRevision = $state(0);
+
+  $effect(() => {
+    if (typeof window === 'undefined') return;
+    const bump = () => { themeRevision += 1; };
+    window.addEventListener('wzyrm-theme-changed', bump);
+    const observer = typeof MutationObserver === 'function' ? new MutationObserver(bump) : null;
+    observer?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-custom-theme', 'class']
+    });
+    return () => {
+      window.removeEventListener('wzyrm-theme-changed', bump);
+      observer?.disconnect();
+    };
+  });
+
+  const palette = $derived.by(() => {
+    void themeRevision;
+    const tk = themeKey;
+    if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') {
+      return resolveSemanticGridPalette(tk);
+    }
+    const el = rootEl ?? document.documentElement;
+    const isCustomTheme = Boolean(document.documentElement.dataset.customTheme);
+    return resolveSemanticGridPalette(tk, getComputedStyle(el), { isCustomTheme });
+  });
 
   let activeTopicId = $state<string | null>(null);
   let hoveredTopicId = $state<string | null>(null);
@@ -823,6 +852,7 @@
 </script>
 
 <section
+  bind:this={rootEl}
   class="sg-root"
   data-wzyrm-part="semantic-grid"
   aria-label="Semantic Grid map"
@@ -840,6 +870,7 @@
       {mode}
       colorCapable={Boolean(data?.color_capable)}
       {themeKey}
+      {palette}
       zoomMultiplier={currentZoomMult}
       {canZoomOut}
       {canZoomIn}
@@ -967,7 +998,7 @@
           >
             {#each topics as topic (topic.id)}
               {@const contour = territory.contours.get(topic.id)}
-              {@const token = getTopicColorToken(topic.color_slot, themeKey, topic.dominant_color, preferDominant)}
+              {@const token = getTopicColorToken(topic.color_slot, palette, topic.dominant_color, preferDominant)}
               {@const isActive = activeTopicId === topic.id}
               {@const isHovered = hoveredTopicId === topic.id}
               {@const isDimmedTopic = activeTopicId !== null && !isActive}
@@ -981,6 +1012,7 @@
                   stroke-opacity={isDimmedTopic ? 0.18 : isActive || isHovered ? 0.95 : 0.62}
                   stroke-width={isActive || isHovered ? 1.75 : 1.15}
                   stroke-linejoin="round"
+                  data-wzyrm-part="semantic-territory"
                   class="sg-territory-path"
                 />
               {/if}
@@ -992,7 +1024,7 @@
               {@const topic = topicById.get(cell.topic_id)}
               {@const token = getTopicColorToken(
                 topic?.color_slot ?? 0,
-                themeKey,
+                palette,
                 cell.dominant_color ?? topic?.dominant_color,
                 preferDominant
               )}
@@ -1034,7 +1066,7 @@
                 {@const targetTopic = topicById.get(arc.targetTopicId)}
                 {@const tok = getTopicColorToken(
                   targetTopic?.color_slot ?? 0,
-                  themeKey,
+                  palette,
                   targetTopic?.dominant_color,
                   preferDominant
                 )}
@@ -1044,7 +1076,7 @@
                 <path
                   d={arc.path}
                   fill="none"
-                  stroke="var(--bg-canvas)"
+                  stroke="var(--sg-canvas, var(--bg-canvas))"
                   stroke-width={emphasized ? 4.4 : 3.2}
                   stroke-opacity={mutedByHover ? 0.14 : 0.72}
                   stroke-linecap="round"
@@ -1057,6 +1089,7 @@
                   stroke-opacity={baseOpacity}
                   stroke-dasharray={arc.outsideFilter ? '4 4' : 'none'}
                   stroke-linecap="round"
+                  data-wzyrm-part="semantic-edge"
                 />
                 <circle
                   cx={arc.x2}
@@ -1064,7 +1097,7 @@
                   r={emphasized ? 4.4 : 3.2}
                   fill={tok.swatch}
                   fill-opacity={mutedByHover ? 0.25 : emphasized ? 1 : 0.9}
-                  stroke="var(--bg-canvas)"
+                  stroke="var(--sg-canvas, var(--bg-canvas))"
                   stroke-width="1.4"
                 />
               {/each}
@@ -1079,7 +1112,7 @@
               aria-hidden="true"
             >
               {#each islandLabels as lbl (lbl.topicId)}
-                {@const token = getTopicColorToken(lbl.colorSlot, themeKey, lbl.dominantColor, preferDominant)}
+                {@const token = getTopicColorToken(lbl.colorSlot, palette, lbl.dominantColor, preferDominant)}
                 <div
                   class="sg-island-label"
                   style:left={`${lbl.x}px`}
@@ -1119,7 +1152,7 @@
       {#if selectedCell && !quietMode}
         {@const detailToken = getTopicColorToken(
           selectedTopic?.color_slot ?? 0,
-          themeKey,
+          palette,
           selectedCell.dominant_color ?? selectedTopic?.dominant_color,
           preferDominant
         )}
@@ -1130,6 +1163,7 @@
           related={relatedItems}
           {mode}
           {themeKey}
+          {palette}
           onClose={clearSelection}
           onSelectTopic={(tid) => selectTopic(activeTopicId === tid ? null : tid)}
           onSelectRelated={handleSelectRelated}
@@ -1237,8 +1271,8 @@
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-    background: var(--bg-canvas);
-    color: var(--ink-primary);
+    background: var(--sg-canvas, var(--bg-canvas));
+    color: var(--sg-ink, var(--ink-primary));
     position: relative;
   }
 
@@ -1282,7 +1316,7 @@
     min-height: 0;
     overflow: clip;
     contain: strict;
-    background: var(--bg-canvas);
+    background: var(--sg-canvas, var(--bg-canvas));
     touch-action: none;
     user-select: none;
   }

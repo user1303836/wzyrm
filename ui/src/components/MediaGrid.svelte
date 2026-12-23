@@ -817,7 +817,7 @@
             {@const frame = stack && frames.get(stack.lead)}
             {#if stack && frame && tile.position === 0}
               {@const allSelected = stack.files.every(file => isSelected(file.id))}
-              <div class="stack-frame" style:top={`${frame.y}px`} style:height={`${frame.height}px`}>
+              <div class="stack-frame" data-wzyrm-part="media-stack" style:top={`${frame.y}px`} style:height={`${frame.height}px`}>
                 <div class="stack-header" role="group" aria-label="Expanded stack"
                   data-browse-nav onfocusin={() => focusTile(tile)}>
                   <button type="button" aria-expanded="true" onclick={() => toggleStack(stack)}>
@@ -837,7 +837,7 @@
                 </div>
               </div>
             {/if}
-            <div data-sheet-cell={tile.key} data-item-id={tile.item.id} role="group" class="cell"
+            <div data-wzyrm-part="media-tile" data-sheet-cell={tile.key} data-item-id={tile.item.id} role="group" class="cell"
               {@attach cell.width >= (cell.file?.kind === 'video' ? 92 : 56) && cell.height >= 56 && onShelf(tile.item.id, cell.file?.id) ? shelfBadge({
                 visual: !!cell.file && visualTile(cell.file), video: cell.file?.kind === 'video', stacked: !!stack && !frame
               }) : undefined}
@@ -855,7 +855,7 @@
         </section>
       {/each}
       {#if marquee}
-        <div class="marquee" data-sheet-marquee style:transform={`translate3d(${marquee.x}px, ${marquee.y}px, 0)`}
+        <div class="marquee" data-wzyrm-part="marquee" data-sheet-marquee style:transform={`translate3d(${marquee.x}px, ${marquee.y}px, 0)`}
           style:--w={`${marquee.width}px`} style:--h={`${marquee.height}px`}></div>
       {/if}
     </div>

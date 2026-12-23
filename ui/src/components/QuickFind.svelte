@@ -1042,6 +1042,7 @@
         {/each}
         <input
           bind:this={input} value={parsed.text} oninput={typeQuery} oncompositionend={typeQuery}
+          data-wzyrm-part="search-input"
           role="combobox" aria-label="Quick Find" aria-expanded="true" aria-controls="qf-results"
           aria-activedescendant={menu ? `qf-action-${actionIndex}` : keys.length ? `qf-result-${index}` : undefined}
           autocomplete="off" spellcheck="false"
@@ -1169,6 +1170,7 @@
           <h3>Channels</h3>
           {#each channelHits as ch, n (ch.id)}
             <button role="option" id={`qf-result-${n}`} aria-selected={index === n} tabindex="-1" data-qf-idx={n}
+              data-wzyrm-part="search-result"
               class="result channel" onpointermove={(e) => point(e, n)} onclick={() => perform(() => jump(undefined, ch))}>
               <ChannelSymbol channel={ch} size={15} /> {ch.name}
             </button>
@@ -1194,6 +1196,7 @@
               {@const detailed = grid || group.strip || visual || usageSearch || n < detailedRows || i === index}
               <button
                 id={`qf-result-${i}`} data-qf-idx={i} data-item-id={item.id} data-attachment-id={file?.id}
+                data-wzyrm-part="search-result"
                 role="option" aria-selected={i === index} aria-label={usage ? title + ', ' + usage : title} tabindex="-1"
                 aria-describedby={match && !group.strip ? `qf-label-${i} qf-snippet-${i}` : undefined}
                 class="result" class:can-drag={!item._queued && !file?.source_offline}

@@ -246,6 +246,7 @@
 
     <div
       data-wzyrm-part="modal"
+      data-wzyrm-kind="tab-dump"
       tabindex="-1"
       use:focusPanel
       use:escape={() => { if (!submitting) onClose(); }}

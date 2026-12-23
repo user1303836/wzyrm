@@ -354,7 +354,7 @@
 {#if open}
   <div class="overlay" role="dialog" aria-modal="true" aria-label="Add a device">
     <button type="button" aria-label="Close" onclick={onClose} use:overlayDrag class="backdrop"></button>
-    <div class="panel" data-wzyrm-part="modal" data-add-device-modal="true" tabindex="-1" use:focusPanel use:escape={onClose}>
+    <div class="panel" data-wzyrm-part="modal" data-wzyrm-kind="add-device" data-add-device-modal="true" tabindex="-1" use:focusPanel use:escape={onClose}>
       <header data-tauri-drag-region>
         <h2>{choosing ? 'Where do you want to use wzyrm?' : 'Add a device'}</h2>
         <button type="button" class="quiet" onclick={onClose} aria-label="Close"><Icon name="x" size={15} /></button>
@@ -434,8 +434,8 @@
               <div class="qr-frame">
                 <svg data-pair-qr="true" role="img" aria-label="Scan to pair this device" width={qr.viewBoxSize * 3.5}
                   viewBox={'0 0 ' + qr.viewBoxSize + ' ' + qr.viewBoxSize} shape-rendering="crispEdges">
-                  <rect width="100%" height="100%" fill="var(--media-light)" />
-                  <path d={qr.path} fill="var(--bg-media)" />
+                  <rect width="100%" height="100%" fill="var(--qr-ground, #ffffff)" />
+                  <path d={qr.path} fill="var(--qr-ink, #111113)" />
                 </svg>
               </div>
             {/if}
@@ -594,7 +594,7 @@
   .qr-frame {
     flex-shrink: 0;
     padding: 5px;
-    background: var(--media-light);
+    background: var(--qr-ground, #ffffff);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-card);
   }

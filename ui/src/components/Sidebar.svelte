@@ -1057,6 +1057,7 @@
   {:else}
     <div
       role="group"
+      data-wzyrm-part="channel-row"
       class="nav-row channel-row"
       class:active={!!current}
       class:thread-parent={threadParent === ch.id}
@@ -1121,7 +1122,7 @@
       id={`threads-${ch.id}`} inert={folded} class:related={pointerDrag.hoveredSlug === ch.slug}>
       {#if !folded || threadMotions.has(ch.id)}
         {#each ch.threads as th (th.id)}
-          <button type="button" data-sidebar-thread={th.id} data-thread-drop-id={th.id}
+          <button type="button" data-wzyrm-part="thread-row" data-sidebar-thread={th.id} data-thread-drop-id={th.id}
             class:file-target={draggingFiles}
             aria-label={compact ? th.title : undefined} data-tip={railTip(`${name} · ${th.title}`, th.item_count)}
             ondrop={(event) => dropFiles(event, ch, th.id)}
@@ -1448,6 +1449,7 @@
           {:else}
             <button
               type="button"
+              data-wzyrm-part="category-row"
               class="category-btn"
               class:menu-target={catMenuTarget}
               class:just-updated={catUpdated}

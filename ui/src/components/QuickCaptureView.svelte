@@ -659,7 +659,7 @@
               <button
                 type="button"
                 onclick={() => removeFile(idx)}
-                class="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/70 text-white flex items-center justify-center cursor-pointer"
+                class="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-[var(--media-badge-bg)] text-[var(--media-control-ink)] flex items-center justify-center cursor-pointer"
                 aria-label={`Remove ${f.name}`}
               >
                 <Icon name="x" size={9} strokeWidth={2.2} />

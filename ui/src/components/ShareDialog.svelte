@@ -171,7 +171,7 @@
   }
 </script>
 
-<dialog use:showDialog={() => { if (!pending) onClose(); }} aria-label="Share"
+<dialog data-wzyrm-part="share-dialog" use:showDialog={() => { if (!pending) onClose(); }} aria-label="Share"
   oncancel={(e) => { if (pending) e.preventDefault(); else onClose(); }}>
   <form onsubmit={submit}>
     <header data-tauri-drag-region><Icon name="share" size={16} /> {canLink ? 'Share for 24 hours' : 'Share'}</header>

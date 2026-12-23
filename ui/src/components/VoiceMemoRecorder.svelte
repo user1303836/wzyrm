@@ -147,7 +147,8 @@
     const reduced = prefersReducedMotion.current;
     const scale = devicePixelRatio.current ?? 1;
     const snap = (value: number) => Math.round(value * scale) / scale;
-    const token = armed ? '--status-danger' : '--wave-played';
+    const token = armed ? '--wave-clip' : '--wave-played';
+    const tokenFallback = armed ? '--status-danger' : '--ink-primary';
     let frame = 0;
     let width = 0;
     let height = 0;
@@ -173,8 +174,10 @@
     };
     const refresh = () => {
       const style = getComputedStyle(node);
-      ink = style.getPropertyValue(token).trim();
-      idle = style.getPropertyValue('--wave-idle').trim();
+      ink = style.getPropertyValue(token).trim() || style.getPropertyValue(tokenFallback).trim();
+      idle = style.getPropertyValue('--wave-idle').trim()
+        || style.getPropertyValue('--wzyrm-wave-rest').trim()
+        || style.getPropertyValue('--wave-rest').trim();
       const box = node.getBoundingClientRect();
       const w = Math.round(box.width * scale), h = Math.round(box.height * scale);
       if (node.width !== w) node.width = w;

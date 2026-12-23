@@ -229,6 +229,7 @@
   class:sz-medium={sizeTier === 'medium'}
   class:sz-expanded={sizeTier === 'expanded'}
   class:code={cell.kind === 'code'}
+  data-wzyrm-part="semantic-cell"
   data-semantic-cell={cell.item_id}
   data-topic-id={cell.topic_id}
   data-col={cell.col}
@@ -579,6 +580,9 @@
       </div>
     {/if}
   </div>
+  {#if selected}
+    <span class="sg-selected-ring" aria-hidden="true"></span>
+  {/if}
 </div>
 
 {#snippet shelfMarker()}
@@ -591,7 +595,7 @@
 
 <style>
   .sg-cell {
-    --card-radius: 7px;
+    --card-radius: max(0px, calc(var(--sg-cell-radius, var(--radius-card)) - 1px));
     --stack-shift: 3px;
     --stack-shift-deep: 6px;
     position: absolute;
@@ -611,7 +615,7 @@
       filter 140ms ease;
   }
   .sg-cell.sz-medium {
-    --card-radius: 8px;
+    --card-radius: var(--sg-cell-radius, var(--radius-card));
     --stack-shift: 4px;
     --stack-shift-deep: 7px;
   }
@@ -620,7 +624,7 @@
     --stack-shift-deep: 2px;
   }
   .sg-cell.sz-expanded {
-    --card-radius: 9px;
+    --card-radius: min(calc(var(--sg-cell-radius, var(--radius-card)) * 9 / 8), calc(var(--sg-cell-radius, var(--radius-card)) + 1px));
     --stack-shift: 4.5px;
     --stack-shift-deep: 8px;
   }
@@ -631,7 +635,7 @@
     z-index: 2;
     width: 100%;
     height: 100%;
-    border-radius: calc(var(--card-radius) - 1px);
+    border-radius: max(0px, calc(var(--card-radius) - 1px));
     overflow: hidden;
     background: inherit;
     transition:
@@ -742,12 +746,27 @@
   .sg-cell.selected:not(.is-stack) {
     background: var(--cell-sel-bg);
     border-color: var(--accent);
-    box-shadow: 0 0 0 1.5px var(--accent), var(--shadow-toolbar);
+    box-shadow: var(--shadow-toolbar);
   }
   .sg-cell.selected.is-stack .sg-cell-body {
     background: var(--cell-sel-bg);
     border-color: var(--accent);
-    box-shadow: 0 0 0 1.5px var(--accent), var(--shadow-toolbar);
+    box-shadow: var(--shadow-toolbar);
+  }
+  /* Paint the selection ring on its own element so --shadow-toolbar: none never invalidates it. */
+  .sg-selected-ring {
+    position: absolute;
+    inset: -1px;
+    border-radius: var(--card-radius);
+    box-shadow: 0 0 0 1.5px var(--accent);
+    pointer-events: none;
+    z-index: 4;
+  }
+  .sg-cell.is-stack > .sg-selected-ring {
+    inset: 0 var(--stack-shift) var(--stack-shift) 0;
+  }
+  .sg-cell.is-deep-stack > .sg-selected-ring {
+    inset: 0 var(--stack-shift-deep) var(--stack-shift-deep) 0;
   }
 
   .sg-cell.dimmed {
@@ -1050,7 +1069,7 @@
     position: relative;
     width: 100%;
     height: 100%;
-    border-radius: calc(var(--card-radius) - 3px);
+    border-radius: max(0px, calc(var(--card-radius) - 3px));
     overflow: hidden;
     background: var(--bg-media);
   }

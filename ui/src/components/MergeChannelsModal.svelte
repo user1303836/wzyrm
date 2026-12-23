@@ -257,6 +257,7 @@
 
   <div
     data-wzyrm-part="modal"
+    data-wzyrm-kind="merge"
     use:focusPanel
     tabindex="-1"
     use:escape={handleEscape}

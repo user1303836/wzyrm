@@ -15,6 +15,7 @@
     getTopicColorToken,
     summarizePostItems,
     type ClassifiedRelated,
+    type ResolvedSemanticGridPalette,
     type TopicColorToken
   } from '../lib/semanticGrid';
   import { useShelfMembership } from '../lib/shelfMembership.svelte';
@@ -40,6 +41,7 @@
     related,
     mode,
     themeKey,
+    palette,
     onClose,
     onSelectTopic,
     onSelectRelated,
@@ -61,6 +63,7 @@
     related: ClassifiedRelated[];
     mode: SemanticGridMode;
     themeKey: BuiltinThemeId;
+    palette?: ResolvedSemanticGridPalette;
     onClose: () => void;
     onSelectTopic: (topicId: string) => void;
     onSelectRelated: (rel: ClassifiedRelated) => void;
@@ -654,7 +657,7 @@
           {#each related as rel (rel.item_id)}
             {@const relToken = getTopicColorToken(
               rel.topic?.color_slot ?? 0,
-              themeKey,
+              palette ?? themeKey,
               rel.targetCell?.dominant_color ?? rel.topic?.dominant_color,
               preferDominant
             )}

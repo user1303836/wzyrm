@@ -79,6 +79,7 @@
     canvas.addEventListener('wheel', wheel, { passive: false });
     window.addEventListener('wzyrm-theme-changed', themeChanged);
     window.addEventListener('resize', themeChanged);
+    document.fonts?.addEventListener('loadingdone', themeChanged);
     const observer = new MutationObserver(themeChanged);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-custom-theme'] });
     return () => {
@@ -86,6 +87,7 @@
       canvas.removeEventListener('wheel', wheel);
       window.removeEventListener('wzyrm-theme-changed', themeChanged);
       window.removeEventListener('resize', themeChanged);
+      document.fonts?.removeEventListener('loadingdone', themeChanged);
     };
   });
 
@@ -239,13 +241,12 @@
   .stage { align-items: stretch; border-block: 1px solid var(--border-subtle); background: var(--bg-sidebar); flex: none; }
   .plot { position: relative; flex: 1; min-width: 0; height: clamp(230px, 34dvh, 408px); overflow: hidden; user-select: none; }
   canvas {
-    --wave-rest: color-mix(in srgb, var(--ink-primary) 52%, var(--bg-sidebar));
     color: var(--wzyrm-wave-rest, var(--wave-rest));
     display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair;
   }
   canvas:active { cursor: grabbing; }
   .playhead {
-    pointer-events: none; position: absolute; top: 21px; bottom: 0; background: var(--accent);
+    pointer-events: none; position: absolute; top: 21px; bottom: 0; background: var(--wave-playing, var(--accent));
   }
   .playhead::before {
     position: absolute; content: ''; right: calc(100% + 1px); width: 11px; top: 0; bottom: 0;
@@ -278,7 +279,7 @@
     content: ''; position: absolute; inset: 0 0 auto; height: min(1px, 100%); z-index: 1;
     pointer-events: none; background: var(--ink-primary);
   }
-  .peak.clip::after { height: 4px; background: var(--status-danger); }
+  .peak.clip::after { height: 4px; background: var(--wave-clip, var(--status-danger)); }
   .track span {
     position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%);
     color: var(--ink-muted); font: 10px var(--font-mono);

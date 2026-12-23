@@ -23,9 +23,11 @@ import {
   islandLabelOpacity,
   lodTierForZoom,
   panCamera,
+  parseCssColor,
   parseHexColor,
   reframeCameraOnResize,
   relativeLuminance,
+  resolveSemanticGridPalette,
   resolveTileCopy,
   scaledCellRect,
   scaleMetrics,
@@ -83,26 +85,34 @@ function makeTopic(overrides) {
   };
 }
 
-test('palette tokens meet WCAG AA contrast across all 5 built-in themes and 10 slots', () => {
+test('palette tokens meet WCAG AA/AAA contrast across all 5 built-in themes, 10 slots, and resting/hovered/selected states', () => {
   const themes = ['light', 'paper', 'mono', 'dark', 'charcoal'];
   for (const theme of themes) {
     for (let slot = 0; slot < 10; slot++) {
       const tok = getTopicColorToken(slot, theme);
       assert.ok(
         contrastRatio(tok.surface, tok.ink) >= 7.0,
-        `${theme}[${slot}] primary ink contrast too low`
+        `${theme}[${slot}] resting primary ink contrast too low (${contrastRatio(tok.surface, tok.ink).toFixed(2)})`
       );
       assert.ok(
         contrastRatio(tok.surface, tok.inkMuted) >= 4.5,
-        `${theme}[${slot}] muted ink contrast too low`
+        `${theme}[${slot}] resting muted ink contrast too low (${contrastRatio(tok.surface, tok.inkMuted).toFixed(2)})`
+      );
+      assert.ok(
+        contrastRatio(tok.surfaceHover, tok.ink) >= 7.0,
+        `${theme}[${slot}] hovered primary ink contrast too low (${contrastRatio(tok.surfaceHover, tok.ink).toFixed(2)})`
+      );
+      assert.ok(
+        contrastRatio(tok.surfaceHover, tok.inkMuted) >= 4.5,
+        `${theme}[${slot}] hovered muted ink contrast too low (${contrastRatio(tok.surfaceHover, tok.inkMuted).toFixed(2)})`
       );
       assert.ok(
         contrastRatio(tok.selectedBg, tok.selectedInk) >= 7.0,
-        `${theme}[${slot}] selected ink contrast too low`
+        `${theme}[${slot}] selected ink contrast too low (${contrastRatio(tok.selectedBg, tok.selectedInk).toFixed(2)})`
       );
       assert.ok(
         contrastRatio(tok.selectedBg, tok.selectedMuted) >= 4.5,
-        `${theme}[${slot}] selected muted ink contrast too low`
+        `${theme}[${slot}] selected muted ink contrast too low (${contrastRatio(tok.selectedBg, tok.selectedMuted).toFixed(2)})`
       );
       if (theme === 'dark' || theme === 'charcoal') {
         assert.ok(
@@ -116,7 +126,7 @@ test('palette tokens meet WCAG AA contrast across all 5 built-in themes and 10 s
         );
       }
       if (theme === 'mono') {
-        for (const hex of [tok.swatch, tok.surface, tok.contour, tok.ink, tok.selectedBg, tok.selectedInk, tok.selectedBorder]) {
+        for (const hex of [tok.swatch, tok.surface, tok.surfaceHover, tok.contour, tok.ink, tok.inkMuted, tok.selectedBg, tok.selectedInk, tok.selectedMuted, tok.selectedBorder]) {
           const rgb = parseHexColor(hex);
           assert.ok(rgb, `mono token ${hex} should be valid hex`);
           assert.equal(rgb[0], rgb[1]);
@@ -127,17 +137,113 @@ test('palette tokens meet WCAG AA contrast across all 5 built-in themes and 10 s
   }
 });
 
-test('color perspective mode adopts valid dominant hex while keeping WCAG contrast and safe fallbacks', () => {
-  for (const hex of ['#ffff00', '#000000', '#ffffff', '#e4572e', '#1c6ea4']) {
-    for (const theme of ['light', 'dark', 'charcoal']) {
+test('color perspective mode adopts valid dominant hex while keeping >=7:1 primary and >=4.5:1 muted contrast across rest/hover/selected extremes', () => {
+  const themes = ['light', 'paper', 'mono', 'dark', 'charcoal'];
+  for (const hex of ['#ffffff', '#000000', '#ffff00', '#e4572e', '#1c6ea4']) {
+    for (const theme of themes) {
       const tok = getTopicColorToken(2, theme, hex, true);
       assert.equal(tok.swatch.toLowerCase(), hex);
-      assert.ok(contrastRatio(tok.surface, tok.ink) >= 4.5, `contrast failed for ${hex} on ${theme}`);
+      assert.ok(
+        contrastRatio(tok.surface, tok.ink) >= 7.0,
+        `resting primary contrast failed for ${hex} on ${theme}: ${contrastRatio(tok.surface, tok.ink).toFixed(2)}`
+      );
+      assert.ok(
+        contrastRatio(tok.surfaceHover, tok.ink) >= 7.0,
+        `hovered primary contrast failed for ${hex} on ${theme}: ${contrastRatio(tok.surfaceHover, tok.ink).toFixed(2)}`
+      );
+      assert.ok(
+        contrastRatio(tok.surface, tok.inkMuted) >= 4.5,
+        `resting muted contrast failed for ${hex} on ${theme}: ${contrastRatio(tok.surface, tok.inkMuted).toFixed(2)}`
+      );
+      assert.ok(
+        contrastRatio(tok.surfaceHover, tok.inkMuted) >= 4.5,
+        `hovered muted contrast failed for ${hex} on ${theme}: ${contrastRatio(tok.surfaceHover, tok.inkMuted).toFixed(2)}`
+      );
+      assert.ok(
+        contrastRatio(tok.selectedBg, tok.selectedInk) >= 7.0,
+        `selected primary contrast failed for ${hex} on ${theme}: ${contrastRatio(tok.selectedBg, tok.selectedInk).toFixed(2)}`
+      );
+      assert.ok(
+        contrastRatio(tok.selectedBg, tok.selectedMuted) >= 4.5,
+        `selected muted contrast failed for ${hex} on ${theme}: ${contrastRatio(tok.selectedBg, tok.selectedMuted).toFixed(2)}`
+      );
     }
   }
   const fallback = getTopicColorToken(-3, 'dark', 'not-a-color', true);
   assert.equal(fallback.slot, 7);
   assert.ok(parseHexColor(fallback.swatch));
+});
+
+test('CSS-driven Semantic Grid palette resolves custom themes, parses CSS color formats, guards contrast, and caches slots', () => {
+  const makeStyle = (map) => ({
+    getPropertyValue: (prop) => map[prop] ?? ''
+  });
+
+  // CSS color parsing covers hex, 8-digit hex, rgb/rgba legacy and space-slash syntax, and rejects keywords/garbage.
+  assert.equal(parseCssColor('#abc'), '#aabbcc');
+  assert.equal(parseCssColor('rgb(16, 32, 48)'), '#102030');
+  assert.equal(parseCssColor('rgba(255, 255, 255, 0.5)', '#000000'), '#808080');
+  assert.equal(parseCssColor('rgb(100% 0% 0% / 50%)', '#000000'), '#800000');
+  assert.equal(parseCssColor('currentColor'), null);
+  assert.equal(parseCssColor('auto'), null);
+  assert.equal(parseCssColor('not-a-color'), null);
+
+  // Custom dark terminal green theme under data-theme="dark".
+  const terminalPalette = resolveSemanticGridPalette('dark', makeStyle({
+    '--sg-canvas': '#08160e',
+    '--sg-ink': '#d8ffe6',
+    '--sg-muted': '#6ea884',
+    '--sg-selected-bg': '#102b1c',
+    '--sg-selected-ink': '#e6fff0',
+    '--sg-selected-muted': '#8acba0',
+    '--sg-hue-0': '#00e676',
+    '--sg-hue-1': 'rgb(56, 217, 169)',
+    '--sg-wash-strength': '0.1',
+    '--sg-hover-strength': '0.18',
+    '--sg-territory-strength': '0.05',
+    '--sg-contour-strength': '0.6',
+    '--sg-affinity': '#33ff88'
+  }), { isCustomTheme: true });
+
+  assert.equal(terminalPalette.dark, true);
+  assert.equal(terminalPalette.mono, false);
+  assert.equal(terminalPalette.canvas, '#08160e');
+  assert.equal(terminalPalette.affinity, '#33ff88');
+
+  const slot0 = getTopicColorToken(0, terminalPalette);
+  const slot0Cached = getTopicColorToken(0, terminalPalette);
+  assert.equal(slot0, slot0Cached, 'repeated lookup on same palette revision must hit slot cache');
+  assert.equal(slot0.swatch, '#00e676');
+  assert.equal(slot0.affinityStroke, '#33ff88');
+  assert.ok(contrastRatio(slot0.surface, slot0.ink) >= 7.0);
+  assert.ok(contrastRatio(slot0.surfaceHover, slot0.ink) >= 7.0);
+  assert.ok(contrastRatio(slot0.surface, slot0.inkMuted) >= 4.5);
+  assert.ok(contrastRatio(slot0.surfaceHover, slot0.inkMuted) >= 4.5);
+  assert.ok(contrastRatio(slot0.selectedBg, slot0.selectedInk) >= 7.0);
+  assert.ok(contrastRatio(slot0.selectedBg, slot0.selectedMuted) >= 4.5);
+
+  // Custom monochrome theme under base light appearance stays purely achromatic.
+  const customMono = resolveSemanticGridPalette('light', makeStyle({
+    '--sg-canvas': '#f4f4f4',
+    '--sg-ink': '#141414',
+    '--sg-muted': '#4d4d4d',
+    '--sg-selected-bg': '#e0e0e0',
+    '--sg-selected-ink': '#111111',
+    '--sg-selected-muted': '#444444',
+    '--sg-hue-0': '#222222',
+    '--sg-hue-1': '#555555',
+    '--sg-affinity': '#333333'
+  }), { isCustomTheme: true });
+
+  const monoSlot0 = getTopicColorToken(0, customMono);
+  for (const hex of [monoSlot0.swatch, monoSlot0.surface, monoSlot0.surfaceHover, monoSlot0.contour, monoSlot0.territoryFill, monoSlot0.ink, monoSlot0.inkMuted, monoSlot0.selectedBg, monoSlot0.affinityStroke]) {
+    const rgb = parseHexColor(hex);
+    assert.ok(rgb, `custom mono hex ${hex} should parse`);
+    assert.equal(rgb[0], rgb[1]);
+    assert.equal(rgb[1], rgb[2]);
+  }
+  assert.ok(contrastRatio(monoSlot0.surfaceHover, monoSlot0.ink) >= 7.0);
+  assert.ok(contrastRatio(monoSlot0.surfaceHover, monoSlot0.inkMuted) >= 4.5);
 });
 
 test('camera fit handles 0, 1, 2, and zero-viewport grids without NaN or Infinity', () => {

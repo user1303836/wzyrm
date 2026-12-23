@@ -305,6 +305,30 @@ const THEME_BASES: Record<BuiltinThemeId, ThemeBase> = {
   }
 };
 
+export interface ResolvedSemanticGridPalette {
+  themeKey: BuiltinThemeId;
+  dark: boolean;
+  mono: boolean;
+  canvas: string;
+  ink: string;
+  inkMuted: string;
+  selectedBg: string;
+  selectedInk: string;
+  selectedMuted: string;
+  selectedSkeleton: string;
+  hues: readonly string[];
+  washAmount: number;
+  hoverAmount: number;
+  borderAmount: number;
+  contourAmount: number;
+  territoryFillAmount: number;
+  affinity: string | null;
+}
+
+export interface CssStyleLookup {
+  getPropertyValue(property: string): string;
+}
+
 export function parseHexColor(hex?: string | null): [number, number, number] | null {
   if (!hex || typeof hex !== 'string') return null;
   const cleaned = hex.trim().replace(/^#/, '');
@@ -323,6 +347,229 @@ export function parseHexColor(hex?: string | null): [number, number, number] | n
     ];
   }
   return null;
+}
+
+function compositeOver(fg: [number, number, number], alpha: number, backdropHex?: string): string {
+  const a = Math.max(0, Math.min(1, alpha));
+  if (a >= 0.999) return rgbToHex(fg[0], fg[1], fg[2]);
+  const bg = parseHexColor(backdropHex) ?? [255, 255, 255];
+  return rgbToHex(
+    fg[0] * a + bg[0] * (1 - a),
+    fg[1] * a + bg[1] * (1 - a),
+    fg[2] * a + bg[2] * (1 - a)
+  );
+}
+
+let probeCtx: CanvasRenderingContext2D | null | undefined;
+
+function getColorProbeContext(): CanvasRenderingContext2D | null {
+  if (probeCtx !== undefined) return probeCtx;
+  if (typeof document === 'undefined') {
+    probeCtx = null;
+    return null;
+  }
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    probeCtx = canvas.getContext('2d', { willReadFrequently: true });
+  } catch {
+    probeCtx = null;
+  }
+  return probeCtx;
+}
+
+export function parseCssColor(raw?: string | null, backdropHex?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === 'transparent' ||
+    lower === 'currentcolor' ||
+    lower === 'inherit' ||
+    lower === 'initial' ||
+    lower === 'unset' ||
+    lower === 'auto' ||
+    lower === 'none'
+  ) {
+    return null;
+  }
+
+  const hexRgb = parseHexColor(trimmed);
+  if (hexRgb) return rgbToHex(hexRgb[0], hexRgb[1], hexRgb[2]);
+
+  const cleanedHex = trimmed.replace(/^#/, '');
+  if (/^[0-9a-fA-F]{8}$/.test(cleanedHex)) {
+    const r = parseInt(cleanedHex.slice(0, 2), 16);
+    const g = parseInt(cleanedHex.slice(2, 4), 16);
+    const b = parseInt(cleanedHex.slice(4, 6), 16);
+    const a = parseInt(cleanedHex.slice(6, 8), 16) / 255;
+    return compositeOver([r, g, b], a, backdropHex);
+  }
+  if (/^[0-9a-fA-F]{4}$/.test(cleanedHex)) {
+    const r = parseInt(cleanedHex[0] + cleanedHex[0], 16);
+    const g = parseInt(cleanedHex[1] + cleanedHex[1], 16);
+    const b = parseInt(cleanedHex[2] + cleanedHex[2], 16);
+    const a = parseInt(cleanedHex[3] + cleanedHex[3], 16) / 255;
+    return compositeOver([r, g, b], a, backdropHex);
+  }
+
+  // Parse rgb()/rgba() in both legacy comma and CSS Color 4 space/slash syntaxes.
+  const rgbMatch = /^rgba?\(\s*([^)]+)\s*\)$/i.exec(trimmed);
+  if (rgbMatch) {
+    const parts = rgbMatch[1].replace(/\s*\/\s*/, ' ').split(/[\s,]+/).filter(Boolean);
+    if (parts.length === 3 || parts.length === 4) {
+      const parseChannel = (tok: string): number => {
+        if (tok.endsWith('%')) {
+          const n = parseFloat(tok.slice(0, -1));
+          return Number.isFinite(n) ? (n / 100) * 255 : NaN;
+        }
+        return parseFloat(tok);
+      };
+      const r = parseChannel(parts[0]);
+      const g = parseChannel(parts[1]);
+      const b = parseChannel(parts[2]);
+      const a = parts.length === 4
+        ? (parts[3].endsWith('%') ? parseFloat(parts[3].slice(0, -1)) / 100 : parseFloat(parts[3]))
+        : 1;
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b) && Number.isFinite(a)) {
+        return compositeOver([r, g, b], a, backdropHex);
+      }
+    }
+  }
+
+  // Browser fallback for color-mix(), oklch(), hsl(), named colors, etc.
+  const ctx = getColorProbeContext();
+  if (!ctx) return null;
+  if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && !CSS.supports('color', trimmed)) {
+    return null;
+  }
+  try {
+    ctx.fillStyle = '#010203';
+    ctx.fillStyle = trimmed;
+    const probeA = ctx.fillStyle;
+    ctx.fillStyle = '#fefdfc';
+    ctx.fillStyle = trimmed;
+    if (probeA !== ctx.fillStyle) return null;
+    ctx.clearRect(0, 0, 1, 1);
+    if (backdropHex) {
+      ctx.fillStyle = backdropHex;
+      ctx.fillRect(0, 0, 1, 1);
+    }
+    ctx.fillStyle = trimmed;
+    ctx.fillRect(0, 0, 1, 1);
+    const data = ctx.getImageData(0, 0, 1, 1).data;
+    if (data[3] === 0) return null;
+    return compositeOver([data[0], data[1], data[2]], data[3] / 255, backdropHex);
+  } catch {
+    return null;
+  }
+}
+
+function parseStrength(raw?: string | null, fallback = 0): number {
+  if (!raw || typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const pct = trimmed.endsWith('%');
+  const num = parseFloat(pct ? trimmed.slice(0, -1) : trimmed);
+  if (!Number.isFinite(num)) return fallback;
+  const scaled = pct ? num / 100 : num;
+  return Math.max(0, Math.min(1, scaled));
+}
+
+export function resolveSemanticGridPalette(
+  themeKey: BuiltinThemeId,
+  style?: CssStyleLookup | null,
+  options?: { isCustomTheme?: boolean }
+): ResolvedSemanticGridPalette {
+  const base = THEME_BASES[themeKey] ?? THEME_BASES.light;
+  const defaultHues = base.mono ? MONO_SWATCHES : (base.dark ? ARCHIVAL_HUES_DARK : ARCHIVAL_HUES_LIGHT);
+
+  if (!style) {
+    return {
+      themeKey,
+      dark: base.dark,
+      mono: base.mono,
+      canvas: base.canvas,
+      ink: base.ink,
+      inkMuted: base.inkMuted,
+      selectedBg: base.selectedBg,
+      selectedInk: base.selectedInk,
+      selectedMuted: base.selectedMuted,
+      selectedSkeleton: base.selectedSkeleton,
+      hues: defaultHues,
+      washAmount: base.washAmount,
+      hoverAmount: base.hoverAmount,
+      borderAmount: base.borderAmount,
+      contourAmount: base.contourAmount,
+      territoryFillAmount: base.territoryFillAmount,
+      affinity: base.mono ? '#2b2b2b' : null
+    };
+  }
+
+  const readProp = (name: string) => style.getPropertyValue(name).trim();
+  const readColor = (name: string, backdrop?: string) => parseCssColor(readProp(name), backdrop);
+
+  const canvas = readColor('--sg-canvas') ?? readColor('--bg-canvas') ?? base.canvas;
+  const dark = relativeLuminance(canvas) < 0.25;
+  const fallbackHues = base.mono && !options?.isCustomTheme
+    ? MONO_SWATCHES
+    : (dark ? ARCHIVAL_HUES_DARK : ARCHIVAL_HUES_LIGHT);
+
+  const ink = readColor('--sg-ink', canvas) ?? readColor('--ink-primary', canvas) ?? base.ink;
+  const inkMuted = readColor('--sg-muted', canvas) ?? readColor('--ink-secondary', canvas) ?? base.inkMuted;
+  const selectedBg = readColor('--sg-selected-bg', canvas) ?? base.selectedBg;
+  const selectedInk = readColor('--sg-selected-ink', selectedBg) ?? base.selectedInk;
+  const selectedMuted = readColor('--sg-selected-muted', selectedBg) ?? base.selectedMuted;
+  const selectedSkeleton =
+    selectedBg === base.selectedBg && selectedInk === base.selectedInk
+      ? base.selectedSkeleton
+      : mixHex(selectedBg, selectedInk, dark ? 0.26 : 0.22);
+
+  const hues: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    hues.push(readColor(`--sg-hue-${i}`, canvas) ?? fallbackHues[i]);
+  }
+
+  const washAmount = parseStrength(readProp('--sg-wash-strength'), base.washAmount);
+  const hoverAmount = parseStrength(readProp('--sg-hover-strength'), base.hoverAmount);
+  const territoryFillAmount = parseStrength(readProp('--sg-territory-strength'), base.territoryFillAmount);
+  const contourAmount = parseStrength(readProp('--sg-contour-strength'), base.contourAmount);
+  const borderAmount = Math.abs(washAmount - base.washAmount) < 1e-6
+    ? base.borderAmount
+    : Math.min(0.45, Math.max(0.14, washAmount * 2.2));
+
+  const rawAffinity = readProp('--sg-affinity');
+  const affinity = rawAffinity ? parseCssColor(rawAffinity, canvas) : (base.mono ? '#2b2b2b' : null);
+
+  const mono =
+    base.mono &&
+    !options?.isCustomTheme &&
+    canvas === base.canvas &&
+    Math.abs(washAmount - base.washAmount) < 1e-6 &&
+    Math.abs(hoverAmount - base.hoverAmount) < 1e-6 &&
+    hues.every((h, idx) => h === MONO_SWATCHES[idx]);
+
+  return {
+    themeKey,
+    dark,
+    mono,
+    canvas,
+    ink,
+    inkMuted,
+    selectedBg,
+    selectedInk,
+    selectedMuted,
+    selectedSkeleton,
+    hues,
+    washAmount,
+    hoverAmount,
+    borderAmount,
+    contourAmount,
+    territoryFillAmount,
+    affinity
+  };
 }
 
 export function rgbToHex(r: number, g: number, b: number): string {
@@ -366,17 +613,120 @@ export function normalizeSlot(slot: number): number {
   return m < 0 ? m + 10 : m;
 }
 
+const paletteTokenCache = new WeakMap<ResolvedSemanticGridPalette, Map<string, TopicColorToken>>();
+const builtinPalettes = new Map<BuiltinThemeId, ResolvedSemanticGridPalette>();
+
+function getBuiltinPalette(themeKey: BuiltinThemeId): ResolvedSemanticGridPalette {
+  const existing = builtinPalettes.get(themeKey);
+  if (existing) return existing;
+  const created = resolveSemanticGridPalette(themeKey);
+  builtinPalettes.set(themeKey, created);
+  return created;
+}
+
+function minContrast(surfaces: readonly string[], fg: string): number {
+  let worst = Infinity;
+  for (const bg of surfaces) {
+    const ratio = contrastRatio(bg, fg);
+    if (ratio < worst) worst = ratio;
+  }
+  return worst;
+}
+
+function clampMixForContrast(
+  baseHex: string,
+  tintHex: string,
+  desiredRatio: number,
+  targetInk: string,
+  minRatio: number
+): string {
+  const direct = mixHex(baseHex, tintHex, desiredRatio);
+  if (contrastRatio(direct, targetInk) >= minRatio) return direct;
+  if (contrastRatio(baseHex, targetInk) < minRatio) return direct;
+  let lo = 0;
+  let hi = Math.max(0, Math.min(1, desiredRatio));
+  for (let i = 0; i < 14; i++) {
+    const mid = (lo + hi) / 2;
+    if (contrastRatio(mixHex(baseHex, tintHex, mid), targetInk) >= minRatio) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return mixHex(baseHex, tintHex, lo);
+}
+
+function ensurePrimaryInk(surfaces: readonly string[], preferred: string, minRatio = 7): string {
+  if (minContrast(surfaces, preferred) >= minRatio) return preferred;
+  const softDark = '#111111';
+  const softLight = '#f5f5f7';
+  const darkSoftRatio = minContrast(surfaces, softDark);
+  const lightSoftRatio = minContrast(surfaces, softLight);
+  if (Math.max(darkSoftRatio, lightSoftRatio) >= minRatio) {
+    return darkSoftRatio >= lightSoftRatio ? softDark : softLight;
+  }
+  const candidates = [preferred, softDark, softLight, '#000000', '#ffffff'];
+  let best = preferred;
+  let bestRatio = minContrast(surfaces, preferred);
+  for (const c of candidates) {
+    const r = minContrast(surfaces, c);
+    if (r > bestRatio) {
+      best = c;
+      bestRatio = r;
+    }
+  }
+  return best;
+}
+
+function ensureMutedInk(
+  surfaces: readonly string[],
+  preferred: string,
+  primaryInk: string,
+  minRatio = 4.5
+): string {
+  if (minContrast(surfaces, preferred) >= minRatio) return preferred;
+  if (minContrast(surfaces, primaryInk) >= minRatio) {
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 14; i++) {
+      const mid = (lo + hi) / 2;
+      if (minContrast(surfaces, mixHex(preferred, primaryInk, mid)) >= minRatio) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    const blended = mixHex(preferred, primaryInk, hi);
+    if (minContrast(surfaces, blended) >= minRatio) return blended;
+    return primaryInk;
+  }
+  return primaryInk;
+}
+
 export function getTopicColorToken(
   slot: number,
-  themeKey: BuiltinThemeId,
+  themeOrPalette: BuiltinThemeId | ResolvedSemanticGridPalette,
   dominantColor?: string,
   preferDominant = false
 ): TopicColorToken {
   const safeSlot = normalizeSlot(slot);
-  const base = THEME_BASES[themeKey] ?? THEME_BASES.light;
+  const palette = typeof themeOrPalette === 'string'
+    ? getBuiltinPalette(themeOrPalette)
+    : themeOrPalette;
   const parsedDom = preferDominant ? parseHexColor(dominantColor) : null;
+  const domKey = parsedDom ? rgbToHex(parsedDom[0], parsedDom[1], parsedDom[2]) : '';
+  const cacheKey = `${safeSlot}:${domKey}`;
 
-  if (base.mono && !parsedDom) {
+  let cache = paletteTokenCache.get(palette);
+  if (!cache) {
+    cache = new Map();
+    paletteTokenCache.set(palette, cache);
+  }
+  const cached = cache.get(cacheKey);
+  if (cached) return cached;
+
+  let result: TopicColorToken;
+  if (palette.mono && !parsedDom) {
     const swatch = MONO_SWATCHES[safeSlot];
     const surface = MONO_SURFACES[safeSlot];
     const surfaceHover = mixHex(surface, '#111111', 0.05);
@@ -384,7 +734,11 @@ export function getTopicColorToken(
     const contour = mixHex('#ffffff', swatch, 0.56);
     const contourActive = '#111111';
     const territoryFill = mixHex('#ffffff', '#111111', 0.025 + (safeSlot % 3) * 0.012);
-    return {
+    const ink = ensurePrimaryInk([surface, surfaceHover], palette.ink, 7);
+    const inkMuted = ensureMutedInk([surface, surfaceHover], palette.inkMuted, ink, 4.5);
+    const selectedInk = ensurePrimaryInk([palette.selectedBg], palette.selectedInk, 7);
+    const selectedMuted = ensureMutedInk([palette.selectedBg], palette.selectedMuted, selectedInk, 4.5);
+    result = {
       slot: safeSlot,
       swatch,
       surface,
@@ -393,79 +747,77 @@ export function getTopicColorToken(
       contour,
       contourActive,
       territoryFill,
-      ink: base.ink,
-      inkMuted: base.inkMuted,
+      ink,
+      inkMuted,
       skeleton: '#cccccc',
       skeletonAccent: '#8a8a8a',
-      selectedBg: base.selectedBg,
-      selectedInk: base.selectedInk,
-      selectedMuted: base.selectedMuted,
-      selectedSkeleton: base.selectedSkeleton,
+      selectedBg: palette.selectedBg,
+      selectedInk,
+      selectedMuted,
+      selectedSkeleton: palette.selectedSkeleton,
       selectedBorder: '#111111',
-      affinityStroke: '#2b2b2b'
+      affinityStroke: palette.affinity ?? '#2b2b2b'
+    };
+  } else {
+    const hue = domKey || (palette.hues[safeSlot] ?? ARCHIVAL_HUES_LIGHT[safeSlot]);
+    const guardInk = palette.dark ? '#f5f5f7' : '#111111';
+
+    // In color perspective mode, slightly enrich surface tint while preserving WCAG AA/AAA ink headroom on both rest and hover.
+    const washAmt = parsedDom ? (palette.dark ? 0.22 : 0.14) : palette.washAmount;
+    const hoverAmt = parsedDom ? (palette.dark ? 0.3 : 0.2) : palette.hoverAmount;
+    const surface = parsedDom
+      ? clampMixForContrast(palette.canvas, hue, washAmt, guardInk, 7.8)
+      : clampMixForContrast(palette.canvas, hue, washAmt, guardInk, 7.2);
+    const surfaceHover = clampMixForContrast(palette.canvas, hue, hoverAmt, guardInk, 7.1);
+    const border = mixHex(palette.canvas, hue, palette.borderAmount);
+    const contour = mixHex(palette.canvas, hue, palette.contourAmount);
+    const contourActive = hue;
+    const territoryFill = mixHex(palette.canvas, hue, palette.territoryFillAmount);
+
+    // Guarantee primary (>=7:1) & muted (>=4.5:1) inks hold against BOTH resting and hovered surfaces.
+    const ink = ensurePrimaryInk([surface, surfaceHover], palette.ink, 7);
+    const inkMuted = ensureMutedInk([surface, surfaceHover], palette.inkMuted, ink, 4.5);
+
+    const skeleton = mixHex(surface, ink, palette.dark ? 0.2 : 0.16);
+    const skeletonAccent = mixHex(surface, hue, palette.dark ? 0.55 : 0.45);
+
+    // Calm elevated selection surface anchored to theme tokens (never blinding inverted white/black).
+    const selTintAmt = palette.dark ? 0.14 : 0.11;
+    const selGuardInk = relativeLuminance(palette.selectedBg) < 0.25 ? '#f5f5f7' : '#111111';
+    const selectedBg = clampMixForContrast(palette.selectedBg, hue, selTintAmt, selGuardInk, 7.1);
+    const selectedInk = ensurePrimaryInk([selectedBg], palette.selectedInk, 7);
+    const selectedMuted = ensureMutedInk([selectedBg], palette.selectedMuted, selectedInk, 4.5);
+    const selectedSkeleton = mixHex(selectedBg, selectedInk, palette.dark ? 0.26 : 0.22);
+    const selectedBorder = hue;
+    const affinityBase = palette.affinity ?? hue;
+    const affinityStroke = contrastRatio(palette.canvas, affinityBase) >= 2.6
+      ? affinityBase
+      : mixHex(affinityBase, palette.ink, 0.35);
+
+    result = {
+      slot: safeSlot,
+      swatch: hue,
+      surface,
+      surfaceHover,
+      border,
+      contour,
+      contourActive,
+      territoryFill,
+      ink,
+      inkMuted,
+      skeleton,
+      skeletonAccent,
+      selectedBg,
+      selectedInk,
+      selectedMuted,
+      selectedSkeleton,
+      selectedBorder,
+      affinityStroke
     };
   }
 
-  const hue = parsedDom
-    ? rgbToHex(parsedDom[0], parsedDom[1], parsedDom[2])
-    : (base.dark ? ARCHIVAL_HUES_DARK[safeSlot] : ARCHIVAL_HUES_LIGHT[safeSlot]);
-
-  // In color perspective mode, slightly enrich surface tint while preserving WCAG AA contrast.
-  const washAmt = parsedDom ? (base.dark ? 0.22 : 0.14) : base.washAmount;
-  const hoverAmt = parsedDom ? (base.dark ? 0.3 : 0.2) : base.hoverAmount;
-  const surface = mixHex(base.canvas, hue, washAmt);
-  const surfaceHover = mixHex(base.canvas, hue, hoverAmt);
-  const border = mixHex(base.canvas, hue, base.borderAmount);
-  const contour = mixHex(base.canvas, hue, base.contourAmount);
-  const contourActive = hue;
-  const territoryFill = mixHex(base.canvas, hue, base.territoryFillAmount);
-
-  // Guarantee primary & muted inks maintain strong WCAG AA contrast on every blended surface.
-  const ink = contrastRatio(surface, base.ink) >= 7
-    ? base.ink
-    : (contrastRatio(surface, '#111111') >= contrastRatio(surface, '#f5f5f7') ? '#111111' : '#f5f5f7');
-  const inkMuted = contrastRatio(surface, base.inkMuted) >= 4.5
-    ? base.inkMuted
-    : mixHex(ink, surface, 0.28);
-
-  const skeleton = mixHex(surface, ink, base.dark ? 0.2 : 0.16);
-  const skeletonAccent = mixHex(surface, hue, base.dark ? 0.55 : 0.45);
-
-  // Calm elevated selection surface anchored to theme tokens (never blinding inverted white/black).
-  const selTintAmt = base.dark ? 0.14 : 0.11;
-  const selectedBg = mixHex(base.selectedBg, hue, selTintAmt);
-  const selectedInk = contrastRatio(selectedBg, base.selectedInk) >= 7
-    ? base.selectedInk
-    : (contrastRatio(selectedBg, '#111111') >= contrastRatio(selectedBg, '#f5f5f7') ? '#111111' : '#f5f5f7');
-  const selectedMuted = contrastRatio(selectedBg, base.selectedMuted) >= 4.5
-    ? base.selectedMuted
-    : mixHex(selectedInk, selectedBg, 0.26);
-  const selectedSkeleton = mixHex(selectedBg, selectedInk, base.dark ? 0.26 : 0.22);
-  const selectedBorder = hue;
-  const affinityStroke = contrastRatio(base.canvas, hue) >= 2.6
-    ? hue
-    : mixHex(hue, base.ink, 0.35);
-
-  return {
-    slot: safeSlot,
-    swatch: hue,
-    surface,
-    surfaceHover,
-    border,
-    contour,
-    contourActive,
-    territoryFill,
-    ink,
-    inkMuted,
-    skeleton,
-    skeletonAccent,
-    selectedBg,
-    selectedInk,
-    selectedMuted,
-    selectedSkeleton,
-    selectedBorder,
-    affinityStroke
-  };
+  cache.set(cacheKey, result);
+  return result;
 }
 
 export function computeGridMetrics(cols: number, rows: number, cellCount?: number): GridMetrics {

@@ -94,7 +94,7 @@
 {/snippet}
 
 {#if !inline}
-  <dialog use:showDialog={close} aria-label="Rename file" data-wzyrm-part="modal"
+  <dialog use:showDialog={close} aria-label="Rename file" data-wzyrm-part="modal" data-wzyrm-kind="rename"
     oncancel={e => { e.preventDefault(); close(); }}>
     <section>
       <h2 data-tauri-drag-region>Rename file</h2>

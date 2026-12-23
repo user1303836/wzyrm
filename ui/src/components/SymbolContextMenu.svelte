@@ -534,6 +534,7 @@
   <div
     bind:this={menuEl}
     tabindex="-1"
+    data-wzyrm-part="symbol-picker"
     data-wzyrm-context-menu
     data-symbol-menu-mode={mode}
     role="menu"

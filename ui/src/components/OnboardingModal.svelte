@@ -575,6 +575,7 @@
 
     <div
       data-wzyrm-part="modal"
+      data-wzyrm-kind="onboarding"
       data-onboarding-modal="true"
       tabindex="-1"
       use:focusPanel

@@ -101,17 +101,16 @@
 
 <style>
   .audio-wave {
-    --wave-rest: color-mix(in srgb, var(--ink-primary) 52%, transparent);
     --progress: var(--wave-played);
     width: 100%; min-width: 0; height: 30px; position: relative; cursor: crosshair; touch-action: none;
     color: var(--wzyrm-wave-rest, var(--wave-rest));
   }
-  .active.playing { --progress: var(--accent); }
+  .active.playing { --progress: var(--wave-playing, var(--accent)); }
   svg { display: block; width: 100%; height: 100%; }
-  .audio-wave:hover { color: var(--ink-muted); }
+  .audio-wave:hover { color: var(--wave-hover, var(--ink-muted)); }
   i, .baseline { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--progress); }
   i { left: min(var(--position), 100% - 1px); pointer-events: none; }
-  i.hover { background: var(--ink-primary); }
-  .baseline { inset: 50% 0 auto; width: auto; background: var(--border-strong); height: 1px; }
+  i.hover { background: var(--wave-cursor, var(--ink-primary)); }
+  .baseline { inset: 50% 0 auto; width: auto; background: var(--wave-baseline, var(--border-strong)); height: 1px; }
   .baseline span { display: block; height: 100%; background: var(--progress); }
 </style>
