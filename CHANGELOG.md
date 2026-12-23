@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.24] - 2026-12-23
+
+Hardened custom themes foundation, CSS-driven Semantic Grid & audio/media tokens, safe-mode recovery, transactional preview, filesystem hot-reload, and agent-ready theme tooling.
+
+### Added
+
+- **Emergency Theme Recovery & Safe Mode:** Opening the web app with `?safe-theme=1` (or choosing **Open Without Custom Theme** from the desktop tray / `--safe-theme`) boots into built-in Light before cached custom CSS loads, ignores incoming theme sync while recovering, and shows an inline-protected banner with **Restore Previous Theme** (last-known-good), **Use Light on This Device**, and **Reset Theme on All Devices** without deleting theme files.
+- **Transactional Settings Import & Isolated Preview:** Importing a `.css` theme now validates before install, renders an isolated sandboxed preview with **Keep** / **Cancel** (zero hub mutations on cancel), requires explicit confirmation before overwriting an existing slug (`409` conflict guard), preserves your active theme until a deletion succeeds, adds **Export CSS**, and renders up to 4 swatches plus descriptions.
+- **Filesystem Hot-Reload, Pure-Go Validator & `wzyrm theme` CLI:** Adds a debounced `<DataDir>/themes` filesystem watcher publishing `themes.updated` on valid external editor saves (retaining last-known-good across broken intermediate saves), a pure-Go CSS3-tokenizer validator (`POST /api/v1/themes/validate`) rejecting remote/unsafe URLs and unsafe inline SVGs, `ETag` / `304` revalidation, a dedicated `themes:write` token scope, and `wzyrm theme ls|get|validate|install|apply|reset|rm`.
+- **Generated Theme Contract, Static Validator & 8-View Contact Sheet:** Adds `ui/scripts/theme-contract.mjs` (PostCSS + Svelte AST generator & CI `--check` covering 153 public tokens, 5 overrides, and 69 `data-wzyrm-part` hooks), AA-verified Essential & Full starter templates, `ui/scripts/theme-check.mjs` (130-pair composited WCAG AA matrix + resource/safety checks), and `ui/scripts/theme-preview.mjs` (headless 8-view contact sheet + live DOM contrast audit).
+
+### Improved
+
+- **CSS-Driven Semantic Grid, Audio/Media Overlays & Geometry Bridge:** Drives Semantic Grid from `--sg-*` CSS tokens cached once per theme revision (fixing all 20 Dark/Charcoal hover contrast failures and preserving selection rings when `--shadow-toolbar: none`), protects device-pairing QR codes via `--qr-ground`/`--qr-ink`, unifies `--wave-*` audio tokens (wiring `--wave-hover` and clearing waveform canvases for translucent themes), replaces all 37 raw black/white media overlay classes with `--media-badge-*` / `--media-scrim`, bridges Tailwind radii onto the semantic radius scale for crisp `0px` retro/brutalist themes, adds 18 additive `data-wzyrm-part` / `data-wzyrm-kind` hooks, and syncs theme documentation across [UI_DESIGN_GUIDE.md](docs/UI_DESIGN_GUIDE.md), [GETTING_STARTED.md](docs/GETTING_STARTED.md), and `wzyrm.com/docs/`.
+
+### Fixed
+
+- **Theme Runtime Cache & Synchronization Races:** Replaces split `localStorage` keys with atomic hub+library-scoped `ThemeCacheEntry` records, adds monotonic request generation + `AbortController` + connection-revision checks to reject stale same-slug/cross-hub fetches, deduplicates unchanged revisions, distinguishes bootstrap `custom_themes_error` from deletion so read errors never reset shared preferences to Light, fixes escaped-JSON upload limits, and raises Tab Dump drag-grip contrast above `3:1`.
+
 ## [0.4.23] - 2026-12-22
 
 Notched compact icon rail mode for the left sidebar and a fix for the persistent resize-divider highlight.
@@ -369,7 +388,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.23...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.24...HEAD
+[0.4.24]: https://github.com/user1303836/wzyrm/compare/v0.4.23...v0.4.24
 [0.4.23]: https://github.com/user1303836/wzyrm/compare/v0.4.22...v0.4.23
 [0.4.22]: https://github.com/user1303836/wzyrm/compare/v0.4.21...v0.4.22
 [0.4.21]: https://github.com/user1303836/wzyrm/compare/v0.4.20...v0.4.21

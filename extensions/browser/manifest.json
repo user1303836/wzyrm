@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "wzyrm",
-  "version": "0.4.23",
+  "version": "0.4.24",
   "description": "Optional companion clipper for wzyrm — save pages, harvest image sets, and snap page regions into your self-hosted hub.",
   "icons": {
     "16": "icons/icon-16.png",
