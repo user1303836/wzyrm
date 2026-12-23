@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.25] - 2026-12-23
+
+In-place Tailscale Private HTTPS recovery, actionable Anywhere pairing diagnostics, and iPhone / iOS Safari PWA compatibility fixes.
+
+### Fixed
+
+- **Tailscale Private HTTPS & Anywhere Pairing Recovery:** Embedded `tsnet` now picks up newly enabled MagicDNS and HTTPS Certificates in place without requiring a full app restart (while preserving HTTP fallback for custom Headscale), dials reported node IPs while preserving DNS TLS identity, and surfaces distinct plain-English guidance for disabled MagicDNS/HTTPS (with a direct link to Tailscale DNS settings), initial certificate issuance, network/VPN interference, and listener errors. The Add a device modal automatically retries during initial HTTPS setup, keeps usable status on error, and surfaces incoming direct phone pairing requests even when QR verification fails.
+- **iPhone & iOS Safari PWA Pairing, Layout & Media:** Fixes fragment pairing links, spent-link retry loops, cookie/session recovery errors, and WebSocket reconnection after Safari background suspension; adds dynamic viewport (`100dvh`), safe-area insets, `16px` touch inputs, `44px` pairing controls, inline video with iPhone fullscreen support, and HEIF support alongside HEIC and MOV.
+
 ## [0.4.24] - 2026-12-23
 
 Hardened custom themes foundation, CSS-driven Semantic Grid & audio/media tokens, safe-mode recovery, transactional preview, filesystem hot-reload, and agent-ready theme tooling.
