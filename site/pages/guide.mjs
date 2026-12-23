@@ -463,8 +463,17 @@ const help = {
     topic('themes', 'Themes and CSS', `
       <p>Choose <strong>System</strong> in <strong>General</strong> to follow your computer,
       or pick Light, Paper, Mono, Dark or Charcoal. For a custom theme, choose
-      <strong>Copy Starter CSS</strong>, edit the file and choose <strong>Import .css</strong>.
-      The hub stores themes in <code>~/.wzyrm/themes/</code>.</p>`, 'appearance color colour mode change switch'),
+      <strong>Copy Starter CSS</strong>, edit the file and choose <strong>Import .css</strong>
+      to validate and preview your changes before saving. You can export installed themes anytime.</p>
+      <p>The hub stores portable, zero-JavaScript stylesheets in <code>~/.wzyrm/themes/</code>
+      (or your configured data directory) and reloads connected devices automatically when you
+      import via Settings, run <code>wzyrm theme</code> from the CLI, or save edits directly on disk.
+      See the <a href="${repository}/blob/main/docs/UI_DESIGN_GUIDE.md">UI Design Guide</a> for
+      the full token contract, validator and contact-sheet workflow.</p>
+      <p>If a custom stylesheet ever makes controls hard to reach, choose
+      <strong>Open Without Custom Theme</strong> from the desktop tray or open the web app with
+      <code>?safe-theme=1</code> to recover without deleting your theme files.</p>`,
+    'appearance color colour mode change switch custom css starter preview reload safe-theme recovery cli validate'),
     topic('shortcuts', 'Can I change a shortcut?', `
       <p>Press <kbd>?</kbd> in wzyrm or open <strong>Hotkeys</strong> in <strong>Settings</strong>.
       This is also where you can change the system-wide Quick Capture and Quick Find shortcuts.

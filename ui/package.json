@@ -6,7 +6,11 @@
   "scripts": {
     "dev": "vite --port 5173",
     "build": "vite build",
-    "check": "svelte-check --tsconfig ./tsconfig.json"
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "theme:contract": "node scripts/theme-contract.mjs",
+    "theme:contract:check": "node scripts/theme-contract.mjs --check",
+    "theme:check": "node scripts/theme-check.mjs",
+    "theme:preview": "node scripts/theme-preview.mjs"
   },
   "dependencies": {},
   "devDependencies": {

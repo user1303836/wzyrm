@@ -59,6 +59,8 @@ jobs:
       - working-directory: ui
         run: |
           pnpm install --frozen-lockfile || pnpm install
+          pnpm run theme:contract:check
+          node --experimental-strip-types --test tests/themeTooling.test.mjs
           pnpm run check
           pnpm run build
 

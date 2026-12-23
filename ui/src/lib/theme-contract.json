@@ -1,0 +1,3032 @@
+{
+  "contractVersion": 1,
+  "appVersion": "0.4.23",
+  "format": {
+    "maxBytes": 524288,
+    "headerBytes": 4096,
+    "slugPattern": "^[a-z0-9][a-z0-9-]{0,47}$",
+    "appearances": [
+      "light",
+      "dark"
+    ],
+    "headerKeys": [
+      "name",
+      "author",
+      "appearance",
+      "description",
+      "swatches"
+    ],
+    "maxSwatches": 4
+  },
+  "builtins": [
+    "light",
+    "paper",
+    "mono",
+    "dark",
+    "charcoal"
+  ],
+  "rowTints": [
+    "amber",
+    "coral",
+    "sage",
+    "teal",
+    "sky",
+    "violet",
+    "rose"
+  ],
+  "windows": [
+    "main",
+    "quick-find",
+    "quick-capture",
+    "shelf",
+    "float",
+    "pair"
+  ],
+  "tokens": [
+    {
+      "name": "--font-sans",
+      "group": "typography",
+      "type": "font-family",
+      "scope": "root",
+      "description": "Primary UI and body sans-serif font stack.",
+      "defaults": {
+        "light": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", system-ui, sans-serif",
+        "paper": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", system-ui, sans-serif",
+        "mono": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", system-ui, sans-serif",
+        "dark": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", system-ui, sans-serif",
+        "charcoal": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", system-ui, sans-serif"
+      }
+    },
+    {
+      "name": "--font-heading",
+      "group": "typography",
+      "type": "font-family",
+      "scope": "root",
+      "description": "Heading font stack for channel titles, modals, and Reader headings.",
+      "defaults": {
+        "light": "var(--font-sans)",
+        "paper": "var(--font-sans)",
+        "mono": "var(--font-sans)",
+        "dark": "var(--font-sans)",
+        "charcoal": "var(--font-sans)"
+      }
+    },
+    {
+      "name": "--font-reading",
+      "group": "typography",
+      "type": "font-family",
+      "scope": "root",
+      "description": "Reading prose font stack for Reader articles and expanded notes.",
+      "defaults": {
+        "light": "var(--font-sans)",
+        "paper": "var(--font-sans)",
+        "mono": "var(--font-sans)",
+        "dark": "var(--font-sans)",
+        "charcoal": "var(--font-sans)"
+      }
+    },
+    {
+      "name": "--font-mono",
+      "group": "typography",
+      "type": "font-family",
+      "scope": "root",
+      "description": "Monospace stack for timestamps, counts, code, and keycaps.",
+      "defaults": {
+        "light": "ui-monospace, \"SF Mono\", \"JetBrains Mono\", Menlo, Consolas, monospace",
+        "paper": "ui-monospace, \"SF Mono\", \"JetBrains Mono\", Menlo, Consolas, monospace",
+        "mono": "ui-monospace, \"SF Mono\", \"JetBrains Mono\", Menlo, Consolas, monospace",
+        "dark": "ui-monospace, \"SF Mono\", \"JetBrains Mono\", Menlo, Consolas, monospace",
+        "charcoal": "ui-monospace, \"SF Mono\", \"JetBrains Mono\", Menlo, Consolas, monospace"
+      }
+    },
+    {
+      "name": "--radius-micro",
+      "group": "shape",
+      "type": "length",
+      "scope": "root",
+      "description": "Micro corner radius for keycaps, badges, and inline tags.",
+      "defaults": {
+        "light": "4px",
+        "paper": "4px",
+        "mono": "4px",
+        "dark": "4px",
+        "charcoal": "4px"
+      }
+    },
+    {
+      "name": "--radius-control",
+      "group": "shape",
+      "type": "length",
+      "scope": "root",
+      "description": "Control corner radius for buttons, nav rows, and segmented controls.",
+      "defaults": {
+        "light": "6px",
+        "paper": "6px",
+        "mono": "6px",
+        "dark": "6px",
+        "charcoal": "6px"
+      }
+    },
+    {
+      "name": "--radius-card",
+      "group": "shape",
+      "type": "length",
+      "scope": "root",
+      "description": "Card and tile corner radius for inputs, media tiles, audio cards, and menus.",
+      "defaults": {
+        "light": "8px",
+        "paper": "8px",
+        "mono": "8px",
+        "dark": "8px",
+        "charcoal": "8px"
+      }
+    },
+    {
+      "name": "--radius-overlay",
+      "group": "shape",
+      "type": "length",
+      "scope": "root",
+      "description": "Overlay corner radius for composer shell, modals, Quick Find, and popovers.",
+      "defaults": {
+        "light": "12px",
+        "paper": "12px",
+        "mono": "12px",
+        "dark": "12px",
+        "charcoal": "12px"
+      }
+    },
+    {
+      "name": "--radius-pill",
+      "group": "shape",
+      "type": "length",
+      "scope": "root",
+      "description": "Pill radius for rounded chips and floating pills.",
+      "defaults": {
+        "light": "999px",
+        "paper": "999px",
+        "mono": "999px",
+        "dark": "999px",
+        "charcoal": "999px"
+      }
+    },
+    {
+      "name": "--rule-width",
+      "group": "shape",
+      "type": "length",
+      "scope": "root",
+      "description": "Hairline divider and panel border thickness.",
+      "defaults": {
+        "light": "1px",
+        "paper": "1px",
+        "mono": "1px",
+        "dark": "1px",
+        "charcoal": "1px"
+      }
+    },
+    {
+      "name": "--brand-edge",
+      "group": "border",
+      "type": "color",
+      "scope": "root",
+      "description": "Fine rim around the wzyrm brand mark tile.",
+      "defaults": {
+        "light": "#e2e2e8",
+        "paper": "#e2e2e8",
+        "mono": "#e2e2e8",
+        "dark": "#e2e2e8",
+        "charcoal": "#e2e2e8"
+      }
+    },
+    {
+      "name": "--popover-top-edge",
+      "group": "border",
+      "type": "color",
+      "scope": "root",
+      "description": "Top highlight border on menus and Quick Find.",
+      "defaults": {
+        "light": "var(--border-subtle)",
+        "paper": "var(--border-subtle)",
+        "mono": "var(--border-subtle)",
+        "dark": "color-mix(in srgb, var(--ink-primary) 15%, transparent)",
+        "charcoal": "color-mix(in srgb, var(--ink-primary) 16%, transparent)"
+      }
+    },
+    {
+      "name": "--selection-bg",
+      "group": "accent",
+      "type": "color",
+      "scope": "root",
+      "description": "Text selection highlight background inside reading/card/code surfaces.",
+      "defaults": {
+        "light": "var(--accent)",
+        "paper": "var(--accent)",
+        "mono": "var(--accent)",
+        "dark": "var(--accent)",
+        "charcoal": "var(--accent)"
+      }
+    },
+    {
+      "name": "--marquee-fill",
+      "group": "accent",
+      "type": "color",
+      "scope": "root",
+      "description": "Translucent fill for Grid drag-marquee selection rectangle.",
+      "defaults": {
+        "light": "color-mix(in srgb, var(--accent) 14%, transparent)",
+        "paper": "color-mix(in srgb, var(--accent) 14%, transparent)",
+        "mono": "color-mix(in srgb, var(--accent) 14%, transparent)",
+        "dark": "color-mix(in srgb, var(--accent) 14%, transparent)",
+        "charcoal": "color-mix(in srgb, var(--accent) 14%, transparent)"
+      }
+    },
+    {
+      "name": "--selection-ink",
+      "group": "accent",
+      "type": "color",
+      "scope": "root",
+      "description": "Selected text foreground inside reading/card/code surfaces.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "var(--accent-fg)",
+        "paper": "var(--accent-fg)",
+        "mono": "var(--accent-fg)",
+        "dark": "var(--accent-fg)",
+        "charcoal": "var(--accent-fg)"
+      }
+    },
+    {
+      "name": "--status-ok-ink",
+      "group": "status",
+      "type": "color",
+      "scope": "root",
+      "description": "Readable success text over --status-ok-soft.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "color-mix(in srgb, var(--status-ok) 70%, var(--ink-primary))",
+        "paper": "color-mix(in srgb, var(--status-ok) 70%, var(--ink-primary))",
+        "mono": "color-mix(in srgb, var(--status-ok) 70%, var(--ink-primary))",
+        "dark": "color-mix(in srgb, var(--status-ok) 70%, var(--ink-primary))",
+        "charcoal": "color-mix(in srgb, var(--status-ok) 68%, var(--ink-primary))"
+      }
+    },
+    {
+      "name": "--status-warn-ink",
+      "group": "status",
+      "type": "color",
+      "scope": "root",
+      "description": "Readable warning text over --status-warn-soft.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "color-mix(in srgb, var(--status-warn) 70%, var(--ink-primary))",
+        "paper": "color-mix(in srgb, var(--status-warn) 70%, var(--ink-primary))",
+        "mono": "color-mix(in srgb, var(--status-warn) 70%, var(--ink-primary))",
+        "dark": "color-mix(in srgb, var(--status-warn) 70%, var(--ink-primary))",
+        "charcoal": "color-mix(in srgb, var(--status-warn) 70%, var(--ink-primary))"
+      }
+    },
+    {
+      "name": "--status-danger-ink",
+      "group": "status",
+      "type": "color",
+      "scope": "root",
+      "description": "Readable danger text over --status-danger-soft.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "color-mix(in srgb, var(--status-danger) 70%, var(--ink-primary))",
+        "paper": "color-mix(in srgb, var(--status-danger) 70%, var(--ink-primary))",
+        "mono": "color-mix(in srgb, var(--status-danger) 70%, var(--ink-primary))",
+        "dark": "color-mix(in srgb, var(--status-danger) 70%, var(--ink-primary))",
+        "charcoal": "color-mix(in srgb, var(--status-danger) 70%, var(--ink-primary))"
+      }
+    },
+    {
+      "name": "--status-danger-fg",
+      "group": "status",
+      "type": "color",
+      "scope": "root",
+      "description": "Foreground text on solid --status-danger buttons.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "var(--action-primary-ink)",
+        "paper": "var(--action-primary-ink)",
+        "mono": "var(--action-primary-ink)",
+        "dark": "var(--action-primary-ink)",
+        "charcoal": "var(--action-primary-ink)"
+      }
+    },
+    {
+      "name": "--accent-hover-ink",
+      "group": "accent",
+      "type": "color",
+      "scope": "root",
+      "description": "Guarded foreground ink over --accent-soft-hover.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "var(--accent-hover)",
+        "paper": "var(--accent-hover)",
+        "mono": "var(--accent-hover)",
+        "dark": "var(--accent-hover)",
+        "charcoal": "var(--accent-hover)"
+      }
+    },
+    {
+      "name": "--titlebar-height",
+      "group": "layout",
+      "type": "length",
+      "scope": "root",
+      "description": "Top header row height; aligns with macOS Tauri overlay traffic lights.",
+      "protected": true,
+      "defaults": {
+        "light": "44px",
+        "paper": "44px",
+        "mono": "44px",
+        "dark": "44px",
+        "charcoal": "44px"
+      }
+    },
+    {
+      "name": "--utility-width",
+      "group": "layout",
+      "type": "length",
+      "scope": "root",
+      "description": "Right utility rail and compact icon rail width.",
+      "protected": true,
+      "defaults": {
+        "light": "42px",
+        "paper": "42px",
+        "mono": "42px",
+        "dark": "42px",
+        "charcoal": "42px"
+      }
+    },
+    {
+      "name": "--bg-media",
+      "group": "media",
+      "type": "color-opaque",
+      "scope": "root",
+      "description": "Dark stage background for Lightbox and VideoPlayer.",
+      "defaults": {
+        "light": "#101114",
+        "paper": "#101114",
+        "mono": "#101114",
+        "dark": "#101114",
+        "charcoal": "#101114"
+      }
+    },
+    {
+      "name": "--media-light",
+      "group": "media",
+      "type": "color-opaque",
+      "scope": "root",
+      "description": "Light inspection background swatch and brand tile ground.",
+      "defaults": {
+        "light": "#fff",
+        "paper": "#fff",
+        "mono": "#fff",
+        "dark": "#fff",
+        "charcoal": "#fff"
+      }
+    },
+    {
+      "name": "--media-gray",
+      "group": "media",
+      "type": "color-opaque",
+      "scope": "root",
+      "description": "Neutral 50% gray inspection background swatch.",
+      "defaults": {
+        "light": "#808080",
+        "paper": "#808080",
+        "mono": "#808080",
+        "dark": "#808080",
+        "charcoal": "#808080"
+      }
+    },
+    {
+      "name": "--media-checker",
+      "group": "media",
+      "type": "image",
+      "scope": "root",
+      "description": "Transparency checkerboard pattern in Lightbox.",
+      "defaults": {
+        "light": "repeating-conic-gradient(#e2e2e2 0 25%, #fff 0 50%)",
+        "paper": "repeating-conic-gradient(#e2e2e2 0 25%, #fff 0 50%)",
+        "mono": "repeating-conic-gradient(#e2e2e2 0 25%, #fff 0 50%)",
+        "dark": "repeating-conic-gradient(#e2e2e2 0 25%, #fff 0 50%)",
+        "charcoal": "repeating-conic-gradient(#e2e2e2 0 25%, #fff 0 50%)"
+      }
+    },
+    {
+      "name": "--media-grid",
+      "group": "media",
+      "type": "color",
+      "scope": "root",
+      "description": "Subtle rule grid over transparent media stage.",
+      "defaults": {
+        "light": "rgb(0 0 0 / 24%)",
+        "paper": "rgb(0 0 0 / 24%)",
+        "mono": "rgb(0 0 0 / 24%)",
+        "dark": "rgb(0 0 0 / 24%)",
+        "charcoal": "rgb(0 0 0 / 24%)"
+      }
+    },
+    {
+      "name": "--media-control-bg",
+      "group": "media",
+      "type": "color",
+      "scope": "root",
+      "description": "Floating control pill background over images/video.",
+      "defaults": {
+        "light": "rgb(0 0 0 / 56%)",
+        "paper": "rgb(0 0 0 / 56%)",
+        "mono": "rgb(0 0 0 / 56%)",
+        "dark": "rgb(0 0 0 / 56%)",
+        "charcoal": "rgb(0 0 0 / 56%)"
+      }
+    },
+    {
+      "name": "--media-control-border",
+      "group": "media",
+      "type": "color",
+      "scope": "root",
+      "description": "Border on floating controls over media.",
+      "defaults": {
+        "light": "#ffffff",
+        "paper": "#ffffff",
+        "mono": "#ffffff",
+        "dark": "#ffffff",
+        "charcoal": "#ffffff"
+      }
+    },
+    {
+      "name": "--media-control-ink",
+      "group": "media",
+      "type": "color",
+      "scope": "root",
+      "description": "Foreground icon/text color on --media-control-bg.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#ffffff",
+        "paper": "#ffffff",
+        "mono": "#ffffff",
+        "dark": "#ffffff",
+        "charcoal": "#ffffff"
+      }
+    },
+    {
+      "name": "--media-badge-bg",
+      "group": "media",
+      "type": "color",
+      "scope": "root",
+      "description": "Overlay badge/scrim pill fill on media thumbnails and previews.",
+      "defaults": {
+        "light": "rgba(0, 0, 0, 0.7)",
+        "paper": "rgba(0, 0, 0, 0.7)",
+        "mono": "rgba(0, 0, 0, 0.7)",
+        "dark": "rgba(0, 0, 0, 0.7)",
+        "charcoal": "rgba(0, 0, 0, 0.7)"
+      }
+    },
+    {
+      "name": "--media-badge-ink",
+      "group": "media",
+      "type": "color",
+      "scope": "root",
+      "description": "Foreground text/icon color on --media-badge-bg.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#ffffff",
+        "paper": "#ffffff",
+        "mono": "#ffffff",
+        "dark": "#ffffff",
+        "charcoal": "#ffffff"
+      }
+    },
+    {
+      "name": "--media-badge-border",
+      "group": "media",
+      "type": "color",
+      "scope": "root",
+      "description": "Optional edge border on media overlay badges.",
+      "defaults": {
+        "light": "rgba(255, 255, 255, 0.2)",
+        "paper": "rgba(255, 255, 255, 0.2)",
+        "mono": "rgba(255, 255, 255, 0.2)",
+        "dark": "rgba(255, 255, 255, 0.2)",
+        "charcoal": "rgba(255, 255, 255, 0.2)"
+      }
+    },
+    {
+      "name": "--media-scrim",
+      "group": "media",
+      "type": "color",
+      "scope": "root",
+      "description": "Subtle hover scrim over media thumbnails and video overlays.",
+      "defaults": {
+        "light": "rgba(0, 0, 0, 0.2)",
+        "paper": "rgba(0, 0, 0, 0.2)",
+        "mono": "rgba(0, 0, 0, 0.2)",
+        "dark": "rgba(0, 0, 0, 0.2)",
+        "charcoal": "rgba(0, 0, 0, 0.2)"
+      }
+    },
+    {
+      "name": "--qr-ground",
+      "group": "qr",
+      "type": "color-opaque",
+      "scope": "root",
+      "description": "Light quiet-zone background behind pairing QR codes; keep high contrast against --qr-ink.",
+      "protected": true,
+      "defaults": {
+        "light": "#ffffff",
+        "paper": "#ffffff",
+        "mono": "#ffffff",
+        "dark": "#ffffff",
+        "charcoal": "#ffffff"
+      }
+    },
+    {
+      "name": "--qr-ink",
+      "group": "qr",
+      "type": "color-opaque",
+      "scope": "root",
+      "description": "Dark module fill for pairing QR codes; keep >= 7:1 contrast against --qr-ground.",
+      "minimumContrast": 7,
+      "protected": true,
+      "defaults": {
+        "light": "#111113",
+        "paper": "#111113",
+        "mono": "#111113",
+        "dark": "#111113",
+        "charcoal": "#111113"
+      }
+    },
+    {
+      "name": "--thumbnail-edge",
+      "group": "border",
+      "type": "color",
+      "scope": "root",
+      "description": "Pointer-transparent 1px inner stroke framing unframed bitmaps.",
+      "defaults": {
+        "light": "color-mix(in srgb, var(--ink-primary) 10%, transparent)",
+        "paper": "color-mix(in srgb, var(--ink-primary) 10%, transparent)",
+        "mono": "color-mix(in srgb, var(--ink-primary) 10%, transparent)",
+        "dark": "color-mix(in srgb, var(--ink-primary) 14%, transparent)",
+        "charcoal": "color-mix(in srgb, var(--ink-primary) 14%, transparent)"
+      }
+    },
+    {
+      "name": "--favicon-mat",
+      "group": "media",
+      "type": "color",
+      "scope": "root",
+      "description": "Backing mat behind transparent favicons.",
+      "defaults": {
+        "light": "var(--bg-canvas)",
+        "paper": "var(--bg-canvas)",
+        "mono": "var(--bg-canvas)",
+        "dark": "color-mix(in srgb, var(--ink-primary) 86%, var(--bg-canvas))",
+        "charcoal": "color-mix(in srgb, var(--ink-primary) 86%, var(--bg-canvas))"
+      }
+    },
+    {
+      "name": "--figure-mat",
+      "group": "media",
+      "type": "color",
+      "scope": "root",
+      "description": "Backing mat behind transparent SVG diagrams and Reader figures.",
+      "defaults": {
+        "light": "var(--bg-subtle)",
+        "paper": "var(--bg-subtle)",
+        "mono": "var(--bg-subtle)",
+        "dark": "color-mix(in srgb, var(--ink-primary) 92%, var(--bg-canvas))",
+        "charcoal": "color-mix(in srgb, var(--ink-primary) 92%, var(--bg-canvas))"
+      }
+    },
+    {
+      "name": "--sample-track",
+      "group": "audio",
+      "type": "color",
+      "scope": "root",
+      "description": "Dial and fader track stroke in Sample Editor.",
+      "defaults": {
+        "light": "color-mix(in srgb, var(--ink-muted) 82%, var(--bg-canvas))",
+        "paper": "color-mix(in srgb, var(--ink-muted) 82%, var(--bg-canvas))",
+        "mono": "color-mix(in srgb, var(--ink-muted) 82%, var(--bg-canvas))",
+        "dark": "color-mix(in srgb, var(--ink-muted) 82%, var(--bg-canvas))",
+        "charcoal": "color-mix(in srgb, var(--ink-muted) 82%, var(--bg-canvas))"
+      }
+    },
+    {
+      "name": "--sample-edge",
+      "group": "audio",
+      "type": "color",
+      "scope": "root",
+      "description": "Color swatch and eyedropper ring border.",
+      "defaults": {
+        "light": "color-mix(in srgb, var(--ink-primary) 22%, transparent)",
+        "paper": "color-mix(in srgb, var(--ink-primary) 22%, transparent)",
+        "mono": "color-mix(in srgb, var(--ink-primary) 22%, transparent)",
+        "dark": "color-mix(in srgb, var(--ink-primary) 22%, transparent)",
+        "charcoal": "color-mix(in srgb, var(--ink-primary) 22%, transparent)"
+      }
+    },
+    {
+      "name": "--crop-line",
+      "group": "media",
+      "type": "color",
+      "scope": "root",
+      "description": "Image crop selection guideline color.",
+      "defaults": {
+        "light": "#ffffff",
+        "paper": "#ffffff",
+        "mono": "#ffffff",
+        "dark": "#ffffff",
+        "charcoal": "#ffffff"
+      }
+    },
+    {
+      "name": "--crop-outline",
+      "group": "media",
+      "type": "color",
+      "scope": "root",
+      "description": "Contrasting outer stroke for crop guidelines.",
+      "defaults": {
+        "light": "#151619",
+        "paper": "#151619",
+        "mono": "#151619",
+        "dark": "#151619",
+        "charcoal": "#151619"
+      }
+    },
+    {
+      "name": "--crop-mask",
+      "group": "media",
+      "type": "color",
+      "scope": "root",
+      "description": "Dimmed mask outside the active crop region.",
+      "defaults": {
+        "light": "rgba(0, 0, 0, 0.54)",
+        "paper": "rgba(0, 0, 0, 0.54)",
+        "mono": "rgba(0, 0, 0, 0.54)",
+        "dark": "rgba(0, 0, 0, 0.54)",
+        "charcoal": "rgba(0, 0, 0, 0.54)"
+      }
+    },
+    {
+      "name": "--bg-frame",
+      "group": "surface",
+      "type": "color-opaque",
+      "scope": "root",
+      "description": "Outer window frame and bottom status strip background; opaque value updates meta theme-color.",
+      "defaults": {
+        "light": "#f4f4f6",
+        "paper": "#ece9dc",
+        "mono": "#ececec",
+        "dark": "#0f1013",
+        "charcoal": "#100f0f"
+      }
+    },
+    {
+      "name": "--bg-sidebar",
+      "group": "surface",
+      "type": "color-opaque",
+      "scope": "root",
+      "description": "Left navigation sidebar and right utility rail ground.",
+      "defaults": {
+        "light": "#f6f6f8",
+        "paper": "#f2f0e5",
+        "mono": "#f3f3f3",
+        "dark": "#121317",
+        "charcoal": "#141312"
+      }
+    },
+    {
+      "name": "--bg-canvas",
+      "group": "surface",
+      "type": "color-opaque",
+      "scope": "root",
+      "description": "Primary feed, editor, and workspace content canvas.",
+      "defaults": {
+        "light": "#ffffff",
+        "paper": "#fffcf0",
+        "mono": "#ffffff",
+        "dark": "#16181d",
+        "charcoal": "#191816"
+      }
+    },
+    {
+      "name": "--bg-subtle",
+      "group": "surface",
+      "type": "color",
+      "scope": "root",
+      "description": "Subtle recessed fill for code blocks, audio strips, filter chips, and keycaps.",
+      "defaults": {
+        "light": "#f2f2f5",
+        "paper": "#edeade",
+        "mono": "#f0f0f0",
+        "dark": "#1c1f26",
+        "charcoal": "#21201d"
+      }
+    },
+    {
+      "name": "--bg-hover",
+      "group": "surface",
+      "type": "color",
+      "scope": "root",
+      "description": "Resting-to-hover surface fill for buttons, list rows, and controls.",
+      "defaults": {
+        "light": "#ececf0",
+        "paper": "#e7e4d7",
+        "mono": "#e6e6e6",
+        "dark": "#22252e",
+        "charcoal": "#272622"
+      }
+    },
+    {
+      "name": "--bg-selected",
+      "group": "surface",
+      "type": "color",
+      "scope": "root",
+      "description": "Active/selected row and highlighted option surface fill.",
+      "defaults": {
+        "light": "#e6e6ec",
+        "paper": "#e3e0d3",
+        "mono": "#dfdfdf",
+        "dark": "#282c37",
+        "charcoal": "#2c2b27"
+      }
+    },
+    {
+      "name": "--bg-elevated",
+      "group": "surface",
+      "type": "color-opaque",
+      "scope": "root",
+      "description": "Floating surface fill for modals, popovers, Quick Find, and context menus.",
+      "defaults": {
+        "light": "#ffffff",
+        "paper": "#fffdf4",
+        "mono": "#ffffff",
+        "dark": "#1d2028",
+        "charcoal": "#201f1c"
+      }
+    },
+    {
+      "name": "--bg-overlay",
+      "group": "surface",
+      "type": "color",
+      "scope": "root",
+      "description": "Modal and lightbox backdrop scrim.",
+      "defaults": {
+        "light": "rgba(15, 23, 42, 0.34)",
+        "paper": "rgba(16, 15, 15, 0.34)",
+        "mono": "rgba(17, 17, 17, 0.36)",
+        "dark": "rgba(0, 0, 0, 0.65)",
+        "charcoal": "rgba(0, 0, 0, 0.68)"
+      }
+    },
+    {
+      "name": "--border-hairline",
+      "group": "border",
+      "type": "color",
+      "scope": "root",
+      "description": "Primary structural 1px divider between panes and rows.",
+      "defaults": {
+        "light": "#eaeaef",
+        "paper": "#e5e2d5",
+        "mono": "#e5e5e5",
+        "dark": "rgba(255, 255, 255, 0.065)",
+        "charcoal": "rgba(236, 234, 226, 0.075)"
+      }
+    },
+    {
+      "name": "--border-subtle",
+      "group": "border",
+      "type": "color",
+      "scope": "root",
+      "description": "Card, input, button, and menu outer edge.",
+      "defaults": {
+        "light": "#dfdfe6",
+        "paper": "#dad6c7",
+        "mono": "#d8d8d8",
+        "dark": "rgba(255, 255, 255, 0.1)",
+        "charcoal": "rgba(236, 234, 226, 0.11)"
+      }
+    },
+    {
+      "name": "--border-strong",
+      "group": "border",
+      "type": "color",
+      "scope": "root",
+      "description": "Emphasized edge for hovered controls, keycap bottom edge, and baselines.",
+      "defaults": {
+        "light": "#ccccd6",
+        "paper": "#c5c1b0",
+        "mono": "#bdbdbd",
+        "dark": "rgba(255, 255, 255, 0.18)",
+        "charcoal": "rgba(236, 234, 226, 0.2)"
+      }
+    },
+    {
+      "name": "--ink-primary",
+      "group": "ink",
+      "type": "color",
+      "scope": "root",
+      "description": "Primary high-contrast text and headings.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#18181b",
+        "paper": "#100f0f",
+        "mono": "#111111",
+        "dark": "#eceef2",
+        "charcoal": "#eceae2"
+      }
+    },
+    {
+      "name": "--ink-secondary",
+      "group": "ink",
+      "type": "color",
+      "scope": "root",
+      "description": "Secondary body copy, counts, and button labels.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#52525b",
+        "paper": "#4e4d49",
+        "mono": "#4a4a4a",
+        "dark": "#a5abb9",
+        "charcoal": "#b4b1a7"
+      }
+    },
+    {
+      "name": "--ink-muted",
+      "group": "ink",
+      "type": "color",
+      "scope": "root",
+      "description": "Muted timestamps, placeholders, metadata, and secondary labels.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#666670",
+        "paper": "#64635e",
+        "mono": "#636363",
+        "dark": "#8c93a4",
+        "charcoal": "#969389"
+      }
+    },
+    {
+      "name": "--ink-faint",
+      "group": "ink",
+      "type": "color",
+      "scope": "root",
+      "description": "Quiet decorative icons and subtle hints.",
+      "minimumContrast": 3,
+      "defaults": {
+        "light": "#a1a1aa",
+        "paper": "#9b988e",
+        "mono": "#9a9a9a",
+        "dark": "#565c6b",
+        "charcoal": "#5e5c56"
+      }
+    },
+    {
+      "name": "--syntax-keyword",
+      "group": "syntax",
+      "type": "color",
+      "scope": "root",
+      "description": "Code syntax keyword highlight over --bg-subtle.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#743c86",
+        "paper": "#833753",
+        "mono": "#111111",
+        "dark": "#c2aff6",
+        "charcoal": "#e9ac87"
+      }
+    },
+    {
+      "name": "--syntax-name",
+      "group": "syntax",
+      "type": "color",
+      "scope": "root",
+      "description": "Code syntax identifier/type highlight over --bg-subtle.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#22549a",
+        "paper": "#345786",
+        "mono": "#343434",
+        "dark": "#9bbff3",
+        "charcoal": "#a2bedb"
+      }
+    },
+    {
+      "name": "--syntax-string",
+      "group": "syntax",
+      "type": "color",
+      "scope": "root",
+      "description": "Code syntax string literal highlight over --bg-subtle.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#23634c",
+        "paper": "#466324",
+        "mono": "#4a4a4a",
+        "dark": "#96d2b4",
+        "charcoal": "#b5c88a"
+      }
+    },
+    {
+      "name": "--syntax-number",
+      "group": "syntax",
+      "type": "color",
+      "scope": "root",
+      "description": "Code syntax number/constant highlight over --bg-subtle.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#964323",
+        "paper": "#954317",
+        "mono": "#323232",
+        "dark": "#efb58e",
+        "charcoal": "#efb2a9"
+      }
+    },
+    {
+      "name": "--syntax-comment",
+      "group": "syntax",
+      "type": "color",
+      "scope": "root",
+      "description": "Code syntax comment highlight over --bg-subtle.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#60606c",
+        "paper": "#656154",
+        "mono": "#5e5e5e",
+        "dark": "#979eaf",
+        "charcoal": "#a6a194"
+      }
+    },
+    {
+      "name": "--action-primary-bg",
+      "group": "action",
+      "type": "color",
+      "scope": "root",
+      "description": "Primary button and floating selection pill background.",
+      "defaults": {
+        "light": "#1f1f23",
+        "paper": "#1c1b1a",
+        "mono": "#111111",
+        "dark": "#eceef2",
+        "charcoal": "#eceae2"
+      }
+    },
+    {
+      "name": "--action-primary-hover",
+      "group": "action",
+      "type": "color",
+      "scope": "root",
+      "description": "Hovered primary button background.",
+      "defaults": {
+        "light": "#2e2e34",
+        "paper": "#302f2c",
+        "mono": "#2b2b2b",
+        "dark": "#d8dce4",
+        "charcoal": "#dad7cc"
+      }
+    },
+    {
+      "name": "--action-primary-ink",
+      "group": "action",
+      "type": "color",
+      "scope": "root",
+      "description": "Text and icons on primary action backgrounds.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#ffffff",
+        "paper": "#fffcf0",
+        "mono": "#ffffff",
+        "dark": "#121317",
+        "charcoal": "#141312"
+      }
+    },
+    {
+      "name": "--accent",
+      "group": "accent",
+      "type": "color",
+      "scope": "root",
+      "description": "Single chromatic accent for focus rings, active toggles, links, and selection borders.",
+      "minimumContrast": 3,
+      "defaults": {
+        "light": "#2b4bf2",
+        "paper": "#205ea6",
+        "mono": "#171717",
+        "dark": "#8ea3ff",
+        "charcoal": "#da8a42"
+      }
+    },
+    {
+      "name": "--accent-hover",
+      "group": "accent",
+      "type": "color",
+      "scope": "root",
+      "description": "Hovered accent color and foreground on accent soft fills.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#203cd4",
+        "paper": "#194c87",
+        "mono": "#333333",
+        "dark": "#a7b8ff",
+        "charcoal": "#e49b57"
+      }
+    },
+    {
+      "name": "--accent-fg",
+      "group": "accent",
+      "type": "color",
+      "scope": "root",
+      "description": "Foreground text/icons on solid --accent fills.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#ffffff",
+        "paper": "#fffcf0",
+        "mono": "#ffffff",
+        "dark": "#0f1013",
+        "charcoal": "#141312"
+      }
+    },
+    {
+      "name": "--accent-soft",
+      "group": "accent",
+      "type": "color",
+      "scope": "root",
+      "description": "Translucent accent wash for active pills, highlights, and drop targets.",
+      "defaults": {
+        "light": "rgba(43, 75, 242, 0.09)",
+        "paper": "rgba(32, 94, 166, 0.1)",
+        "mono": "rgba(23, 23, 23, 0.08)",
+        "dark": "rgba(142, 163, 255, 0.16)",
+        "charcoal": "rgba(218, 138, 66, 0.16)"
+      }
+    },
+    {
+      "name": "--accent-soft-hover",
+      "group": "accent",
+      "type": "color",
+      "scope": "root",
+      "description": "Stronger translucent accent wash on hover and search highlights.",
+      "defaults": {
+        "light": "rgba(43, 75, 242, 0.15)",
+        "paper": "rgba(32, 94, 166, 0.16)",
+        "mono": "rgba(23, 23, 23, 0.13)",
+        "dark": "rgba(142, 163, 255, 0.24)",
+        "charcoal": "rgba(218, 138, 66, 0.24)"
+      }
+    },
+    {
+      "name": "--accent-border",
+      "group": "accent",
+      "type": "color",
+      "scope": "root",
+      "description": "Focused composer border and active accent borders.",
+      "defaults": {
+        "light": "rgba(43, 75, 242, 0.32)",
+        "paper": "rgba(32, 94, 166, 0.34)",
+        "mono": "rgba(23, 23, 23, 0.34)",
+        "dark": "rgba(142, 163, 255, 0.42)",
+        "charcoal": "rgba(218, 138, 66, 0.42)"
+      }
+    },
+    {
+      "name": "--status-ok",
+      "group": "status",
+      "type": "color",
+      "scope": "root",
+      "description": "Connected / success status dot and indicator.",
+      "minimumContrast": 3,
+      "defaults": {
+        "light": "#15803d",
+        "paper": "#4d6608",
+        "mono": "#1d6f42",
+        "dark": "#34d399",
+        "charcoal": "#879a39"
+      }
+    },
+    {
+      "name": "--status-ok-soft",
+      "group": "status",
+      "type": "color",
+      "scope": "root",
+      "description": "Translucent success badge/banner wash.",
+      "defaults": {
+        "light": "rgba(21, 128, 61, 0.1)",
+        "paper": "rgba(77, 102, 8, 0.11)",
+        "mono": "rgba(29, 111, 66, 0.1)",
+        "dark": "rgba(52, 211, 153, 0.14)",
+        "charcoal": "rgba(135, 154, 57, 0.15)"
+      }
+    },
+    {
+      "name": "--status-warn",
+      "group": "status",
+      "type": "color",
+      "scope": "root",
+      "description": "Warning / offline indicator.",
+      "minimumContrast": 3,
+      "defaults": {
+        "light": "#b45309",
+        "paper": "#a6530a",
+        "mono": "#9a5b06",
+        "dark": "#f59e0b",
+        "charcoal": "#d0a215"
+      }
+    },
+    {
+      "name": "--status-warn-soft",
+      "group": "status",
+      "type": "color",
+      "scope": "root",
+      "description": "Translucent warning badge/banner wash.",
+      "defaults": {
+        "light": "rgba(180, 83, 9, 0.11)",
+        "paper": "rgba(166, 83, 10, 0.11)",
+        "mono": "rgba(154, 91, 6, 0.1)",
+        "dark": "rgba(245, 158, 11, 0.14)",
+        "charcoal": "rgba(208, 162, 21, 0.15)"
+      }
+    },
+    {
+      "name": "--status-danger",
+      "group": "status",
+      "type": "color",
+      "scope": "root",
+      "description": "Destructive action fill and error indicator.",
+      "minimumContrast": 3,
+      "defaults": {
+        "light": "#c32121",
+        "paper": "#af3029",
+        "mono": "#b91c1c",
+        "dark": "#f87171",
+        "charcoal": "#f07a6d"
+      }
+    },
+    {
+      "name": "--status-danger-soft",
+      "group": "status",
+      "type": "color",
+      "scope": "root",
+      "description": "Translucent danger badge/banner wash.",
+      "defaults": {
+        "light": "rgba(220, 38, 38, 0.1)",
+        "paper": "rgba(175, 48, 41, 0.1)",
+        "mono": "rgba(185, 28, 28, 0.09)",
+        "dark": "rgba(248, 113, 113, 0.14)",
+        "charcoal": "rgba(226, 99, 86, 0.15)"
+      }
+    },
+    {
+      "name": "--wave-idle",
+      "group": "audio",
+      "type": "color",
+      "scope": "root",
+      "description": "Idle waveform color (VoiceMemoRecorder and legacy resting fallback).",
+      "defaults": {
+        "light": "#d4d4dc",
+        "paper": "#d6d2c3",
+        "mono": "#d4d4d4",
+        "dark": "rgba(255, 255, 255, 0.22)",
+        "charcoal": "rgba(236, 234, 226, 0.22)"
+      }
+    },
+    {
+      "name": "--wave-rest",
+      "group": "audio",
+      "type": "color",
+      "scope": "root",
+      "description": "Resting audio waveform bar color across AudioPlayer, AudioWave, and SampleWaveform.",
+      "defaults": {
+        "light": "color-mix(in srgb, var(--ink-primary) 52%, transparent)",
+        "paper": "color-mix(in srgb, var(--ink-primary) 52%, transparent)",
+        "mono": "color-mix(in srgb, var(--ink-primary) 52%, transparent)",
+        "dark": "color-mix(in srgb, var(--ink-primary) 52%, transparent)",
+        "charcoal": "color-mix(in srgb, var(--ink-primary) 52%, transparent)"
+      }
+    },
+    {
+      "name": "--wave-hover",
+      "group": "audio",
+      "type": "color",
+      "scope": "root",
+      "description": "Hovered audio waveform bar color.",
+      "defaults": {
+        "light": "var(--ink-muted)",
+        "paper": "var(--ink-muted)",
+        "mono": "var(--ink-muted)",
+        "dark": "var(--ink-muted)",
+        "charcoal": "var(--ink-muted)"
+      }
+    },
+    {
+      "name": "--wave-played",
+      "group": "audio",
+      "type": "color",
+      "scope": "root",
+      "description": "Played progress bar color in audio waveforms.",
+      "defaults": {
+        "light": "#1f1f23",
+        "paper": "#1c1b1a",
+        "mono": "#111111",
+        "dark": "#eceef2",
+        "charcoal": "#eceae2"
+      }
+    },
+    {
+      "name": "--wave-playing",
+      "group": "audio",
+      "type": "color",
+      "scope": "root",
+      "description": "Active playing waveform highlight color.",
+      "defaults": {
+        "light": "var(--accent)",
+        "paper": "var(--accent)",
+        "mono": "var(--accent)",
+        "dark": "var(--accent)",
+        "charcoal": "var(--accent)"
+      }
+    },
+    {
+      "name": "--wave-cursor",
+      "group": "audio",
+      "type": "color",
+      "scope": "root",
+      "description": "Playback / scrub playhead cursor color.",
+      "defaults": {
+        "light": "var(--ink-primary)",
+        "paper": "var(--ink-primary)",
+        "mono": "var(--ink-primary)",
+        "dark": "var(--ink-primary)",
+        "charcoal": "var(--ink-primary)"
+      }
+    },
+    {
+      "name": "--wave-baseline",
+      "group": "audio",
+      "type": "color",
+      "scope": "root",
+      "description": "Center baseline rule in waveform renderers.",
+      "defaults": {
+        "light": "var(--border-strong)",
+        "paper": "var(--border-strong)",
+        "mono": "var(--border-strong)",
+        "dark": "var(--border-strong)",
+        "charcoal": "var(--border-strong)"
+      }
+    },
+    {
+      "name": "--wave-selection",
+      "group": "audio",
+      "type": "color",
+      "scope": "root",
+      "description": "Selected slice/loop highlight wash on waveforms.",
+      "defaults": {
+        "light": "var(--accent-soft)",
+        "paper": "var(--accent-soft)",
+        "mono": "var(--accent-soft)",
+        "dark": "var(--accent-soft)",
+        "charcoal": "var(--accent-soft)"
+      }
+    },
+    {
+      "name": "--wave-clip",
+      "group": "audio",
+      "type": "color",
+      "scope": "root",
+      "description": "Peak clipping indicator color in Sample Editor.",
+      "defaults": {
+        "light": "var(--status-danger)",
+        "paper": "var(--status-danger)",
+        "mono": "var(--status-danger)",
+        "dark": "var(--status-danger)",
+        "charcoal": "var(--status-danger)"
+      }
+    },
+    {
+      "name": "--sample-low",
+      "group": "audio",
+      "type": "color",
+      "scope": "root",
+      "description": "Low-frequency band waveform tint in Sample Editor.",
+      "defaults": {
+        "light": "color-mix(in srgb, var(--wave-played) 83%, var(--status-warn))",
+        "paper": "color-mix(in srgb, var(--wave-played) 83%, var(--status-warn))",
+        "mono": "color-mix(in srgb, var(--wave-played) 83%, var(--status-warn))",
+        "dark": "color-mix(in srgb, var(--wave-played) 83%, var(--status-warn))",
+        "charcoal": "color-mix(in srgb, var(--wave-played) 83%, var(--status-warn))"
+      }
+    },
+    {
+      "name": "--sample-high",
+      "group": "audio",
+      "type": "color",
+      "scope": "root",
+      "description": "High-frequency band waveform tint in Sample Editor.",
+      "defaults": {
+        "light": "color-mix(in srgb, var(--wave-played) 72%, var(--accent))",
+        "paper": "color-mix(in srgb, var(--wave-played) 72%, var(--accent))",
+        "mono": "color-mix(in srgb, var(--wave-played) 72%, var(--accent))",
+        "dark": "color-mix(in srgb, var(--wave-played) 72%, var(--accent))",
+        "charcoal": "color-mix(in srgb, var(--wave-played) 72%, var(--accent))"
+      }
+    },
+    {
+      "name": "--shadow-popover",
+      "group": "elevation",
+      "type": "shadow",
+      "scope": "root",
+      "description": "Floating elevation shadow for modals, Quick Find, and menus (use 0 0 0 transparent for flat themes).",
+      "defaults": {
+        "light": "0 12px 32px rgba(15, 23, 42, 0.1), 0 1px 3px rgba(15, 23, 42, 0.06)",
+        "paper": "0 12px 32px rgba(28, 27, 26, 0.11), 0 1px 3px rgba(28, 27, 26, 0.06)",
+        "mono": "0 12px 32px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.06)",
+        "dark": "0 16px 40px rgba(0, 0, 0, 0.5), 0 1px 4px rgba(0, 0, 0, 0.35)",
+        "charcoal": "0 16px 40px rgba(0, 0, 0, 0.55), 0 1px 4px rgba(0, 0, 0, 0.38)"
+      }
+    },
+    {
+      "name": "--shadow-toolbar",
+      "group": "elevation",
+      "type": "shadow",
+      "scope": "root",
+      "description": "Subtle elevation shadow for floating toolbars, tooltips, and selection pills.",
+      "defaults": {
+        "light": "0 4px 12px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05)",
+        "paper": "0 4px 12px rgba(28, 27, 26, 0.08), 0 1px 2px rgba(28, 27, 26, 0.05)",
+        "mono": "0 4px 12px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.05)",
+        "dark": "0 6px 18px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.3)",
+        "charcoal": "0 6px 18px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.34)"
+      }
+    },
+    {
+      "name": "--shadow-control",
+      "group": "elevation",
+      "type": "shadow",
+      "scope": "root",
+      "description": "Optional resting control shadow for tactile or retro themes.",
+      "defaults": {
+        "light": "0 0 0 transparent",
+        "paper": "0 0 0 transparent",
+        "mono": "0 0 0 transparent",
+        "dark": "0 0 0 transparent",
+        "charcoal": "0 0 0 transparent"
+      }
+    },
+    {
+      "name": "--shadow-control-pressed",
+      "group": "elevation",
+      "type": "shadow",
+      "scope": "root",
+      "description": "Optional active/pressed control shadow for tactile or retro themes.",
+      "defaults": {
+        "light": "0 0 0 transparent",
+        "paper": "0 0 0 transparent",
+        "mono": "0 0 0 transparent",
+        "dark": "0 0 0 transparent",
+        "charcoal": "0 0 0 transparent"
+      }
+    },
+    {
+      "name": "--scrollbar-thumb",
+      "group": "scrollbar",
+      "type": "color",
+      "scope": "root",
+      "description": "Resting custom scrollbar thumb color.",
+      "defaults": {
+        "light": "rgba(24, 24, 27, 0.14)",
+        "paper": "rgba(28, 27, 26, 0.16)",
+        "mono": "rgba(17, 17, 17, 0.15)",
+        "dark": "rgba(255, 255, 255, 0.12)",
+        "charcoal": "rgba(236, 234, 226, 0.14)"
+      }
+    },
+    {
+      "name": "--scrollbar-thumb-hover",
+      "group": "scrollbar",
+      "type": "color",
+      "scope": "root",
+      "description": "Hovered custom scrollbar thumb color.",
+      "defaults": {
+        "light": "rgba(24, 24, 27, 0.26)",
+        "paper": "rgba(28, 27, 26, 0.28)",
+        "mono": "rgba(17, 17, 17, 0.28)",
+        "dark": "rgba(255, 255, 255, 0.24)",
+        "charcoal": "rgba(236, 234, 226, 0.26)"
+      }
+    },
+    {
+      "name": "--sg-canvas",
+      "group": "semantic-grid",
+      "type": "color-opaque",
+      "scope": "root",
+      "description": "Semantic Grid viewport canvas background.",
+      "defaults": {
+        "light": "var(--bg-canvas)",
+        "paper": "var(--bg-canvas)",
+        "mono": "var(--bg-canvas)",
+        "dark": "var(--bg-canvas)",
+        "charcoal": "var(--bg-canvas)"
+      }
+    },
+    {
+      "name": "--sg-ink",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Primary cell text ink in Semantic Grid.",
+      "minimumContrast": 7,
+      "defaults": {
+        "light": "var(--ink-primary)",
+        "paper": "var(--ink-primary)",
+        "mono": "var(--ink-primary)",
+        "dark": "var(--ink-primary)",
+        "charcoal": "var(--ink-primary)"
+      }
+    },
+    {
+      "name": "--sg-muted",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Muted cell metadata and topic count ink in Semantic Grid.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "var(--ink-secondary)",
+        "paper": "var(--ink-secondary)",
+        "mono": "var(--ink-secondary)",
+        "dark": "var(--ink-secondary)",
+        "charcoal": "var(--ink-secondary)"
+      }
+    },
+    {
+      "name": "--sg-selected-bg",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Selected cell fill in Semantic Grid.",
+      "defaults": {
+        "light": "#eef0f6",
+        "paper": "#ebe6d8",
+        "mono": "#eaeaea",
+        "dark": "#252935",
+        "charcoal": "#292723"
+      }
+    },
+    {
+      "name": "--sg-selected-ink",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Selected cell primary text ink in Semantic Grid.",
+      "minimumContrast": 7,
+      "defaults": {
+        "light": "var(--ink-primary)",
+        "paper": "var(--ink-primary)",
+        "mono": "var(--ink-primary)",
+        "dark": "#f4f6fa",
+        "charcoal": "#f5f3ec"
+      }
+    },
+    {
+      "name": "--sg-selected-muted",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Selected cell muted ink in Semantic Grid.",
+      "minimumContrast": 4.5,
+      "defaults": {
+        "light": "#474752",
+        "paper": "#45433e",
+        "mono": "#454545",
+        "dark": "#bac0ce",
+        "charcoal": "#c2bfb5"
+      }
+    },
+    {
+      "name": "--sg-hue-0",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Semantic Grid topic palette hue slot 0.",
+      "defaults": {
+        "light": "#c85a3a",
+        "paper": "#c85a3a",
+        "mono": "#1f1f1f",
+        "dark": "#e07a5a",
+        "charcoal": "#e07a5a"
+      }
+    },
+    {
+      "name": "--sg-hue-1",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Semantic Grid topic palette hue slot 1.",
+      "defaults": {
+        "light": "#b57c1e",
+        "paper": "#b57c1e",
+        "mono": "#454545",
+        "dark": "#dca042",
+        "charcoal": "#dca042"
+      }
+    },
+    {
+      "name": "--sg-hue-2",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Semantic Grid topic palette hue slot 2.",
+      "defaults": {
+        "light": "#3f874f",
+        "paper": "#3f874f",
+        "mono": "#686868",
+        "dark": "#67b678",
+        "charcoal": "#67b678"
+      }
+    },
+    {
+      "name": "--sg-hue-3",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Semantic Grid topic palette hue slot 3.",
+      "defaults": {
+        "light": "#23857d",
+        "paper": "#23857d",
+        "mono": "#2d2d2d",
+        "dark": "#4eb6ad",
+        "charcoal": "#4eb6ad"
+      }
+    },
+    {
+      "name": "--sg-hue-4",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Semantic Grid topic palette hue slot 4.",
+      "defaults": {
+        "light": "#3168b5",
+        "paper": "#3168b5",
+        "mono": "#565656",
+        "dark": "#6c9ce0",
+        "charcoal": "#6c9ce0"
+      }
+    },
+    {
+      "name": "--sg-hue-5",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Semantic Grid topic palette hue slot 5.",
+      "defaults": {
+        "light": "#6a54b8",
+        "paper": "#6a54b8",
+        "mono": "#777777",
+        "dark": "#9c88e0",
+        "charcoal": "#9c88e0"
+      }
+    },
+    {
+      "name": "--sg-hue-6",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Semantic Grid topic palette hue slot 6.",
+      "defaults": {
+        "light": "#b14a79",
+        "paper": "#b14a79",
+        "mono": "#383838",
+        "dark": "#d97ba4",
+        "charcoal": "#d97ba4"
+      }
+    },
+    {
+      "name": "--sg-hue-7",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Semantic Grid topic palette hue slot 7.",
+      "defaults": {
+        "light": "#367a99",
+        "paper": "#367a99",
+        "mono": "#606060",
+        "dark": "#62adc9",
+        "charcoal": "#62adc9"
+      }
+    },
+    {
+      "name": "--sg-hue-8",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Semantic Grid topic palette hue slot 8.",
+      "defaults": {
+        "light": "#7e7c2d",
+        "paper": "#7e7c2d",
+        "mono": "#252525",
+        "dark": "#b0ae56",
+        "charcoal": "#b0ae56"
+      }
+    },
+    {
+      "name": "--sg-hue-9",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Semantic Grid topic palette hue slot 9.",
+      "defaults": {
+        "light": "#8c5a3c",
+        "paper": "#8c5a3c",
+        "mono": "#4f4f4f",
+        "dark": "#be8866",
+        "charcoal": "#be8866"
+      }
+    },
+    {
+      "name": "--sg-wash-strength",
+      "group": "semantic-grid",
+      "type": "number",
+      "scope": "root",
+      "description": "Topic wash blend factor for resting Semantic Grid cells (0..1).",
+      "defaults": {
+        "light": "0.065",
+        "paper": "0.075",
+        "mono": "0.05",
+        "dark": "0.12",
+        "charcoal": "0.125"
+      }
+    },
+    {
+      "name": "--sg-hover-strength",
+      "group": "semantic-grid",
+      "type": "number",
+      "scope": "root",
+      "description": "Topic wash blend factor for hovered Semantic Grid cells (0..1).",
+      "defaults": {
+        "light": "0.11",
+        "paper": "0.125",
+        "mono": "0.1",
+        "dark": "0.18",
+        "charcoal": "0.185"
+      }
+    },
+    {
+      "name": "--sg-territory-strength",
+      "group": "semantic-grid",
+      "type": "number",
+      "scope": "root",
+      "description": "Territory fill opacity/blend strength in Semantic Grid (0..1).",
+      "defaults": {
+        "light": "0.035",
+        "paper": "0.04",
+        "mono": "0.03",
+        "dark": "0.06",
+        "charcoal": "0.065"
+      }
+    },
+    {
+      "name": "--sg-contour-strength",
+      "group": "semantic-grid",
+      "type": "number",
+      "scope": "root",
+      "description": "Territory contour stroke opacity/blend strength in Semantic Grid (0..1).",
+      "defaults": {
+        "light": "0.42",
+        "paper": "0.44",
+        "mono": "0.5",
+        "dark": "0.52",
+        "charcoal": "0.54"
+      }
+    },
+    {
+      "name": "--sg-affinity",
+      "group": "semantic-grid",
+      "type": "color",
+      "scope": "root",
+      "description": "Affinity arc primary stroke color in Semantic Grid (currentColor inherits per-topic hue).",
+      "defaults": {
+        "light": "currentColor",
+        "paper": "currentColor",
+        "mono": "#2b2b2b",
+        "dark": "currentColor",
+        "charcoal": "currentColor"
+      }
+    },
+    {
+      "name": "--sg-cell-radius",
+      "group": "semantic-grid",
+      "type": "length",
+      "scope": "root",
+      "description": "Corner radius for Semantic Grid cells.",
+      "defaults": {
+        "light": "var(--radius-card)",
+        "paper": "var(--radius-card)",
+        "mono": "var(--radius-card)",
+        "dark": "var(--radius-card)",
+        "charcoal": "var(--radius-card)"
+      }
+    },
+    {
+      "name": "--tint-amber-bg",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Resting soft row-wash fill for amber-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(180, 114, 16, 0.085)",
+        "paper": "rgba(180, 114, 16, 0.085)",
+        "mono": "rgba(180, 114, 16, 0.085)",
+        "dark": "rgba(229, 168, 75, 0.095)",
+        "charcoal": "rgba(229, 168, 75, 0.095)"
+      }
+    },
+    {
+      "name": "--tint-amber-bg-hover",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Hovered soft row-wash fill for amber-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(180, 114, 16, 0.135)",
+        "paper": "rgba(180, 114, 16, 0.135)",
+        "mono": "rgba(180, 114, 16, 0.135)",
+        "dark": "rgba(229, 168, 75, 0.145)",
+        "charcoal": "rgba(229, 168, 75, 0.145)"
+      }
+    },
+    {
+      "name": "--tint-amber-bg-active",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Active soft row-wash fill for amber-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(180, 114, 16, 0.175)",
+        "paper": "rgba(180, 114, 16, 0.175)",
+        "mono": "rgba(180, 114, 16, 0.175)",
+        "dark": "rgba(229, 168, 75, 0.19)",
+        "charcoal": "rgba(229, 168, 75, 0.19)"
+      }
+    },
+    {
+      "name": "--tint-amber-ink",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tinted symbol ink for amber-tinted sidebar rows.",
+      "minimumContrast": 3,
+      "defaults": {
+        "light": "#8f5306",
+        "paper": "#8f5306",
+        "mono": "#8f5306",
+        "dark": "#e5ad54",
+        "charcoal": "#e5ad54"
+      }
+    },
+    {
+      "name": "--tint-amber-swatch",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tint picker dot color for amber.",
+      "defaults": {
+        "light": "#b87614",
+        "paper": "#b87614",
+        "mono": "#b87614",
+        "dark": "#dfa040",
+        "charcoal": "#dfa040"
+      }
+    },
+    {
+      "name": "--tint-coral-bg",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Resting soft row-wash fill for coral-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(198, 69, 49, 0.08)",
+        "paper": "rgba(198, 69, 49, 0.08)",
+        "mono": "rgba(198, 69, 49, 0.08)",
+        "dark": "rgba(238, 128, 108, 0.095)",
+        "charcoal": "rgba(238, 128, 108, 0.095)"
+      }
+    },
+    {
+      "name": "--tint-coral-bg-hover",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Hovered soft row-wash fill for coral-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(198, 69, 49, 0.13)",
+        "paper": "rgba(198, 69, 49, 0.13)",
+        "mono": "rgba(198, 69, 49, 0.13)",
+        "dark": "rgba(238, 128, 108, 0.145)",
+        "charcoal": "rgba(238, 128, 108, 0.145)"
+      }
+    },
+    {
+      "name": "--tint-coral-bg-active",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Active soft row-wash fill for coral-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(198, 69, 49, 0.17)",
+        "paper": "rgba(198, 69, 49, 0.17)",
+        "mono": "rgba(198, 69, 49, 0.17)",
+        "dark": "rgba(238, 128, 108, 0.19)",
+        "charcoal": "rgba(238, 128, 108, 0.19)"
+      }
+    },
+    {
+      "name": "--tint-coral-ink",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tinted symbol ink for coral-tinted sidebar rows.",
+      "minimumContrast": 3,
+      "defaults": {
+        "light": "#a83827",
+        "paper": "#a83827",
+        "mono": "#a83827",
+        "dark": "#f08e7c",
+        "charcoal": "#f08e7c"
+      }
+    },
+    {
+      "name": "--tint-coral-swatch",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tint picker dot color for coral.",
+      "defaults": {
+        "light": "#c94c38",
+        "paper": "#c94c38",
+        "mono": "#c94c38",
+        "dark": "#e57a67",
+        "charcoal": "#e57a67"
+      }
+    },
+    {
+      "name": "--tint-sage-bg",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Resting soft row-wash fill for sage-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(42, 125, 72, 0.08)",
+        "paper": "rgba(42, 125, 72, 0.08)",
+        "mono": "rgba(42, 125, 72, 0.08)",
+        "dark": "rgba(108, 201, 138, 0.09)",
+        "charcoal": "rgba(108, 201, 138, 0.09)"
+      }
+    },
+    {
+      "name": "--tint-sage-bg-hover",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Hovered soft row-wash fill for sage-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(42, 125, 72, 0.13)",
+        "paper": "rgba(42, 125, 72, 0.13)",
+        "mono": "rgba(42, 125, 72, 0.13)",
+        "dark": "rgba(108, 201, 138, 0.14)",
+        "charcoal": "rgba(108, 201, 138, 0.14)"
+      }
+    },
+    {
+      "name": "--tint-sage-bg-active",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Active soft row-wash fill for sage-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(42, 125, 72, 0.17)",
+        "paper": "rgba(42, 125, 72, 0.17)",
+        "mono": "rgba(42, 125, 72, 0.17)",
+        "dark": "rgba(108, 201, 138, 0.185)",
+        "charcoal": "rgba(108, 201, 138, 0.185)"
+      }
+    },
+    {
+      "name": "--tint-sage-ink",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tinted symbol ink for sage-tinted sidebar rows.",
+      "minimumContrast": 3,
+      "defaults": {
+        "light": "#22663a",
+        "paper": "#22663a",
+        "mono": "#22663a",
+        "dark": "#72cf90",
+        "charcoal": "#72cf90"
+      }
+    },
+    {
+      "name": "--tint-sage-swatch",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tint picker dot color for sage.",
+      "defaults": {
+        "light": "#348752",
+        "paper": "#348752",
+        "mono": "#348752",
+        "dark": "#5ebd7e",
+        "charcoal": "#5ebd7e"
+      }
+    },
+    {
+      "name": "--tint-teal-bg",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Resting soft row-wash fill for teal-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(19, 118, 126, 0.08)",
+        "paper": "rgba(19, 118, 126, 0.08)",
+        "mono": "rgba(19, 118, 126, 0.08)",
+        "dark": "rgba(94, 194, 202, 0.09)",
+        "charcoal": "rgba(94, 194, 202, 0.09)"
+      }
+    },
+    {
+      "name": "--tint-teal-bg-hover",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Hovered soft row-wash fill for teal-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(19, 118, 126, 0.13)",
+        "paper": "rgba(19, 118, 126, 0.13)",
+        "mono": "rgba(19, 118, 126, 0.13)",
+        "dark": "rgba(94, 194, 202, 0.14)",
+        "charcoal": "rgba(94, 194, 202, 0.14)"
+      }
+    },
+    {
+      "name": "--tint-teal-bg-active",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Active soft row-wash fill for teal-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(19, 118, 126, 0.17)",
+        "paper": "rgba(19, 118, 126, 0.17)",
+        "mono": "rgba(19, 118, 126, 0.17)",
+        "dark": "rgba(94, 194, 202, 0.185)",
+        "charcoal": "rgba(94, 194, 202, 0.185)"
+      }
+    },
+    {
+      "name": "--tint-teal-ink",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tinted symbol ink for teal-tinted sidebar rows.",
+      "minimumContrast": 3,
+      "defaults": {
+        "light": "#116269",
+        "paper": "#116269",
+        "mono": "#116269",
+        "dark": "#6bc8cf",
+        "charcoal": "#6bc8cf"
+      }
+    },
+    {
+      "name": "--tint-teal-swatch",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tint picker dot color for teal.",
+      "defaults": {
+        "light": "#1e818a",
+        "paper": "#1e818a",
+        "mono": "#1e818a",
+        "dark": "#52b4bc",
+        "charcoal": "#52b4bc"
+      }
+    },
+    {
+      "name": "--tint-sky-bg",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Resting soft row-wash fill for sky-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(43, 94, 212, 0.08)",
+        "paper": "rgba(43, 94, 212, 0.08)",
+        "mono": "rgba(43, 94, 212, 0.08)",
+        "dark": "rgba(130, 170, 255, 0.095)",
+        "charcoal": "rgba(130, 170, 255, 0.095)"
+      }
+    },
+    {
+      "name": "--tint-sky-bg-hover",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Hovered soft row-wash fill for sky-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(43, 94, 212, 0.13)",
+        "paper": "rgba(43, 94, 212, 0.13)",
+        "mono": "rgba(43, 94, 212, 0.13)",
+        "dark": "rgba(130, 170, 255, 0.145)",
+        "charcoal": "rgba(130, 170, 255, 0.145)"
+      }
+    },
+    {
+      "name": "--tint-sky-bg-active",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Active soft row-wash fill for sky-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(43, 94, 212, 0.17)",
+        "paper": "rgba(43, 94, 212, 0.17)",
+        "mono": "rgba(43, 94, 212, 0.17)",
+        "dark": "rgba(130, 170, 255, 0.19)",
+        "charcoal": "rgba(130, 170, 255, 0.19)"
+      }
+    },
+    {
+      "name": "--tint-sky-ink",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tinted symbol ink for sky-tinted sidebar rows.",
+      "minimumContrast": 3,
+      "defaults": {
+        "light": "#244da8",
+        "paper": "#244da8",
+        "mono": "#244da8",
+        "dark": "#8cb2ff",
+        "charcoal": "#8cb2ff"
+      }
+    },
+    {
+      "name": "--tint-sky-swatch",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tint picker dot color for sky.",
+      "defaults": {
+        "light": "#3567d6",
+        "paper": "#3567d6",
+        "mono": "#3567d6",
+        "dark": "#729ef5",
+        "charcoal": "#729ef5"
+      }
+    },
+    {
+      "name": "--tint-violet-bg",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Resting soft row-wash fill for violet-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(114, 72, 184, 0.08)",
+        "paper": "rgba(114, 72, 184, 0.08)",
+        "mono": "rgba(114, 72, 184, 0.08)",
+        "dark": "rgba(185, 150, 246, 0.095)",
+        "charcoal": "rgba(185, 150, 246, 0.095)"
+      }
+    },
+    {
+      "name": "--tint-violet-bg-hover",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Hovered soft row-wash fill for violet-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(114, 72, 184, 0.13)",
+        "paper": "rgba(114, 72, 184, 0.13)",
+        "mono": "rgba(114, 72, 184, 0.13)",
+        "dark": "rgba(185, 150, 246, 0.145)",
+        "charcoal": "rgba(185, 150, 246, 0.145)"
+      }
+    },
+    {
+      "name": "--tint-violet-bg-active",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Active soft row-wash fill for violet-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(114, 72, 184, 0.17)",
+        "paper": "rgba(114, 72, 184, 0.17)",
+        "mono": "rgba(114, 72, 184, 0.17)",
+        "dark": "rgba(185, 150, 246, 0.19)",
+        "charcoal": "rgba(185, 150, 246, 0.19)"
+      }
+    },
+    {
+      "name": "--tint-violet-ink",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tinted symbol ink for violet-tinted sidebar rows.",
+      "minimumContrast": 3,
+      "defaults": {
+        "light": "#5e389c",
+        "paper": "#5e389c",
+        "mono": "#5e389c",
+        "dark": "#bfa0f7",
+        "charcoal": "#bfa0f7"
+      }
+    },
+    {
+      "name": "--tint-violet-swatch",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tint picker dot color for violet.",
+      "defaults": {
+        "light": "#7a52bd",
+        "paper": "#7a52bd",
+        "mono": "#7a52bd",
+        "dark": "#a986eb",
+        "charcoal": "#a986eb"
+      }
+    },
+    {
+      "name": "--tint-rose-bg",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Resting soft row-wash fill for rose-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(182, 56, 102, 0.08)",
+        "paper": "rgba(182, 56, 102, 0.08)",
+        "mono": "rgba(182, 56, 102, 0.08)",
+        "dark": "rgba(232, 130, 166, 0.095)",
+        "charcoal": "rgba(232, 130, 166, 0.095)"
+      }
+    },
+    {
+      "name": "--tint-rose-bg-hover",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Hovered soft row-wash fill for rose-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(182, 56, 102, 0.13)",
+        "paper": "rgba(182, 56, 102, 0.13)",
+        "mono": "rgba(182, 56, 102, 0.13)",
+        "dark": "rgba(232, 130, 166, 0.145)",
+        "charcoal": "rgba(232, 130, 166, 0.145)"
+      }
+    },
+    {
+      "name": "--tint-rose-bg-active",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Active soft row-wash fill for rose-tinted sidebar rows.",
+      "defaults": {
+        "light": "rgba(182, 56, 102, 0.17)",
+        "paper": "rgba(182, 56, 102, 0.17)",
+        "mono": "rgba(182, 56, 102, 0.17)",
+        "dark": "rgba(232, 130, 166, 0.19)",
+        "charcoal": "rgba(232, 130, 166, 0.19)"
+      }
+    },
+    {
+      "name": "--tint-rose-ink",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tinted symbol ink for rose-tinted sidebar rows.",
+      "minimumContrast": 3,
+      "defaults": {
+        "light": "#992d55",
+        "paper": "#992d55",
+        "mono": "#992d55",
+        "dark": "#ec90b0",
+        "charcoal": "#ec90b0"
+      }
+    },
+    {
+      "name": "--tint-rose-swatch",
+      "group": "tint",
+      "type": "color",
+      "scope": "root",
+      "description": "Tint picker dot color for rose.",
+      "defaults": {
+        "light": "#be4470",
+        "paper": "#be4470",
+        "mono": "#be4470",
+        "dark": "#de789c",
+        "charcoal": "#de789c"
+      }
+    }
+  ],
+  "optionalOverrides": [
+    {
+      "name": "--wzyrm-composer-radius",
+      "group": "shape",
+      "type": "length",
+      "description": "Optional explicit corner radius override for the Composer shell.",
+      "sites": [
+        "ui/src/components/Composer.svelte",
+        "ui/src/components/ThemePreview.svelte"
+      ]
+    },
+    {
+      "name": "--wzyrm-keycap-bottom",
+      "group": "border",
+      "type": "color",
+      "description": "Optional bottom bevel shadow color on <kbd> keycaps.",
+      "sites": [
+        "ui/src/app.css"
+      ]
+    },
+    {
+      "name": "--wzyrm-popover-top-edge",
+      "group": "border",
+      "type": "color",
+      "description": "Optional top highlight border override on floating menus and Quick Find.",
+      "sites": [
+        "ui/src/app.css",
+        "ui/src/components/ChannelDestPicker.svelte",
+        "ui/src/components/DateFilterPopover.svelte",
+        "ui/src/components/IncomingDeviceToast.svelte",
+        "ui/src/components/PointerDropPalette.svelte",
+        "ui/src/components/ShelfPopover.svelte",
+        "ui/src/components/TransferPanel.svelte"
+      ]
+    },
+    {
+      "name": "--wzyrm-thumbnail-edge",
+      "group": "border",
+      "type": "color",
+      "description": "Optional inset edge color override around photo thumbnails.",
+      "sites": [
+        "ui/src/app.css"
+      ]
+    },
+    {
+      "name": "--wzyrm-wave-rest",
+      "group": "audio",
+      "type": "color",
+      "description": "Legacy/optional resting waveform bar color override (use --wave-rest when available).",
+      "sites": [
+        "ui/src/components/AudioPlayer.svelte",
+        "ui/src/components/AudioWave.svelte",
+        "ui/src/components/SampleWaveform.svelte",
+        "ui/src/components/ThemePreview.svelte",
+        "ui/src/components/VoiceMemoRecorder.svelte"
+      ]
+    }
+  ],
+  "internalTokens": [
+    {
+      "name": "--radius-lg",
+      "classification": "tailwind-bridge",
+      "description": "Tailwind rounded-lg utility bridge mapped to --radius-card.",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--radius-md",
+      "classification": "tailwind-bridge",
+      "description": "Tailwind rounded-md utility bridge mapped to --radius-control.",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--radius-sm",
+      "classification": "tailwind-bridge",
+      "description": "Tailwind rounded-sm utility bridge mapped to --radius-micro.",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--radius-xl",
+      "classification": "tailwind-bridge",
+      "description": "Tailwind rounded-xl utility bridge mapped to --radius-overlay.",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--radius-xs",
+      "classification": "tailwind-bridge",
+      "description": "Tailwind rounded-xs utility bridge mapped to --radius-micro.",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--focus-offset",
+      "classification": "contextual",
+      "description": "Contextual :focus-visible outline offset for flush/cropped controls.",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--lens-active-border",
+      "classification": "contextual",
+      "description": "Derived active border color inside [data-wzyrm-part=\"lenses\"].",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--r-bg",
+      "classification": "contextual",
+      "description": "Resolved row-wash background alias bound by [data-row-tint].",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--r-bg-active",
+      "classification": "contextual",
+      "description": "Resolved row-wash active background alias bound by [data-row-tint].",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--r-bg-hover",
+      "classification": "contextual",
+      "description": "Resolved row-wash hover background alias bound by [data-row-tint].",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--r-ink",
+      "classification": "contextual",
+      "description": "Resolved row-wash symbol ink alias bound by [data-row-tint].",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--rail-inset",
+      "classification": "contextual",
+      "description": "Computed header clearance beside the compact icon rail on macOS.",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--rim",
+      "classification": "contextual",
+      "description": "Device-pixel hairline width on .brand-mark::before.",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--strip-direction",
+      "classification": "contextual",
+      "description": "Linear-gradient mask direction for clipped filmstrip images.",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--traffic-light-inset",
+      "classification": "contextual",
+      "description": "macOS Tauri zoom-compensated traffic light clearance.",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--menu-origin",
+      "classification": "runtime",
+      "description": "Context menu reveal transform-origin.",
+      "source": "runtime"
+    },
+    {
+      "name": "--position",
+      "classification": "runtime",
+      "description": "Interactive scrubber/playhead position.",
+      "source": "runtime"
+    },
+    {
+      "name": "--progress",
+      "classification": "runtime",
+      "description": "Live playback progress percentage on AudioWave.",
+      "source": "runtime"
+    },
+    {
+      "name": "--stack-shift",
+      "classification": "runtime",
+      "description": "Duplicate stack card parallax offset.",
+      "source": "runtime"
+    },
+    {
+      "name": "--strip-cut",
+      "classification": "runtime",
+      "description": "Clipped filmstrip fade stop coordinate.",
+      "source": "runtime"
+    },
+    {
+      "name": "--window-zoom",
+      "classification": "runtime",
+      "description": "Current Tauri desktop webview zoom factor.",
+      "source": "runtime"
+    }
+  ],
+  "parts": [
+    {
+      "name": "action-toast",
+      "description": "Transient undo / save-confirmation toast.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/App.svelte"
+      ]
+    },
+    {
+      "name": "active-filters",
+      "description": "Contextual active filter chips bar with Save view and Clear actions.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/App.svelte"
+      ]
+    },
+    {
+      "name": "arena-collection",
+      "description": "Archived Are.na channel collection view.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/ArenaCollectionView.svelte"
+      ]
+    },
+    {
+      "name": "around-time",
+      "description": "Cross-channel Saved around this time drawer.",
+      "states": [
+        "[data-anchor=\"true\"]"
+      ],
+      "occurrences": 2,
+      "sites": [
+        "ui/src/components/AroundTimeDrawer.svelte"
+      ]
+    },
+    {
+      "name": "asset-preview",
+      "description": "Inline media, reader, and file preview card.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/AssetPreview.svelte"
+      ]
+    },
+    {
+      "name": "attachment-sheet",
+      "description": "Mobile attachment action sheet.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/MobileAttachSheet.svelte"
+      ]
+    },
+    {
+      "name": "audio-browser",
+      "description": "Audio lens filter bar and waveform list.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/AudioBrowser.svelte"
+      ]
+    },
+    {
+      "name": "audio-dock",
+      "description": "Persistent audio playback dock above the status strip.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/PersistentAudioDock.svelte"
+      ]
+    },
+    {
+      "name": "card",
+      "description": "Individual Stream item or Tab Dump entry.",
+      "occurrences": 2,
+      "sites": [
+        "ui/src/components/ItemCard.svelte",
+        "ui/src/components/TabDumpCard.svelte"
+      ]
+    },
+    {
+      "name": "category-row",
+      "description": "Collapsible category header row in the sidebar.",
+      "states": [
+        "[data-row-tint]",
+        "[aria-expanded]"
+      ],
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/Sidebar.svelte"
+      ]
+    },
+    {
+      "name": "channel-picker",
+      "description": "Searchable channel destination picker popover.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/ChannelDestPicker.svelte"
+      ]
+    },
+    {
+      "name": "channel-row",
+      "description": "Individual channel row wrapper in the sidebar.",
+      "states": [
+        "[data-row-tint]",
+        "[data-active]",
+        "[data-selected]"
+      ],
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/Sidebar.svelte"
+      ]
+    },
+    {
+      "name": "code-block",
+      "description": "Syntax-highlighted fenced code block.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/CodeBlock.svelte"
+      ]
+    },
+    {
+      "name": "composer",
+      "description": "Bottom capture composer shell.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/Composer.svelte"
+      ]
+    },
+    {
+      "name": "contact-sheet",
+      "description": "Media Grid contact sheet viewport.",
+      "states": [
+        "[data-layout=\"square\"]",
+        "[data-layout=\"justified\"]"
+      ],
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/MediaGrid.svelte"
+      ]
+    },
+    {
+      "name": "contact-sheet-toolbar",
+      "description": "Media Grid size, layout, grouping, and stack controls.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/ContactSheetToolbar.svelte"
+      ]
+    },
+    {
+      "name": "context-menu",
+      "description": "Floating right-click / More action context menu.",
+      "occurrences": 2,
+      "sites": [
+        "ui/src/components/ContextMenu.svelte"
+      ]
+    },
+    {
+      "name": "copy-feedback",
+      "description": "Transient checkmark copy confirmation indicator.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/CopyFeedback.svelte"
+      ]
+    },
+    {
+      "name": "drag-preview",
+      "description": "Custom in-app drag ghost preview.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/DragPreview.svelte"
+      ]
+    },
+    {
+      "name": "drop-palette",
+      "description": "Pointer channel drop palette shown during Alt/Option file drag.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/PointerDropPalette.svelte"
+      ]
+    },
+    {
+      "name": "feed",
+      "description": "Scrollable Stream, Grid, Semantic Grid, or List main viewport.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/App.svelte"
+      ]
+    },
+    {
+      "name": "figure-zoom",
+      "description": "Zoomed inline article figure modal.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/FigureZoomModal.svelte"
+      ]
+    },
+    {
+      "name": "file-drop",
+      "description": "Individual channel drop target inside the pointer drop palette.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/PointerDropPalette.svelte"
+      ]
+    },
+    {
+      "name": "files-list",
+      "description": "Files lens extension filters and sortable table.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/FilesListView.svelte"
+      ]
+    },
+    {
+      "name": "float-board",
+      "description": "Always-on-top reference Float moodboard window.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/FloatBoardView.svelte"
+      ]
+    },
+    {
+      "name": "header",
+      "description": "Top workspace, collection, or tab-dump header bar.",
+      "occurrences": 3,
+      "sites": [
+        "ui/src/App.svelte",
+        "ui/src/components/ArenaCollectionView.svelte",
+        "ui/src/components/TabDumpView.svelte"
+      ]
+    },
+    {
+      "name": "incoming",
+      "description": "Live cross-device arrival toast above the status strip.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/IncomingDeviceToast.svelte"
+      ]
+    },
+    {
+      "name": "inspector-drawer",
+      "description": "Right-hand file and post metadata Inspector drawer.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/InspectorDrawer.svelte"
+      ]
+    },
+    {
+      "name": "lenses",
+      "description": "Sidebar field tiles container.",
+      "states": [
+        "[data-lens]",
+        "[aria-current=\"page\"]"
+      ],
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/Sidebar.svelte"
+      ]
+    },
+    {
+      "name": "lightbox",
+      "description": "Full-screen image/video inspection lightbox.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/Lightbox.svelte"
+      ]
+    },
+    {
+      "name": "marquee",
+      "description": "Drag-to-select marquee overlay in the Media Grid.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/MediaGrid.svelte"
+      ]
+    },
+    {
+      "name": "media-stack",
+      "description": "Grouped duplicate image stack in the Media Grid.",
+      "states": [
+        "[aria-expanded]"
+      ],
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/MediaGrid.svelte"
+      ]
+    },
+    {
+      "name": "media-tile",
+      "description": "Individual photo/video/media tile in the Media Grid.",
+      "states": [
+        "[aria-selected=\"true\"]"
+      ],
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/MediaGrid.svelte"
+      ]
+    },
+    {
+      "name": "media-tools",
+      "description": "Inline ffmpeg / yt-dlp media tools enablement prompt.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/MediaToolsPrompt.svelte"
+      ]
+    },
+    {
+      "name": "modal",
+      "description": "Standard modal dialog container; disambiguate with [data-wzyrm-kind].",
+      "kinds": [
+        "add-device",
+        "merge",
+        "onboarding",
+        "rename",
+        "settings",
+        "tab-dump"
+      ],
+      "states": [
+        "[data-wzyrm-kind]"
+      ],
+      "occurrences": 7,
+      "sites": [
+        "ui/src/App.svelte",
+        "ui/src/components/AddDeviceModal.svelte",
+        "ui/src/components/MergeChannelsModal.svelte",
+        "ui/src/components/OnboardingModal.svelte",
+        "ui/src/components/RenameAttachment.svelte",
+        "ui/src/components/SettingsModal.svelte",
+        "ui/src/components/TabDumpModal.svelte"
+      ]
+    },
+    {
+      "name": "new-items",
+      "description": "Floating count pill for new arrivals while reading history.",
+      "occurrences": 2,
+      "sites": [
+        "ui/src/App.svelte"
+      ]
+    },
+    {
+      "name": "pinned-drawer",
+      "description": "Right-hand channel Pinned items drawer.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/PinnedDrawer.svelte"
+      ]
+    },
+    {
+      "name": "provenance",
+      "description": "Saved-selection / From-source provenance chip on a card.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/ItemCard.svelte"
+      ]
+    },
+    {
+      "name": "quick-capture",
+      "description": "Floating global Quick Capture bar.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/QuickCaptureView.svelte"
+      ]
+    },
+    {
+      "name": "quick-find",
+      "description": "In-app and global floating Quick Find command surface.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/QuickFind.svelte"
+      ]
+    },
+    {
+      "name": "rail",
+      "description": "Left navigation sidebar container.",
+      "states": [
+        "[data-compact]",
+        "[inert]"
+      ],
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/Sidebar.svelte"
+      ]
+    },
+    {
+      "name": "reader",
+      "description": "Clean Markdown article Reader modal.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/ReaderModal.svelte"
+      ]
+    },
+    {
+      "name": "recent",
+      "description": "From devices cross-device saves view.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/RecentDevices.svelte"
+      ]
+    },
+    {
+      "name": "release-notes",
+      "description": "Formatted desktop update release notes container.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/ReleaseNotes.svelte"
+      ]
+    },
+    {
+      "name": "sample-editor",
+      "description": "Interactive Sample Editor waveform, envelope, and DSP controls.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/SampleEditor.svelte"
+      ]
+    },
+    {
+      "name": "search-input",
+      "description": "Primary query input inside Quick Find.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/QuickFind.svelte"
+      ]
+    },
+    {
+      "name": "search-result",
+      "description": "Individual result row or tile inside Quick Find.",
+      "states": [
+        "[aria-selected=\"true\"]"
+      ],
+      "occurrences": 2,
+      "sites": [
+        "ui/src/components/QuickFind.svelte"
+      ]
+    },
+    {
+      "name": "selection-bar",
+      "description": "Floating bottom-center multi-select action pill.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/SelectionBar.svelte"
+      ]
+    },
+    {
+      "name": "semantic-cell",
+      "description": "Individual clustered cell on the Semantic Grid.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/SemanticGridCell.svelte"
+      ]
+    },
+    {
+      "name": "semantic-edge",
+      "description": "SVG affinity arc connecting related Semantic Grid cells.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/SemanticGrid.svelte"
+      ]
+    },
+    {
+      "name": "semantic-grid",
+      "description": "Spatial Semantic Grid canvas and territory layer.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/SemanticGrid.svelte"
+      ]
+    },
+    {
+      "name": "semantic-grid-detail",
+      "description": "Semantic Grid selected item Detail Card.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/SemanticGridDetail.svelte"
+      ]
+    },
+    {
+      "name": "semantic-grid-footer",
+      "description": "Semantic Grid zoom/status footer bar.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/SemanticGrid.svelte"
+      ]
+    },
+    {
+      "name": "semantic-grid-toolbar",
+      "description": "Semantic Grid perspective, topic chips, and zoom toolbar.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/SemanticGridToolbar.svelte"
+      ]
+    },
+    {
+      "name": "semantic-territory",
+      "description": "SVG territory contour region on the Semantic Grid.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/SemanticGrid.svelte"
+      ]
+    },
+    {
+      "name": "semantic-topic",
+      "description": "Topic filter pill in the Semantic Grid toolbar.",
+      "occurrences": 2,
+      "sites": [
+        "ui/src/components/SemanticGridToolbar.svelte"
+      ]
+    },
+    {
+      "name": "share-dialog",
+      "description": "Expiring 24h read-only share link dialog.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/ShareDialog.svelte"
+      ]
+    },
+    {
+      "name": "shelf",
+      "description": "Bottom Shelf dock, collapsed stack, and expanded browser.",
+      "occurrences": 2,
+      "sites": [
+        "ui/src/components/ShelfBar.svelte"
+      ]
+    },
+    {
+      "name": "shelf-collection",
+      "description": "Ordered reference collection inside a saved Shelf post.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/ItemCard.svelte"
+      ]
+    },
+    {
+      "name": "shelf-window",
+      "description": "Detached always-on-top Shelf window.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/ShelfWindowView.svelte"
+      ]
+    },
+    {
+      "name": "staged-attachments",
+      "description": "Staged file preview strip inside the Composer.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/StagedAttachments.svelte"
+      ]
+    },
+    {
+      "name": "status-strip",
+      "description": "Persistent bottom status footer strip.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/StatusStrip.svelte"
+      ]
+    },
+    {
+      "name": "symbol-picker",
+      "description": "Inline-flip channel/category symbol and row-wash tint picker.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/SymbolContextMenu.svelte"
+      ]
+    },
+    {
+      "name": "tab-dump",
+      "description": "Expanded Tab Dump triage workspace.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/TabDumpView.svelte"
+      ]
+    },
+    {
+      "name": "thread-drawer",
+      "description": "Right-hand inline reply Thread drawer.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/ThreadDrawer.svelte"
+      ]
+    },
+    {
+      "name": "thread-row",
+      "description": "Nested thread row beneath a channel in the sidebar.",
+      "states": [
+        "[data-active]"
+      ],
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/Sidebar.svelte"
+      ]
+    },
+    {
+      "name": "trash",
+      "description": "Recently Deleted view.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/TrashView.svelte"
+      ]
+    },
+    {
+      "name": "utility-rail",
+      "description": "Right desktop workspace utility rail.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/RightUtilityRail.svelte"
+      ]
+    },
+    {
+      "name": "video-player",
+      "description": "Video playback stage and trim timeline inside Lightbox.",
+      "occurrences": 1,
+      "sites": [
+        "ui/src/components/VideoPlayer.svelte"
+      ]
+    }
+  ],
+  "stats": {
+    "publicTokenCount": 153,
+    "optionalOverrideCount": 5,
+    "internalTokenCount": 21,
+    "partCount": 69,
+    "partOccurrenceCount": 84
+  }
+}

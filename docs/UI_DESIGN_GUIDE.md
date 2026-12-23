@@ -23,7 +23,14 @@ All five palettes use WCAG AA contrast targets of 4.5:1 for normal text and 3:1 
 | `charcoal` | **Charcoal** | Flexoki Dark / Analog Studio | `dark` | `#100F0F` | Warm matte darkroom ink, quiet studio copper accent |
 | `system` | **System** | OS `prefers-color-scheme` | auto | auto | Resolves dynamically to `light` or `dark` |
 
-### 1.2 Complete Semantic Token Matrix (`ui/src/app.css`)
+### 1.2 Core Semantic Token Matrix & Generated Contract (`ui/src/app.css`)
+
+`ui/src/app.css` is the single source of truth for **153 public root custom properties** across 17 groups, plus 5 Tailwind v4 radius bridge aliases (`--radius-xs`..`--radius-xl`) and 5 optional component overrides (`--wzyrm-*`). The machine-readable contract and starter stylesheets are generated directly from PostCSS + Svelte AST via `npm --prefix ui run theme:contract` (and enforced in CI by `npm --prefix ui run theme:contract:check`):
+
+* **Machine-readable contract:** `ui/src/lib/theme-contract.json` (`contractVersion: 1`, listing every public token, group, type, defaults across all 5 built-ins, minimum contrast targets, optional overrides, internal/runtime allowlist, and all `data-wzyrm-part` / `data-wzyrm-kind` hooks).
+* **Generated starters:** `ui/src/lib/themeStarters.ts` exports `ESSENTIAL_THEME_STARTER` (a contrast-passing working palette with surfaces, borders, inks, actions, accent, audio waveforms, media badges, typography, and radii) and `FULL_THEME_STARTER` (every public token grouped with dark defaults and the full hook reference).
+
+The core palette tokens across the 5 built-in themes:
 
 | Token | `light` (`:root`) | `paper` | `mono` | `dark` | `charcoal` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -57,31 +64,51 @@ All five palettes use WCAG AA contrast targets of 4.5:1 for normal text and 3:1 
 | `--status-warn-soft` | `rgba(180, 83, 9, 0.11)` | `rgba(166, 83, 10, 0.11)` | `rgba(154, 91, 6, 0.1)` | `rgba(245, 158, 11, 0.14)` | `rgba(208, 162, 21, 0.15)` |
 | `--status-danger` | `#c32121` | `#af3029` | `#b91c1c` | `#f87171` | `#f07a6d` |
 | `--status-danger-soft` | `rgba(220, 38, 38, 0.1)` | `rgba(175, 48, 41, 0.1)` | `rgba(185, 28, 28, 0.09)` | `rgba(248, 113, 113, 0.14)` | `rgba(226, 99, 86, 0.15)` |
-| `--wave-idle` | `#d4d4dc` | `#d6d2c3` | `#d4d4d4` | `rgba(255, 255, 255, 0.22)` | `rgba(236, 234, 226, 0.22)` |
-| `--wave-hover` | `#9ca8f8` | `#7aa4d6` | `#8f8f8f` | `rgba(142, 163, 255, 0.55)` | `rgba(218, 138, 66, 0.52)` |
+| `--wave-rest` | `color-mix(in srgb, var(--ink-primary) 52%, transparent)` | *(same)* | *(same)* | *(same)* | *(same)* |
+| `--wave-hover` | `var(--ink-muted)` | `var(--ink-muted)` | `var(--ink-muted)` | `var(--ink-muted)` | `var(--ink-muted)` |
 | `--wave-played` | `#1f1f23` | `#1c1b1a` | `#111111` | `#eceef2` | `#eceae2` |
+| `--wave-idle` | `#d4d4dc` | `#d6d2c3` | `#d4d4d4` | `rgba(255, 255, 255, 0.22)` | `rgba(236, 234, 226, 0.22)` |
 | `--shadow-popover` | `0 12px 32px rgba(15, 23, 42, 0.1), 0 1px 3px rgba(15, 23, 42, 0.06)` | `0 12px 32px rgba(28, 27, 26, 0.11), 0 1px 3px rgba(28, 27, 26, 0.06)` | `0 12px 32px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.06)` | `0 16px 40px rgba(0, 0, 0, 0.5), 0 1px 4px rgba(0, 0, 0, 0.35)` | `0 16px 40px rgba(0, 0, 0, 0.55), 0 1px 4px rgba(0, 0, 0, 0.38)` |
 | `--shadow-toolbar` | `0 4px 12px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05)` | `0 4px 12px rgba(28, 27, 26, 0.08), 0 1px 2px rgba(28, 27, 26, 0.05)` | `0 4px 12px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.05)` | `0 6px 18px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.3)` | `0 6px 18px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.34)` |
 | `--scrollbar-thumb` | `rgba(24, 24, 27, 0.14)` | `rgba(28, 27, 26, 0.16)` | `rgba(17, 17, 17, 0.15)` | `rgba(255, 255, 255, 0.12)` | `rgba(236, 234, 226, 0.14)` |
 | `--scrollbar-thumb-hover` | `rgba(24, 24, 27, 0.26)` | `rgba(28, 27, 26, 0.28)` | `rgba(17, 17, 17, 0.28)` | `rgba(255, 255, 255, 0.24)` | `rgba(236, 234, 226, 0.26)` |
 
+#### Additional Public Token Groups (Complete in `ui/src/lib/theme-contract.json`)
+
+| Group | Count | Tokens |
+| :--- | ---: | :--- |
+| **Typography** | 4 | `--font-sans`, `--font-mono`, `--font-heading`, `--font-reading` |
+| **Shape & Borders** | 6 | `--radius-micro`, `--radius-control`, `--radius-card`, `--radius-overlay`, `--radius-pill`, `--rule-width` *(Tailwind `--radius-xs..xl` bridge automatically onto this scale)* |
+| **Edges, Selection & Mats** | 9 | `--brand-edge`, `--popover-top-edge`, `--thumbnail-edge`, `--selection-bg`, `--selection-ink`, `--marquee-fill`, `--accent-hover-ink`, `--favicon-mat`, `--figure-mat` |
+| **Status Companions** | 4 | `--status-ok-ink`, `--status-warn-ink`, `--status-danger-ink`, `--status-danger-fg` |
+| **Code Syntax** | 5 | `--syntax-keyword`, `--syntax-name`, `--syntax-string`, `--syntax-number`, `--syntax-comment` |
+| **Media & Crop Overlays** | 15 | `--bg-media`, `--media-light`, `--media-gray`, `--media-checker`, `--media-grid`, `--media-control-bg`, `--media-control-border`, `--media-control-ink`, `--media-badge-bg`, `--media-badge-ink`, `--media-badge-border`, `--media-scrim`, `--crop-line`, `--crop-outline`, `--crop-mask` |
+| **Protected Pairing QR** | 2 | `--qr-ground` (`#ffffff`), `--qr-ink` (`#111113`) — keep dark-on-light $\ge 7:1$ so device camera pairing never breaks |
+| **Audio & Sample Editor** | 13 | `--wave-rest`, `--wave-idle`, `--wave-hover`, `--wave-played`, `--wave-playing`, `--wave-cursor`, `--wave-baseline`, `--wave-selection`, `--wave-clip`, `--sample-track`, `--sample-edge`, `--sample-low`, `--sample-high` |
+| **Semantic Grid** | 22 | `--sg-canvas`, `--sg-ink`, `--sg-muted`, `--sg-selected-bg`, `--sg-selected-ink`, `--sg-selected-muted`, `--sg-hue-0`..`--sg-hue-9`, `--sg-wash-strength`, `--sg-hover-strength`, `--sg-territory-strength`, `--sg-contour-strength`, `--sg-affinity`, `--sg-cell-radius` |
+| **Sidebar Row-Wash Tints** | 35 | `--tint-{amber,coral,sage,teal,sky,violet,rose}-{bg,bg-hover,bg-active,ink,swatch}` |
+| **Elevation & Geometry** | 4 | `--shadow-control`, `--shadow-control-pressed`, plus protected `--titlebar-height` (`44px`) and `--utility-width` (`42px`) |
+
 ### 1.3 Theme Persistence, FOUC-Free Boot & Appearance Picker
 * Default to `'light'` on fresh installs (`:root` / `[data-theme="light"]`).
-* `ThemeMode = 'light' | 'paper' | 'mono' | 'dark' | 'charcoal' | 'system'`, persisted via `PUT /api/v1/prefs` (`theme`) and mirrored to `localStorage['wzyrm_theme']`.
+* `ThemeMode = 'light' | 'paper' | 'mono' | 'dark' | 'charcoal' | 'system' | ` `` `custom:${string}` ``, persisted via `PUT /api/v1/prefs` (`theme`) and mirrored locally in a single coherent hub-and-library-scoped `ThemeCacheEntry` record (with `revision` and a `lastKnownGood` fallback snapshot so quota failures or hub switches never split appearance from CSS).
 * In `ui/index.html` boot script and `ui/src/lib/theme.ts`:
-  * Resolve `'system'` → `'dark'` if `prefers-color-scheme: dark`, else `'light'`; any of the 5 named themes resolves directly to itself.
-  * Set `document.documentElement.dataset.theme = resolved`.
-  * Set `isDark = resolved === 'dark' || resolved === 'charcoal'`, toggling `.dark` class and `style.colorScheme = isDark ? 'dark' : 'light'`.
-  * Set `<meta name="theme-color">` to the built-in frame above. A custom theme can override this with an opaque `--bg-frame` resolved to sRGB. Empty, invalid and translucent values fall back to the base frame. Detached windows refresh the saved palette and cached CSS on focus and theme changes.
-* In `SettingsModal.svelte` Appearance section: render compact minimal swatch cards showing each theme's 3-tone mini preview (`--bg-sidebar` | `--bg-canvas` + `--accent` dot) + concise name, plus a clean `Follow System` toggle/option.
-* Canvas components (`AudioPlayer.svelte`) MUST read `--wave-idle`, `--wave-hover`, `--wave-played`, and `--accent-soft` (for slice selection overlays) from `getComputedStyle(document.documentElement)` and redraw whenever `data-theme` changes.
+  * Check `?safe-theme=1` **before** reading cached CSS; in safe mode paint built-in `light`, suppress custom stylesheet injection, and ignore incoming preference/storage updates until the user exits recovery.
+  * Resolve `'system'` → `'dark'` if `prefers-color-scheme: dark`, else `'light'`; built-in modes resolve directly to themselves; `custom:<slug>` resolves its base layer to `'light'` or `'dark'` from the theme's `appearance` metadata.
+  * Set `document.documentElement.dataset.theme = resolved`, toggle `.dark` and `style.colorScheme` for dark bases, and set `data-custom-theme="<slug>"` for custom themes.
+  * Set `<meta name="theme-color">` to the built-in frame above (or an opaque custom `--bg-frame` resolved to sRGB; empty, invalid, or translucent values fall back to the base frame).
+  * Reconcile live bootstrap `custom_themes` and `prefs` atomically: if the hub reports `custom_themes_error: true` or omits `custom_themes`, keep the current selection rather than mistaking a read failure for theme deletion. Deduplicate CSS fetches by `revision` (`ETag` / `If-None-Match`) and keep CSS retrieval off the critical feed-loading path.
+* In `SettingsModal.svelte` Appearance section: render built-in and custom theme swatch cards (displaying up to **4** swatches, author, appearance, and description), transactional import with an isolated sandboxed preview (**Keep** / **Cancel**), overwrite confirmation when replacing an existing slug, **Export CSS**, and a `Follow System` option.
+* Dynamic renderers listen for `wzyrm-theme-changed`:
+  * `AudioPlayer.svelte`, `AudioWave.svelte`, `VoiceMemoRecorder.svelte`, and `SampleWaveform.svelte` read `--wave-rest` (with `--wzyrm-wave-rest` compatibility fallback), `--wave-hover`, `--wave-played`, `--wave-playing`, `--wave-cursor`, `--wave-baseline`, `--wave-selection`, `--wave-clip`, `--wave-idle`, `--sample-low`, and `--sample-high`. `waveformRenderer.ts` clears the canvas before painting so translucent grounds never ghost.
+  * `SemanticGrid` resolves all `--sg-*` tokens once per theme revision (caching slot palettes rather than calling `getComputedStyle` per cell during pan/zoom).
 
 ### 1.4 Extensible / Shareable Custom Themes ("Ricing" Contract)
 
-Users can author, share, and hot-reload custom `.css` themes stored at `$WZYRM_DATA_DIR/themes/<slug>.css` (synced automatically across all devices on the tailnet, **zero JS execution**, max 512 KB per file, slug regex `^[a-z0-9][a-z0-9-]{0,47}$`).
+Users and agents can author, validate, preview, share, and live-reload custom `.css` themes stored at `<DataDir>/themes/<slug>.css` (default `~/.wzyrm/themes/<slug>.css`, synced across connected devices on the hub, **zero JS execution**, max **524,288 bytes / 512 KiB** UTF-8 per file, regular files only—symlinks rejected—slug regex `^[a-z0-9][a-z0-9-]{0,47}$`).
 
 #### Standard Metadata Header (`/* @wzyrm-theme ... */`)
-The first CSS block comment containing `@wzyrm-theme` (within the first 4 KB) declares optional `key: value` lines (strip leading whitespace and optional `*`):
+The first complete CSS block comment containing the case-sensitive marker `@wzyrm-theme` within the first **4,096 bytes** declares optional `key: value` lines (strip leading whitespace and optional `*`):
 
 ```css
 /* @wzyrm-theme
@@ -89,65 +116,55 @@ The first CSS block comment containing `@wzyrm-theme` (within the first 4 KB) de
  * author: @alex
  * appearance: light
  * description: Cool alpine paper with subtle frosted chrome
- * swatches: #f4f7fb, #ffffff, #2563eb
+ * swatches: #f4f7fb, #ffffff, #2563eb, #18181b
  */
 ```
 
 | Key | Required | Semantics |
 | :--- | :--- | :--- |
-| `name` | Optional | Display name in Settings → Appearance (fallback: title-cased `<slug>`). |
-| `author` | Optional | Creator handle or name. |
+| `name` | Optional | Display name in Settings → Appearance (max 80 runes; fallback: literal `<slug>`). |
+| `author` | Optional | Creator handle or name (max 80 runes). |
 | `appearance` | Optional | `light` *(default)* or `dark` — selects the base built-in token layer (`data-theme`) and OS `color-scheme` inherited underneath custom overrides. |
-| `description` | Optional | One-line summary shown in the theme picker. |
-| `swatches` | Optional | Up to 4 comma-separated `#RGB` / `#RRGGBB` hex colors rendered on the picker swatch card. |
+| `description` | Optional | One-line summary shown in the theme picker (max 200 runes). |
+| `swatches` | Optional | Up to **4** comma-separated `#RGB` / `#RRGGBB` hex colors rendered on the picker swatch card. |
 
-#### Stable Surface Hooks (`data-wzyrm-part`)
-Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom CSS themes never rely on fragile Tailwind utility selectors:
+#### Stable Surface Hooks (`data-wzyrm-part` & `data-wzyrm-kind`)
+All **69** major and child layout surfaces expose stable `data-wzyrm-part="..."` attributes (and `data-wzyrm-kind="..."` qualifiers on `modal` roots) so custom CSS themes never rely on fragile Svelte compiler hashes or Tailwind utility class strings. The full machine-readable site list lives in `ui/src/lib/theme-contract.json`:
 
-| Hook | Surface |
+| Surface Group | Stable `data-wzyrm-part` Hooks |
 | :--- | :--- |
-| `rail` | Left navigation sidebar (`Sidebar.svelte`) |
-| `lenses` | Sidebar field tiles. Target a destination by `data-lens` and the active tile by `[aria-current="page"]`. |
-| `header` | Top channel / lens header (`App.svelte`) |
-| `active-filters` | Contextual row for active filters, Save view and Clear |
-| `utility-rail` | Desktop workspace tools (`RightUtilityRail.svelte`) |
-| `feed` | Scrollable Stream, Grid or List viewport (`App.svelte`) |
-| `contact-sheet`, `contact-sheet-toolbar` | Grid canvas and its size, layout and spacing controls |
-| `files-list` | Files extension filters and details table |
-| `card` | Individual stream entry (`ItemCard.svelte`) |
-| `composer` | Bottom composer & staged preview bar (`Composer.svelte`) |
-| `status-strip` | Persistent bottom status footer (`StatusStrip.svelte`) |
-| `pinned-drawer` | Channel Pinned right drawer (`PinnedDrawer.svelte`) |
-| `thread-drawer` | Inline reply Thread right drawer (`ThreadDrawer.svelte`) |
-| `inspector-drawer` | Item inspector (`InspectorDrawer.svelte`) |
-| `incoming` | Live cross-device arrival above the status strip |
-| `recent` | Newest saves from other devices, with one action row per file |
-| `quick-find` | In-app and global Quick Find (`QuickFind.svelte`) |
-| `shelf` | Dock, collapsed stack and grid/list browser above the composer or in the detached window |
-| `shelf-window` | Always-on-top Shelf window and its drop target |
-| `shelf-collection` | Ordered references in a saved Shelf post |
-| `around-time` | Cross-channel timeline with the original save marked by `[data-anchor="true"]` |
-| `asset-preview` | Live media, reader and file preview (`AssetPreview.svelte`) |
-| `lightbox` | Image and video preview, header actions and media stage |
-| `video-player` | Video canvas, playback controls and trim timeline within Lightbox |
-| `quick-capture` | Floating `⌘⇧Space` capture shell (`QuickCaptureView.svelte`) |
-| `float-board` | Always-on-top moodboard window (`FloatBoardView.svelte`) |
-| `reader` | Clean Markdown article reader modal (`ReaderModal.svelte`) |
-| `modal` | Standard modal dialogs (`SettingsModal.svelte`, `OnboardingModal.svelte`) |
+| **Navigation & Sidebar** | `rail`, `lenses` (`[data-lens]`, `[aria-current="page"]`), `channel-row` (`[data-row-tint]`), `category-row`, `thread-row`, `symbol-picker`, `context-menu`, `channel-picker`, `drop-palette`, `file-drop` |
+| **Workspace Chrome** | `header`, `active-filters`, `utility-rail`, `feed`, `status-strip`, `new-items`, `action-toast`, `copy-feedback`, `incoming`, `recent`, `trash` |
+| **Stream, Cards & Composer** | `card`, `code-block`, `provenance`, `composer`, `staged-attachments`, `attachment-sheet`, `selection-bar`, `drag-preview`, `media-tools` |
+| **Media Grid & Lightbox** | `contact-sheet`, `contact-sheet-toolbar`, `media-tile`, `media-stack`, `marquee`, `asset-preview`, `lightbox`, `video-player` |
+| **Semantic Grid** | `semantic-grid`, `semantic-grid-toolbar`, `semantic-grid-detail`, `semantic-grid-footer`, `semantic-cell`, `semantic-territory`, `semantic-edge`, `semantic-topic` |
+| **Audio & Sampler** | `audio-browser`, `audio-dock`, `sample-editor` |
+| **Files, Collections & Shelf** | `files-list`, `tab-dump`, `arena-collection`, `shelf`, `shelf-window`, `shelf-collection` |
+| **Drawers & Overlays** | `pinned-drawer`, `thread-drawer`, `inspector-drawer`, `around-time` (`[data-anchor="true"]`), `quick-find`, `search-input`, `search-result`, `quick-capture`, `float-board`, `reader`, `figure-zoom`, `share-dialog`, `release-notes`, `modal` (`data-wzyrm-kind`: `add-device`, `merge`, `onboarding`, `rename`, `settings`, `tab-dump`) |
 
 #### Status and interaction colors
 * Use `--status-ok`, `--status-warn` and `--status-danger` for indicators. Use their `-ink` companions for text on the corresponding `-soft` fill. These mix 70 percent status color with primary ink, or 68 percent for Charcoal success. Across the seven built-in grounds in each theme, all 105 combinations must reach 4.97:1.
 * Use `--status-danger-fg` for text on solid danger buttons, `--accent-fg` on accent fills and `--accent-hover-ink` on stronger hover tints. Selected text in reading surfaces uses `--selection-bg` and `--selection-ink`.
 
-#### Overridable Token & Animation Contract
-* **Color & canvas tokens:** All semantic custom properties in §1.2 (`--bg-*`, `--border-*`, `--ink-*`, `--action-primary-*`, `--accent*`, `--status-*`, `--wave-*`, `--shadow-*`, `--scrollbar-*`).
-* **Typography & radius tokens** (defined on `:root` in `ui/src/app.css` and consumed by layout/cards):
-  * `--font-sans` (`-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif`)
-  * `--font-mono` (`ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace`)
-  * `--radius-control` (`6px`), `--radius-card` (`8px`), `--radius-overlay` (`12px`)
-  * Optional overrides include `--wzyrm-composer-radius`, `--wzyrm-thumbnail-edge`, `--wzyrm-keycap-bottom` and `--wzyrm-popover-top-edge`. The radius takes a length and the three edges take colors.
-* **Runtime injection & live reload:** Selecting `custom:<slug>` sets `data-theme="<appearance>"` + `data-custom-theme="<slug>"`, injects/replaces `<style id="wzyrm-custom-theme">` from `/api/v1/themes/<slug>.css` (cached in `localStorage` for FOUC-free startup and refreshed on `themes.updated` WS events), and dispatches `window.dispatchEvent(new CustomEvent('wzyrm-theme-changed'))` so `AudioPlayer.svelte` redraws canvas waveforms immediately.
-* **Custom `@keyframes`, glass & fonts:** Custom themes may define `@font-face`, `backdrop-filter`, and subtle `@keyframes` animations targeting `[data-wzyrm-part="..."]`—authors should guard non-essential motion with `@media (prefers-reduced-motion: reduce)`.
+#### Overridable Token, Offline-Safe Policy & Live-Reload Contract
+* **All 153 public root tokens:** `--bg-*`, `--border-*`, `--ink-*`, `--action-primary-*`, `--accent*`, `--selection-*`, `--marquee-fill`, `--status-*`, `--syntax-*`, `--media-*`, `--bg-media`, `--crop-*`, `--favicon-mat`, `--figure-mat`, `--qr-*`, `--wave-*`, `--sample-*`, `--sg-*`, `--tint-*`, `--font-{sans,mono,heading,reading}`, `--radius-{micro,control,card,overlay,pill}`, `--rule-width`, `--shadow-{popover,toolbar,control,control-pressed}`, `--scrollbar-*`. Setting `--radius-micro`..`--radius-overlay` to `0px` (dimensioned zero) also squares off Tailwind `rounded-sm`/`md`/`lg`/`xl` utilities cleanly via the root bridge.
+* **5 optional `--wzyrm-*` overrides:** `--wzyrm-composer-radius` (length), `--wzyrm-thumbnail-edge`, `--wzyrm-keycap-bottom`, `--wzyrm-popover-top-edge`, and `--wzyrm-wave-rest` (colors).
+* **Offline-safe portable CSS policy (enforced by hub validator & `theme-check.mjs`):**
+  * Single UTF-8 `.css` file $\le 524,288$ bytes; no external `@import`, no remote `http://`/`https://`/`//` or relative asset URLs, no `javascript:`/`file:`/`blob:` schemes, and only bounded safe `data:image/*` assets (no active `<script>`, `<style>@import`, external refs, or event handlers inside inline `data:image/svg+xml`).
+  * Never hide or disable critical controls (`modal`, `rail`, `header`, `composer`, `quick-find`, `status-strip`, `body`, `html`) or strip `:focus-visible` outlines.
+  * Follow the motion and performance budget: no `transition: all`, no infinite ambient animations, no `backdrop-filter` on scrolling lists/grids, and guard optional motion/transparency behind `@media (prefers-reduced-motion: no-preference)` and `@media (prefers-reduced-transparency: no-preference)`.
+* **Live reload & filesystem watcher:** Both API updates (`POST /api/v1/themes` with optional `replace` / `if_revision`, `DELETE /api/v1/themes/{slug}`) and direct edits/atomic renames inside `<DataDir>/themes/` are watched, debounced, revalidated, and published over WebSocket (`themes.updated` with content `revision`). Broken intermediate editor saves are skipped without disrupting the active theme. CSS fetches use `ETag` / `If-None-Match` (`304 Not Modified`).
+* **Emergency recovery (`?safe-theme=1` & desktop tray):** If a custom stylesheet ever makes controls hard to reach, open the web UI with `?safe-theme=1` or select **Open Without Custom Theme** from the desktop tray. Safe mode paints built-in Light before reading cached CSS, ignores incoming theme updates, and offers **Restore Previous Theme**, **Use Light on This Device**, or **Reset Theme on All Devices** without deleting any theme files.
+* **CLI, deterministic validator & contact-sheet workflow:**
+  * Hub & local CLI (`themes:write` or `prefs:write` token scope for writes): `wzyrm theme ls | get <slug> | validate <file.css> | install <file.css> | apply <mode> | reset | rm <slug>` (plus `POST /api/v1/themes/validate`).
+  * Static validation & composited WCAG AA contrast audit (130+ pairs across surfaces, inks, actions, accents, status pills, syntax, media badges, QR, Semantic Grid, and 7 sidebar tints):
+    ```bash
+    node ui/scripts/theme-check.mjs candidate.css --json
+    ```
+  * Isolated multi-view headless Chromium contact sheet (temporary hub + deterministic synthetic library → `contact-sheet.png`, `contrast.json`, `diagnostics.json`, `screenshots/` across Stream, Sidebar, Grid, Semantic Grid, Audio, Quick Find, Reader, Settings):
+    ```bash
+    node ui/scripts/theme-preview.mjs candidate.css --out ./theme-review
+    ```
 
 ---
 

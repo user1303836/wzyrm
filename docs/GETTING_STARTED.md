@@ -228,7 +228,12 @@ Desktop copy puts image pixels or a file on the clipboard. Linux uses `wl-copy` 
 - **Always-on-top Float window:** Select 1–8 images in the desktop app and click **Float** on the selection bar to pin a borderless reference moodboard (with opacity slider and layout toggle) above Figma, Blender, or your editor.
 
 ### Built-In & Custom `.css` Themes
-Open **Settings -> General** to pick between 5 built-in WCAG-AA themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) or `System`. To customize further or share a theme, click **Copy Starter CSS**, tweak any color/font/radius or `data-wzyrm-part` surface hook, and click **Import `.css`** (saved in `~/.wzyrm/themes/<slug>.css` and hot-reloaded across all your devices with zero JavaScript). See [docs/UI_DESIGN_GUIDE.md](./UI_DESIGN_GUIDE.md) for the full token contract.
+Open **Settings -> General** to choose between 5 built-in WCAG-AA themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) or `System`.
+
+* **Import with live preview:** Copy the Starter CSS, adjust any of the 153 public tokens (`--bg-*`, `--ink-*`, `--accent*`, `--wave-*`, `--sg-*`, `--radius-*`, `--font-*`) or `data-wzyrm-part` surface hooks, and click **Import `.css`**. wzyrm validates the file offline and opens an isolated preview (**Keep** / **Cancel**, with overwrite confirmation if replacing an existing slug) before saving. You can also **Export CSS** from any installed custom theme.
+* **Storage & live reload:** Custom themes live as portable, zero-JavaScript `.css` files (max 512 KiB) in `<data_dir>/themes/<slug>.css` (default `~/.wzyrm/themes/`). Both API/UI imports and direct edits saved on disk are watched, revalidated, and live-reloaded across connected devices—broken intermediate editor saves are skipped safely.
+* **Emergency recovery:** If a custom stylesheet hides controls or makes Settings hard to reach, choose **Open Without Custom Theme** from the desktop tray or open the web app with `?safe-theme=1`. Safe mode boots directly into Light so you can **Restore Previous Theme**, **Use Light on This Device**, or **Reset Theme on All Devices** without deleting any theme files.
+* **CLI & validation workflow:** Manage themes from scripts or agents via `wzyrm theme ls|get|validate|install|apply|reset|rm`. From a source checkout, run `node ui/scripts/theme-check.mjs <theme.css> --json` for static offline policy and composited WCAG AA contrast checks, and `node ui/scripts/theme-preview.mjs <theme.css> --out ./theme-review` to render an isolated 8-view contact sheet (`contact-sheet.png`, `contrast.json`, `diagnostics.json`). See [docs/UI_DESIGN_GUIDE.md](./UI_DESIGN_GUIDE.md) and `ui/src/lib/theme-contract.json` for the complete contract.
 
 ---
 
