@@ -318,9 +318,16 @@ func TestWave2ViewsRulesThemesAndStatus(t *testing.T) {
 	if tSave.Code != http.StatusCreated {
 		t.Fatalf("POST /api/v1/themes %d: %s", tSave.Code, tSave.Body.String())
 	}
+	var savedTheme model.CustomTheme
+	if err := json.Unmarshal(tSave.Body.Bytes(), &savedTheme); err != nil || savedTheme.Revision == "" {
+		t.Fatalf("expected revision in saved theme: %s (%v)", tSave.Body.String(), err)
+	}
 	tCSS := doReq(h, http.MethodGet, "/api/v1/themes/studio-glass.css", nil, nil)
 	if tCSS.Code != http.StatusOK || !strings.Contains(tCSS.Header().Get("Content-Type"), "text/css") || !strings.Contains(tCSS.Body.String(), "--accent") {
 		t.Fatalf("GET /api/v1/themes/studio-glass.css failed: %d ct=%s body=%q", tCSS.Code, tCSS.Header().Get("Content-Type"), tCSS.Body.String())
+	}
+	if tCSS.Header().Get("ETag") != `"`+savedTheme.Revision+`"` {
+		t.Fatalf("expected ETag %q, got %q", `"`+savedTheme.Revision+`"`, tCSS.Header().Get("ETag"))
 	}
 	tBad := doReq(h, http.MethodPost, "/api/v1/themes",
 		bytes.NewBufferString(`{"id":"../evil","css":":root{}"}`),

@@ -396,22 +396,24 @@ type CustomTheme struct {
 	Description string    `json:"description,omitempty"`
 	Swatches    []string  `json:"swatches,omitempty"`
 	CSSURL      string    `json:"css_url"`
+	Revision    string    `json:"revision,omitempty"`
 	SizeBytes   int64     `json:"size_bytes"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 type WorkspaceBootstrap struct {
-	LatestSeq        int64             `json:"latest_seq"`
-	Categories       []Category        `json:"categories"`
-	Channels         []Channel         `json:"channels"`
-	ChannelRedirects *ChannelRedirects `json:"channel_redirects,omitempty"`
-	Tags             []Tag             `json:"tags"`
-	Views            []SavedView       `json:"views"`
-	Rules            []RoutingRule     `json:"rules"`
-	CustomThemes     []CustomTheme     `json:"custom_themes"`
-	Prefs            map[string]any    `json:"prefs"`
-	Status           *SystemStatus     `json:"status,omitempty"`
-	ServerInfo       ServerInfo        `json:"server_info"`
+	LatestSeq         int64             `json:"latest_seq"`
+	Categories        []Category        `json:"categories"`
+	Channels          []Channel         `json:"channels"`
+	ChannelRedirects  *ChannelRedirects `json:"channel_redirects,omitempty"`
+	Tags              []Tag             `json:"tags"`
+	Views             []SavedView       `json:"views"`
+	Rules             []RoutingRule     `json:"rules"`
+	CustomThemes      []CustomTheme     `json:"custom_themes,omitempty"`
+	CustomThemesError bool              `json:"custom_themes_error,omitempty"`
+	Prefs             map[string]any    `json:"prefs"`
+	Status            *SystemStatus     `json:"status,omitempty"`
+	ServerInfo        ServerInfo        `json:"server_info"`
 }
 
 type ChannelRedirects struct {

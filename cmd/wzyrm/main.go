@@ -106,6 +106,8 @@ dispatch:
 		err = cmdWatch(ctx, client, rest)
 	case "token":
 		err = cmdToken(ctx, client, rest, jsonOut)
+	case "theme":
+		err = cmdTheme(ctx, client, rest, jsonOut)
 	case "export":
 		err = cmdExport(ctx, client, rest)
 	case "mcp":
@@ -158,6 +160,7 @@ Commands:
   thread <ls|create>                  Manage standalone and reply threads
   watch [--channel slug] [--since N]  Stream real-time NDJSON events over WebSocket
   token <ls|create|revoke>            Manage scoped API tokens (for agents/Hermes/plugins)
+  theme <ls|get|validate|install|apply|reset|rm>  Manage and validate custom CSS themes
   export <out-dir> [--channel slug]   Export channels to Obsidian-friendly Markdown + files
   mcp                                 Run stdio MCP server for external agents
   version                             Print CLI version

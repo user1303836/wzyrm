@@ -231,7 +231,7 @@ func (s *Server) handleGetPrefs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdatePrefs(w http.ResponseWriter, r *http.Request) {
-	auth, ok := requireAnyScope(w, r, "prefs:write", "channels:write")
+	auth, ok := requireAnyScope(w, r, "prefs:write", "themes:write", "channels:write")
 	if !ok {
 		return
 	}
@@ -239,6 +239,17 @@ func (s *Server) handleUpdatePrefs(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&updates); err != nil || updates == nil {
 		writeError(w, http.StatusBadRequest, "expected JSON object")
 		return
+	}
+	_, touchesTheme := updates["theme"]
+	if touchesTheme {
+		if _, ok := requireAnyScope(w, r, "themes:write", "prefs:write"); !ok {
+			return
+		}
+	}
+	if !touchesTheme || len(updates) > 1 {
+		if _, ok := requireAnyScope(w, r, "prefs:write", "channels:write"); !ok {
+			return
+		}
 	}
 	merged, ev, err := s.db.UpdateUserPrefs(r.Context(), updates, auth.ActorID)
 	if err != nil {
@@ -290,10 +301,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
-	customThemes, _ := s.themes.List()
-	if customThemes == nil {
-		customThemes = []model.CustomTheme{}
-	}
+	customThemes, themesErr := s.themes.List()
 	prefs, err := s.db.GetUserPrefs(ctx)
 	if err != nil {
 		mapDBError(w, err)
@@ -301,7 +309,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	status := s.buildSystemStatus(ctx, false)
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"device_id":         auth.DeviceID,
 		"device_name":       auth.DeviceName,
 		"latest_seq":        latestSeq,
@@ -309,12 +317,11 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"channels":          channels,
 		"channel_redirects": redirects,
 		"tags":              tags,
-		"views":          views,
-		"rules":          rules,
-		"custom_themes":  customThemes,
-		"prefs":          prefs,
-		"status":         status,
-		"plugin_actions": s.plugins.ListActions(),
+		"views":             views,
+		"rules":             rules,
+		"prefs":             prefs,
+		"status":            status,
+		"plugin_actions":    s.plugins.ListActions(),
 		"server_info": model.ServerInfo{
 			Version:                 version.Normalized(),
 			LibraryID:               status.Hub.LibraryID,
@@ -327,7 +334,16 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			AutoDownloadXMedia:      status.Hub.AutoDownloadXMedia,
 			ActorID:                 auth.ActorID,
 		},
-	})
+	}
+	if themesErr != nil {
+		resp["custom_themes_error"] = true
+	} else {
+		if customThemes == nil {
+			customThemes = []model.CustomTheme{}
+		}
+		resp["custom_themes"] = customThemes
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {

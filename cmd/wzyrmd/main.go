@@ -170,6 +170,7 @@ func main() {
 	apiSrv.SetAutoTagger(autoTagger)
 	apiSrv.StartStorageMonitor(ctx)
 	apiSrv.StartBackupScheduler(ctx)
+	apiSrv.StartThemeWatcher(ctx)
 
 	// Background TTL sweep for scratchpad / ephemeral items
 	go func() {

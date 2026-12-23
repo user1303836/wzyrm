@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -264,6 +265,125 @@ func (s *Server) handleListThemes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
+const (
+	maxThemeJSONBytes              = 2*themes.MaxCSSBytes + 65536
+	maxThemeMultipartBytes         = themes.MaxCSSBytes + 256*1024
+	maxThemeValidateMultipartBytes = 2*themes.MaxCSSBytes + 256*1024
+)
+
+type themeUploadPayload struct {
+	id         string
+	css        string
+	replace    *bool
+	ifRevision string
+}
+
+func etagMatches(headerVal, rev string) bool {
+	if strings.TrimSpace(headerVal) == "" || rev == "" {
+		return false
+	}
+	want := `"` + rev + `"`
+	for _, part := range strings.Split(headerVal, ",") {
+		tag := strings.TrimSpace(part)
+		if tag == "*" {
+			return true
+		}
+		tag = strings.TrimPrefix(tag, "W/")
+		if tag == want {
+			return true
+		}
+	}
+	return false
+}
+
+func parseThemeUploadPayload(w http.ResponseWriter, r *http.Request, maxJSON, maxMultipart int64, allowOversizedCSS bool) (themeUploadPayload, int, string) {
+	var out themeUploadPayload
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		r.Body = http.MaxBytesReader(w, r.Body, maxMultipart)
+		if err := r.ParseMultipartForm(themes.MaxCSSBytes + 64*1024); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				return out, http.StatusRequestEntityTooLarge, themes.ErrTooLarge.Error()
+			}
+			return out, http.StatusBadRequest, "invalid multipart form"
+		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
+		}
+		out.id = strings.TrimSpace(r.FormValue("id"))
+		if repStr := strings.TrimSpace(r.FormValue("replace")); repStr != "" {
+			b, err := strconv.ParseBool(repStr)
+			if err != nil {
+				return out, http.StatusBadRequest, "invalid replace value"
+			}
+			out.replace = &b
+		}
+		out.ifRevision = strings.TrimSpace(r.FormValue("if_revision"))
+
+		f, fh, err := r.FormFile("file")
+		if err != nil {
+			return out, http.StatusBadRequest, "missing file field"
+		}
+		defer f.Close()
+		readLimit := int64(themes.MaxCSSBytes + 1)
+		if allowOversizedCSS {
+			readLimit = maxMultipart
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, readLimit))
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				return out, http.StatusRequestEntityTooLarge, themes.ErrTooLarge.Error()
+			}
+			return out, http.StatusBadRequest, "failed to read file"
+		}
+		out.css = string(raw)
+		if out.id == "" && fh != nil {
+			out.id = strings.TrimSuffix(filepath.Base(fh.Filename), ".css")
+		}
+	} else {
+		rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxJSON+1))
+		if err != nil {
+			return out, http.StatusBadRequest, "failed to read request body"
+		}
+		if int64(len(rawBody)) > maxJSON {
+			return out, http.StatusRequestEntityTooLarge, themes.ErrTooLarge.Error()
+		}
+		var req struct {
+			ID         string `json:"id"`
+			CSS        string `json:"css"`
+			Replace    *bool  `json:"replace"`
+			IfRevision string `json:"if_revision"`
+		}
+		if err := json.Unmarshal(rawBody, &req); err != nil {
+			return out, http.StatusBadRequest, "invalid JSON"
+		}
+		out.id = strings.TrimSpace(req.ID)
+		out.css = req.CSS
+		out.replace = req.Replace
+		out.ifRevision = strings.TrimSpace(req.IfRevision)
+	}
+
+	if out.replace == nil {
+		if repStr := strings.TrimSpace(r.URL.Query().Get("replace")); repStr != "" {
+			b, err := strconv.ParseBool(repStr)
+			if err != nil {
+				return out, http.StatusBadRequest, "invalid replace query parameter"
+			}
+			out.replace = &b
+		}
+	}
+	if out.ifRevision == "" {
+		if qRev := strings.TrimSpace(r.URL.Query().Get("if_revision")); qRev != "" {
+			out.ifRevision = qRev
+		} else if ifMatch := strings.TrimSpace(r.Header.Get("If-Match")); ifMatch != "" && ifMatch != "*" {
+			out.ifRevision = strings.Trim(strings.TrimPrefix(ifMatch, "W/"), "\"")
+		}
+	}
+	return out, 0, ""
+}
+
 func (s *Server) handleGetThemeCSS(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireScope(w, r, "channels:read"); !ok {
 		return
@@ -274,77 +394,103 @@ func (s *Server) handleGetThemeCSS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSuffix(file, ".css")
-	raw, err := s.themes.ReadCSS(id)
+	raw, meta, err := s.themes.Read(id)
 	if err != nil {
-		if errors.Is(err, themes.ErrNotFound) || errors.Is(err, themes.ErrInvalidSlug) {
+		switch {
+		case errors.Is(err, themes.ErrNotFound), errors.Is(err, themes.ErrInvalidSlug), errors.Is(err, themes.ErrUnsafeFile):
 			writeError(w, http.StatusNotFound, "theme not found")
-			return
+		case errors.Is(err, themes.ErrTooLarge):
+			writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+		case errors.Is(err, themes.ErrInvalidUTF8), errors.Is(err, themes.ErrEmptyCSS):
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	etag := `"` + meta.Revision + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if etagMatches(r.Header.Get("If-None-Match"), meta.Revision) {
+		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
 }
 
+func (s *Server) handleValidateTheme(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireAnyScope(w, r, "channels:read", "themes:write", "prefs:write"); !ok {
+		return
+	}
+	payload, errStatus, errMsg := parseThemeUploadPayload(w, r, maxThemeJSONBytes, maxThemeValidateMultipartBytes, true)
+	if errStatus != 0 {
+		writeError(w, errStatus, errMsg)
+		return
+	}
+	res := themes.Validate(payload.id, payload.css)
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleSaveTheme(w http.ResponseWriter, r *http.Request) {
-	auth, ok := requireAnyScope(w, r, "prefs:write", "channels:write")
+	auth, ok := requireAnyScope(w, r, "themes:write", "prefs:write")
 	if !ok {
 		return
 	}
 
-	var id, css string
-	ct := r.Header.Get("Content-Type")
-	if strings.HasPrefix(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(2 << 20); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid multipart form")
-			return
-		}
-		id = strings.TrimSpace(r.FormValue("id"))
-		f, fh, err := r.FormFile("file")
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "missing file field")
-			return
-		}
-		defer f.Close()
-		raw, err := io.ReadAll(io.LimitReader(f, themes.MaxCSSBytes+1))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "failed to read file")
-			return
-		}
-		css = string(raw)
-		if id == "" && fh != nil {
-			id = strings.TrimSuffix(filepath.Base(fh.Filename), ".css")
-		}
-	} else {
-		const maxThemeJSONBytes = themes.MaxCSSBytes + 65536
-		rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxThemeJSONBytes+1))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "failed to read request body")
-			return
-		}
-		if len(rawBody) > maxThemeJSONBytes {
-			writeError(w, http.StatusRequestEntityTooLarge, themes.ErrTooLarge.Error())
-			return
-		}
-		var req struct {
-			ID  string `json:"id"`
-			CSS string `json:"css"`
-		}
-		if err := json.Unmarshal(rawBody, &req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON")
-			return
-		}
-		id = strings.TrimSpace(req.ID)
-		css = req.CSS
+	payload, errStatus, errMsg := parseThemeUploadPayload(w, r, maxThemeJSONBytes, maxThemeMultipartBytes, false)
+	if errStatus != 0 {
+		writeError(w, errStatus, errMsg)
+		return
 	}
 
-	saved, err := s.themes.Save(id, css)
+	if len(payload.css) > themes.MaxCSSBytes {
+		val := themes.Validate(payload.id, payload.css)
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+			"error":      themes.ErrTooLarge.Error(),
+			"validation": val,
+			"errors":     val.Errors,
+			"warnings":   val.Warnings,
+		})
+		return
+	}
+
+	val := themes.Validate(payload.id, payload.css)
+	if !val.Valid {
+		msg := "invalid theme CSS"
+		if len(val.Errors) > 0 {
+			msg = val.Errors[0].Message
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error":      msg,
+			"validation": val,
+			"errors":     val.Errors,
+			"warnings":   val.Warnings,
+		})
+		return
+	}
+
+	saved, err := s.themes.SaveWithOptions(payload.id, payload.css, themes.SaveOptions{
+		Replace:    payload.replace,
+		IfRevision: payload.ifRevision,
+	})
 	if err != nil {
-		if errors.Is(err, themes.ErrInvalidSlug) || errors.Is(err, themes.ErrEmptyCSS) {
+		var conflictErr *themes.ConflictError
+		if errors.As(err, &conflictErr) {
+			resp := map[string]any{
+				"error":  conflictErr.Error(),
+				"reason": conflictErr.Reason,
+			}
+			if conflictErr.Existing != nil {
+				resp["existing"] = conflictErr.Existing
+			}
+			writeJSON(w, http.StatusConflict, resp)
+			return
+		}
+		if errors.Is(err, themes.ErrInvalidSlug) || errors.Is(err, themes.ErrEmptyCSS) || errors.Is(err, themes.ErrInvalidUTF8) || errors.Is(err, themes.ErrUnsafeFile) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -356,30 +502,34 @@ func (s *Server) handleSaveTheme(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	all, _ := s.themes.List()
-	if ev, err := s.db.AppendEvent(r.Context(), "themes.updated", auth.ActorID, all); err == nil {
-		s.bus.Publish(ev)
+	if all, listErr := s.themes.List(); listErr == nil {
+		s.recordThemesPublished(all)
+		if ev, err := s.db.AppendEvent(r.Context(), "themes.updated", auth.ActorID, all); err == nil {
+			s.bus.Publish(ev)
+		}
 	}
 	writeJSON(w, http.StatusCreated, saved)
 }
 
 func (s *Server) handleDeleteTheme(w http.ResponseWriter, r *http.Request) {
-	auth, ok := requireAnyScope(w, r, "prefs:write", "channels:write")
+	auth, ok := requireAnyScope(w, r, "themes:write", "prefs:write")
 	if !ok {
 		return
 	}
 	id := strings.TrimSuffix(r.PathValue("id"), ".css")
 	if err := s.themes.Delete(id); err != nil {
-		if errors.Is(err, themes.ErrNotFound) || errors.Is(err, themes.ErrInvalidSlug) {
+		if errors.Is(err, themes.ErrNotFound) || errors.Is(err, themes.ErrInvalidSlug) || errors.Is(err, themes.ErrUnsafeFile) {
 			writeError(w, http.StatusNotFound, "theme not found")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	all, _ := s.themes.List()
-	if ev, err := s.db.AppendEvent(r.Context(), "themes.updated", auth.ActorID, all); err == nil {
-		s.bus.Publish(ev)
+	if all, listErr := s.themes.List(); listErr == nil {
+		s.recordThemesPublished(all)
+		if ev, err := s.db.AppendEvent(r.Context(), "themes.updated", auth.ActorID, all); err == nil {
+			s.bus.Publish(ev)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

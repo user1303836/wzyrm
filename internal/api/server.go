@@ -68,9 +68,11 @@ type Server struct {
 	unfurl     *unfurl.Worker
 	xdl        *xdl.Worker
 	autotag    *autotag.Worker
-	plugins    *plugins.Manager
-	themes     *themes.Store
-	tools         *tools.Manager
+	plugins      *plugins.Manager
+	themes       *themes.Store
+	themeWatchMu sync.Mutex
+	themeWatcher *themes.Watcher
+	tools        *tools.Manager
 	ffmpeg        *tools.FFmpegInstaller
 	deno          *tools.DenoInstaller
 	ffmpegMu      sync.Mutex
@@ -175,9 +177,63 @@ func NewServer(
 		visualDecode:  make(chan struct{}, 1),
 		semanticCache: newSemanticGridCache(semanticCacheMaxSize),
 	}
+	s.themeWatcher = themes.NewWatcher(s.themes, s.onThemesWatchedChange, themes.WatcherOptions{})
 	s.initMigrator()
 	s.registerRoutes()
 	return s
+}
+
+func (s *Server) StartThemeWatcher(ctx context.Context) {
+	s.StartThemeWatcherWithOptions(ctx, themes.WatcherOptions{})
+}
+
+func (s *Server) StartThemeWatcherWithOptions(ctx context.Context, opts themes.WatcherOptions) {
+	if s == nil || s.themes == nil {
+		return
+	}
+	s.themeWatchMu.Lock()
+	if opts.PollInterval > 0 || opts.Debounce > 0 || s.themeWatcher == nil {
+		s.themeWatcher = themes.NewWatcher(s.themes, s.onThemesWatchedChange, opts)
+	}
+	w := s.themeWatcher
+	s.themeWatchMu.Unlock()
+	w.Start(ctx)
+}
+
+func (s *Server) WaitThemeWatcher() {
+	if s == nil {
+		return
+	}
+	s.themeWatchMu.Lock()
+	w := s.themeWatcher
+	s.themeWatchMu.Unlock()
+	if w != nil {
+		w.Wait()
+	}
+}
+
+func (s *Server) recordThemesPublished(list []model.CustomTheme) {
+	if s == nil {
+		return
+	}
+	s.themeWatchMu.Lock()
+	w := s.themeWatcher
+	s.themeWatchMu.Unlock()
+	if w != nil {
+		w.RecordPublished(list)
+	}
+}
+
+func (s *Server) onThemesWatchedChange(ctx context.Context, list []model.CustomTheme) {
+	if s == nil || s.db == nil || s.bus == nil {
+		return
+	}
+	if s.db.RelocatedTo(ctx) != "" {
+		return
+	}
+	if ev, err := s.db.AppendEvent(ctx, "themes.updated", "system:themes-watcher", list); err == nil {
+		s.bus.Publish(ev)
+	}
 }
 
 // SetTailscaleProbe sets a custom status probe (e.g. from tsnet transport or tests).
@@ -425,6 +481,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/themes", s.handleListThemes)
 	s.mux.HandleFunc("GET /api/v1/themes/{file}", s.handleGetThemeCSS)
 	s.mux.HandleFunc("POST /api/v1/themes", s.handleSaveTheme)
+	s.mux.HandleFunc("POST /api/v1/themes/validate", s.handleValidateTheme)
 	s.mux.HandleFunc("DELETE /api/v1/themes/{id}", s.handleDeleteTheme)
 
 	// Expiring read-only shares (authenticated management + public /s/* read-only routes)
@@ -480,7 +537,8 @@ func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 			if s.isTrustedOrigin(origin, r) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, X-Upload-Offset, X-Device-Name, X-Wzyrm-Client, X-Wzyrm-Icon-Source")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, If-None-Match, X-Upload-Offset, X-Device-Name, X-Wzyrm-Client, X-Wzyrm-Icon-Source")
+				w.Header().Set("Access-Control-Expose-Headers", "ETag")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PATCH, PUT, DELETE, OPTIONS")
 			} else if isAPI && (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 				writeError(w, http.StatusForbidden, "origin not allowed")
@@ -540,6 +598,7 @@ func isRelocationBlockedWrite(method, cleanPath string) bool {
 		"/api/v1/handoff/",
 		"/api/v1/devices",
 		"/api/v1/prefs",
+		"/api/v1/themes/validate",
 		"/api/v1/storage/reconnect",
 		"/api/v1/discovery/",
 		"/api/v1/tailscale/",

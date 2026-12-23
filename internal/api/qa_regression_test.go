@@ -452,8 +452,14 @@ func TestAPIValidationErrorsNotFoundCatchAllAndTheme413(t *testing.T) {
 		t.Fatalf("valid theme save: %d %s", okTheme.Code, okTheme.Body.String())
 	}
 	cssRec := doReq(h, http.MethodGet, "/api/v1/themes/neat.css", nil, nil)
-	if cssRec.Code != http.StatusOK || cssRec.Header().Get("X-Content-Type-Options") != "nosniff" {
-		t.Fatalf("theme css headers: code=%d nosniff=%q", cssRec.Code, cssRec.Header().Get("X-Content-Type-Options"))
+	if cssRec.Code != http.StatusOK || cssRec.Header().Get("X-Content-Type-Options") != "nosniff" || cssRec.Header().Get("ETag") == "" {
+		t.Fatalf("theme css headers: code=%d nosniff=%q etag=%q", cssRec.Code, cssRec.Header().Get("X-Content-Type-Options"), cssRec.Header().Get("ETag"))
+	}
+	notMod := doReq(h, http.MethodGet, "/api/v1/themes/neat.css", nil, map[string]string{
+		"If-None-Match": cssRec.Header().Get("ETag"),
+	})
+	if notMod.Code != http.StatusNotModified || notMod.Body.Len() != 0 {
+		t.Fatalf("expected 304 Not Modified on matching ETag, got %d (%d bytes)", notMod.Code, notMod.Body.Len())
 	}
 }
 
