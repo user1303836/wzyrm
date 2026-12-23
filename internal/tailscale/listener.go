@@ -2,13 +2,14 @@ package tailscale
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"os"
 	"strings"
 
+	"tailscale.com/client/local"
 	"tailscale.com/tsnet"
 
 	"github.com/user1303836/wzyrm/internal/config"
@@ -79,18 +80,10 @@ func listenTSNet(ctx context.Context, cfg *config.Config) (*Transport, error) {
 		return nil, fmt.Errorf("tsnet local client: %w", err)
 	}
 
-	// Prefer HTTPS (:443) when MagicDNS HTTPS certs are enabled; fall back to HTTP (:80) cleanly
-	var ln net.Listener
-	scheme := "https"
-	ln, err = s.ListenTLS("tcp", ":443")
+	ln, scheme, err := bindTSNet(ctx, s, lc)
 	if err != nil {
-		log.Printf("tsnet: TLS :443 unavailable (%v), falling back to HTTP :80", err)
-		scheme = "http"
-		ln, err = s.Listen("tcp", ":80")
-		if err != nil {
-			_ = s.Close()
-			return nil, fmt.Errorf("tsnet listen: %w", err)
-		}
+		_ = s.Close()
+		return nil, fmt.Errorf("tsnet listen: %w", err)
 	}
 
 	resolver := func(r *http.Request) (string, bool) {
@@ -114,39 +107,10 @@ func listenTSNet(ctx context.Context, cfg *config.Config) (*Transport, error) {
 	hint += ")"
 
 	statusProbe := func(pctx context.Context) model.TailscaleStatus {
-		st := model.TailscaleStatus{
-			Mode:      "tsnet",
-			Installed: true,
-		}
 		tctx, cancel := context.WithTimeout(pctx, cliProbeTimeout)
 		defer cancel()
-		tsSt, err := lc.Status(tctx)
-		if err != nil || tsSt == nil {
-			return st
-		}
-		st.Connected = strings.EqualFold(tsSt.BackendState, "Running")
-		if tsSt.Self != nil {
-			st.DNSName = strings.TrimSuffix(strings.TrimSpace(tsSt.Self.DNSName), ".")
-		}
-		if tsSt.CurrentTailnet != nil && strings.TrimSpace(tsSt.CurrentTailnet.Name) != "" {
-			st.TailnetName = strings.TrimSpace(tsSt.CurrentTailnet.Name)
-		} else if tsSt.CurrentTailnet != nil && strings.TrimSpace(tsSt.CurrentTailnet.MagicDNSSuffix) != "" {
-			st.TailnetName = strings.TrimSpace(tsSt.CurrentTailnet.MagicDNSSuffix)
-		} else {
-			st.TailnetName = strings.TrimSpace(tsSt.MagicDNSSuffix)
-		}
-		if st.Connected {
-			host := st.DNSName
-			if host == "" {
-				host = cfg.Tailscale.Hostname
-			}
-			if host != "" {
-				st.ServeActive = true
-				st.ServeVerified = true
-				st.ServeURL = fmt.Sprintf("%s://%s", scheme, host)
-			}
-		}
-		return st
+		node, _ := lc.StatusWithoutPeers(tctx)
+		return embeddedStatus(node, true, false, scheme)
 	}
 
 	return &Transport{
@@ -159,4 +123,25 @@ func listenTSNet(ctx context.Context, cfg *config.Config) (*Transport, error) {
 			return s.Close()
 		},
 	}, nil
+}
+
+func bindTSNet(ctx context.Context, s *tsnet.Server, lc *local.Client) (net.Listener, string, error) {
+	// Custom Headscale networks may only support the existing HTTP listener.
+	if s.ControlURL != "" {
+		st, err := s.Up(ctx)
+		if err != nil {
+			return nil, "", err
+		}
+		if st.CurrentTailnet == nil || !st.CurrentTailnet.MagicDNSEnabled || len(st.CertDomains) == 0 {
+			ln, err := s.Listen("tcp", ":80")
+			return ln, "http", err
+		}
+	}
+	// ListenTLS checks admin settings at bind time. Use the same certificate
+	// callback on a tailnet-only listener so enabling HTTPS later works in place.
+	ln, err := s.Listen("tcp", ":443")
+	if err != nil {
+		return nil, "", err
+	}
+	return tls.NewListener(ln, &tls.Config{GetCertificate: lc.GetCertificate}), "https", nil
 }

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -106,10 +107,16 @@ func TestPairingHTTPSHealth(t *testing.T) {
 	h := s.Handler()
 	tls := httptest.NewTLSServer(h)
 	defer tls.Close()
-	tr := tls.Client().Transport.(*http.Transport).Clone()
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return new(net.Dialer).DialContext(ctx, network, tls.Listener.Addr().String())
+	// Route a system Serve probe to the fixture's IP, preserving the DNS
+	// identity (example.com) and the nonstandard HTTPS port.
+	ip, port, err := net.SplitHostPort(tls.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
 	}
+	probe.SelfIP = ip
+	probe.ServeURL += ":" + port
+	tr := s.remoteAccess.PairingTransport(probe)
+	tr.TLSClientConfig = tls.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 	s.pairingTransport = tr
 	create := func() *httptest.ResponseRecorder {
 		return doReq(h, "POST", "/api/v1/pairing", strings.NewReader(`{"method":"tailscale"}`), nil)
@@ -118,7 +125,7 @@ func TestPairingHTTPSHealth(t *testing.T) {
 		t.Fatalf("HTTPS check did not reach this library: %d", rec.Code)
 	}
 	probe.DNSName = "invalid.example.net"
-	probe.ServeURL = "https://" + probe.DNSName
+	probe.ServeURL = "https://" + probe.DNSName + ":" + port
 	if rec := create(); rec.Code != 409 || !strings.Contains(rec.Body.String(), "tailscale_unavailable") {
 		t.Fatal("certificate hostname mismatch must block pairing")
 	}
@@ -1021,4 +1028,61 @@ func TestTailscaleSecurityAuditRegressions(t *testing.T) {
 			t.Fatalf("public /poll leaked internal pairing metadata: %s", pollRec.Body.String())
 		}
 	})
+}
+
+func TestAnywhereRecovery(t *testing.T) {
+	s, _ := newTestServer(t)
+	h := s.Handler()
+	const host = "wzyrm.example.ts.net"
+	const base = "https://" + host
+	st := model.TailscaleStatus{Connected: true, EmbeddedActive: true, DNSName: host, ServeActive: true, ServeURL: base}
+	s.SetTailscaleProbe(func(context.Context) model.TailscaleStatus { return st })
+	attempt := func(code, action string) {
+		t.Helper()
+		rec := doReq(h, "POST", "/api/v1/pairing", strings.NewReader(`{"method":"tailscale"}`), map[string]string{"Origin": "tauri://localhost"})
+		if code == "" {
+			if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), base+"/pair?p=") {
+				t.Fatalf("expected an Anywhere link, status %d", rec.Code)
+			}
+			return
+		}
+		var p pairingProblem
+		if rec.Code != 409 || json.Unmarshal(rec.Body.Bytes(), &p) != nil || p.Error != code || p.Action != action ||
+			p.Method != "tailscale" || p.Message == "" || strings.Contains(rec.Body.String(), "pair_token") {
+			t.Fatalf("want %s/%s, got %d %+v", code, action, rec.Code, p)
+		}
+	}
+	s.pairingTransport = pairingRoundTrip(func(*http.Request) (*http.Response, error) {
+		t.Fatal("must not dial until HTTPS is available")
+		return nil, nil
+	})
+	for _, embedded := range []bool{true, false} {
+		st.EmbeddedActive = embedded
+		st.Issue = "https_disabled"
+		attempt("tailscale_https_disabled", "enable_https")
+		if got := s.verifiedTailscaleURL(t.Context()); got != "" {
+			t.Fatalf("offered a disabled HTTPS address for LAN upgrade: %s", got)
+		}
+		st.Issue = "starting"
+		attempt("tailscale_starting", "wait")
+		st.Issue = "listener_failed"
+		attempt("tailscale_unavailable", "retry")
+	}
+	st.EmbeddedActive = true
+	st.Issue = ""
+	s.pairingTransport = nil
+	attempt("tailscale_unavailable", "retry") // No tsnet listener. Never fall back to the host.
+	s.pairingTransport = pairingRoundTrip(func(*http.Request) (*http.Response, error) {
+		return nil, &net.DNSError{Err: "blocked", Name: host}
+	})
+	attempt("tailscale_network", "retry")
+	s.pairingTransport = pairingRoundTrip(func(req *http.Request) (*http.Response, error) {
+		httptrace.ContextClientTrace(req.Context()).TLSHandshakeStart()
+		return nil, context.DeadlineExceeded
+	})
+	attempt("tailscale_cert_pending", "wait")
+	s.pairingTransport = serveHealth(t, h, base)
+	attempt("", "")
+	st.Issue = "network" // Relay warning with a working direct path.
+	attempt("", "")
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"tailscale.com/client/local"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 
 	"github.com/user1303836/wzyrm/internal/config"
@@ -24,17 +25,18 @@ import (
 type RemoteAccessManager struct {
 	cfg *config.Config
 
-	mu            sync.Mutex
-	handler       http.Handler
-	active        bool
-	listenerReady bool
-	scheme        string
-	tsSrv         *tsnet.Server
-	lc            *local.Client
-	ln            net.Listener
-	httpSrv       *http.Server
-	cancel        context.CancelFunc
-	done          chan struct{}
+	mu             sync.Mutex
+	handler        http.Handler
+	active         bool
+	listenerReady  bool
+	listenerFailed bool
+	scheme         string
+	tsSrv          *tsnet.Server
+	lc             *local.Client
+	ln             net.Listener
+	httpSrv        *http.Server
+	cancel         context.CancelFunc
+	done           chan struct{}
 }
 
 func NewRemoteAccessManager(cfg *config.Config) *RemoteAccessManager {
@@ -56,17 +58,34 @@ func (m *RemoteAccessManager) IsEmbeddedActive() bool {
 	return m.active
 }
 
-// EmbeddedTransport resolves the hub inside tsnet even without a system Tailscale installation.
-func (m *RemoteAccessManager) EmbeddedTransport() http.RoundTripper {
-	if m == nil {
-		return nil
+// PairingTransport dials the node's own IP without consulting host DNS.
+// The request URL still supplies Host, SNI and the certificate identity.
+func (m *RemoteAccessManager) PairingTransport(st model.TailscaleStatus) *http.Transport {
+	dial := new(net.Dialer).DialContext
+	if st.EmbeddedActive {
+		if m == nil {
+			return nil
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.tsSrv == nil || !m.listenerReady || m.scheme != "https" {
+			return nil
+		}
+		dial = m.tsSrv.Dial
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.tsSrv == nil || !m.listenerReady {
-		return nil
+	return &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if st.SelfIP != "" {
+				_, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				addr = net.JoinHostPort(st.SelfIP, port)
+			}
+			return dial(ctx, network, addr)
+		},
 	}
-	return m.tsSrv.HTTPClient().Transport
 }
 
 // DiscoverEmbeddedPeerHubs discovers online wzyrm hubs via the embedded tsnet client when active.
@@ -192,6 +211,7 @@ func (m *RemoteAccessManager) StartTSNet(ctx context.Context) error {
 	done := make(chan struct{})
 	m.active = true
 	m.listenerReady = false
+	m.listenerFailed = false
 	m.scheme = ""
 	m.tsSrv = s
 	m.lc = lc
@@ -208,7 +228,7 @@ func (m *RemoteAccessManager) StartTSNet(ctx context.Context) error {
 	defer ticker.Stop()
 	for {
 		stCtx, scancel := context.WithTimeout(waitCtx, 500*time.Millisecond)
-		st, err := lc.Status(stCtx)
+		st, err := lc.StatusWithoutPeers(stCtx)
 		scancel()
 		if err == nil && st != nil {
 			if strings.TrimSpace(st.AuthURL) != "" || strings.EqualFold(st.BackendState, "Running") {
@@ -227,33 +247,21 @@ func (m *RemoteAccessManager) StartTSNet(ctx context.Context) error {
 func (m *RemoteAccessManager) serveLoop(ctx context.Context, s *tsnet.Server, lc *local.Client, done chan struct{}) {
 	defer close(done)
 
-	// Wait until tsnet reaches Running before binding :443/:80 so StartTSNet never hangs in NeedsLogin.
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		stCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		st, err := lc.Status(stCtx)
-		cancel()
-		if err == nil && st != nil && strings.EqualFold(st.BackendState, "Running") {
-			break
+	defer func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.tsSrv == s {
+			m.listenerReady = false
+			m.listenerFailed = true
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+	}()
 
-	scheme := "https"
-	ln, err := s.ListenTLS("tcp", ":443")
+	ln, scheme, err := bindTSNet(ctx, s, lc)
 	if err != nil {
-		log.Printf("tsnet: TLS :443 unavailable (%v), falling back to HTTP :80", err)
-		scheme = "http"
-		ln, err = s.Listen("tcp", ":80")
-		if err != nil {
+		if ctx.Err() == nil {
 			log.Printf("tsnet: listen failed: %v", err)
-			return
 		}
+		return
 	}
 
 	m.mu.Lock()
@@ -298,6 +306,7 @@ func (m *RemoteAccessManager) StopTSNet() error {
 
 	m.active = false
 	m.listenerReady = false
+	m.listenerFailed = false
 	m.scheme = ""
 	m.tsSrv = nil
 	m.lc = nil
@@ -338,49 +347,48 @@ func (m *RemoteAccessManager) Status(ctx context.Context) model.TailscaleStatus 
 	m.mu.Lock()
 	active := m.active
 	lc := m.lc
-	ready := m.listenerReady
-	scheme := m.scheme
+	ready, failed, scheme := m.listenerReady, m.listenerFailed, m.scheme
 	m.mu.Unlock()
 
 	if active && lc != nil {
-		st := model.TailscaleStatus{
-			Mode:           "tsnet",
-			Installed:      true,
-			EmbeddedActive: true,
-		}
 		tctx, cancel := context.WithTimeout(ctx, cliProbeTimeout)
-		tsSt, err := lc.Status(tctx)
-		cancel()
-		if err != nil || tsSt == nil {
-			return st
+		defer cancel()
+		node, err := lc.StatusWithoutPeers(tctx)
+		if err != nil {
+			node = nil
 		}
-		st.Connected = strings.EqualFold(tsSt.BackendState, "Running")
-		if tsSt.Self != nil {
-			st.DNSName = strings.TrimSuffix(strings.TrimSpace(tsSt.Self.DNSName), ".")
-		}
-		if tsSt.CurrentTailnet != nil && strings.TrimSpace(tsSt.CurrentTailnet.Name) != "" {
-			st.TailnetName = strings.TrimSpace(tsSt.CurrentTailnet.Name)
-		} else if tsSt.CurrentTailnet != nil && strings.TrimSpace(tsSt.CurrentTailnet.MagicDNSSuffix) != "" {
-			st.TailnetName = strings.TrimSpace(tsSt.CurrentTailnet.MagicDNSSuffix)
-		} else {
-			st.TailnetName = strings.TrimSpace(tsSt.MagicDNSSuffix)
-		}
-		if !st.Connected {
-			st.AuthURL = strings.TrimSpace(tsSt.AuthURL)
-		}
-		if st.Connected && ready {
-			host := st.DNSName
-			if host == "" {
-				host = strings.TrimSpace(m.cfg.Tailscale.Hostname)
-			}
-			if host != "" && scheme != "" {
-				st.ServeActive = true
-				st.ServeVerified = true
-				st.ServeURL = fmt.Sprintf("%s://%s", scheme, host)
-			}
-		}
+		return embeddedStatus(node, ready, failed, scheme)
+	}
+	return ProbeCLI(ctx, m.cfg.Tailscale.Mode, m.cfg.Server.Listen)
+}
+
+func embeddedStatus(node *ipnstate.Status, ready, failed bool, scheme string) model.TailscaleStatus {
+	st := model.TailscaleStatus{Mode: "tsnet", Installed: true, EmbeddedActive: true}
+	if node == nil {
+		st.Issue = "network"
 		return st
 	}
-
-	return ProbeCLI(ctx, m.cfg.Tailscale.Mode, m.cfg.Server.Listen)
+	applyNodeStatus(&st, node, node.CurrentTailnet != nil)
+	switch {
+	case !st.Connected:
+		if st.Issue == "" && st.AuthURL == "" && node.BackendState != "Stopped" {
+			st.Issue = "starting"
+		}
+	case failed:
+		st.Issue = "listener_failed"
+	case scheme == "http" && ready && st.DNSName != "":
+		st.ServeActive, st.ServeVerified = true, true
+		st.ServeURL = "http://" + st.DNSName
+		st.Issue = "https_disabled"
+	case st.Issue == "https_disabled" || st.Issue == "cert_failed":
+		return st
+	case !ready || scheme != "https" || node.CurrentTailnet == nil || st.DNSName == "":
+		if st.Issue == "" {
+			st.Issue = "starting"
+		}
+	default:
+		st.ServeActive, st.ServeVerified = true, true
+		st.ServeURL = "https://" + st.DNSName
+	}
+	return st
 }

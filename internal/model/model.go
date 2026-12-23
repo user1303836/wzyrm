@@ -559,6 +559,8 @@ type TailscaleStatus struct {
 	ShareURL       *string `json:"share_url,omitempty"`
 	AuthURL        string  `json:"auth_url,omitempty"`
 	EmbeddedActive bool    `json:"embedded_active,omitempty"`
+	Issue          string  `json:"issue,omitempty"`
+	SelfIP         string  `json:"-"`
 }
 
 type StorageStatus struct {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -13,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"tailscale.com/ipn/ipnstate"
 
 	"github.com/user1303836/wzyrm/internal/model"
 )
@@ -75,19 +78,18 @@ func ProbeCLI(ctx context.Context, mode, listenAddr string) model.TailscaleStatu
 	// 1. Probe `tailscale status --json`
 	sctx, cancel := context.WithTimeout(ctx, cliProbeTimeout)
 	out, err := exec.CommandContext(sctx, cliPath, "status", "--json").Output()
+	timedOut := sctx.Err() == context.DeadlineExceeded
 	cancel()
 	if err != nil || len(out) == 0 {
+		if timedOut {
+			st.Issue = "network"
+		}
 		return st
 	}
 
-	connected, dnsName, tailnetName, err := ParseStatusJSON(out)
-	if err != nil {
+	if err := parseNodeStatus(out, &st); err != nil {
 		return st
 	}
-	st.Connected = connected
-	st.DNSName = dnsName
-	st.TailnetName = tailnetName
-
 	if !st.Connected {
 		return st
 	}
@@ -95,6 +97,9 @@ func ProbeCLI(ctx context.Context, mode, listenAddr string) model.TailscaleStatu
 	// 2. Probe `tailscale serve status --json`
 	vctx, vcancel := context.WithTimeout(ctx, cliProbeTimeout)
 	serveOut, err := exec.CommandContext(vctx, cliPath, "serve", "status", "--json").Output()
+	if vctx.Err() == context.DeadlineExceeded && st.Issue == "" {
+		st.Issue = "network"
+	}
 	vcancel()
 	if err != nil || len(serveOut) == 0 {
 		return st
@@ -184,38 +189,118 @@ func NormalizeServeTarget(listenAddr string) string {
 	return fmt.Sprintf("http://%s", net.JoinHostPort(host, port))
 }
 
+// Read only self and network details. A full CLI status can contain thousands of peers.
 type cliStatusPayload struct {
-	BackendState   string `json:"BackendState"`
-	MagicDNSSuffix string `json:"MagicDNSSuffix"`
+	BackendState   string
+	MagicDNSSuffix string
+	TailscaleIPs   []netip.Addr
+	Health         []string
+	CertDomains    json.RawMessage
 	Self           *struct {
-		DNSName  string `json:"DNSName"`
-		HostName string `json:"HostName"`
-		Online   bool   `json:"Online"`
-	} `json:"Self"`
+		DNSName      string
+		TailscaleIPs []netip.Addr
+	}
 	CurrentTailnet *struct {
-		Name           string `json:"Name"`
-		MagicDNSSuffix string `json:"MagicDNSSuffix"`
-	} `json:"CurrentTailnet"`
+		Name            string
+		MagicDNSSuffix  string
+		MagicDNSEnabled *bool
+	}
+}
+
+func parseNodeStatus(raw []byte, st *model.TailscaleStatus) error {
+	var p cliStatusPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return err
+	}
+	node := ipnstate.Status{
+		BackendState: p.BackendState, MagicDNSSuffix: p.MagicDNSSuffix,
+		TailscaleIPs: p.TailscaleIPs, Health: p.Health,
+	}
+	if p.Self != nil {
+		node.Self = &ipnstate.PeerStatus{DNSName: p.Self.DNSName, TailscaleIPs: p.Self.TailscaleIPs}
+	}
+	// Older CLIs may omit both capability fields. In that case, test HTTPS.
+	certsKnown := p.CertDomains != nil
+	if tail := p.CurrentTailnet; tail != nil {
+		certsKnown = certsKnown || tail.MagicDNSEnabled != nil
+		node.CurrentTailnet = &ipnstate.TailnetStatus{
+			Name: tail.Name, MagicDNSSuffix: tail.MagicDNSSuffix,
+			MagicDNSEnabled: tail.MagicDNSEnabled == nil || *tail.MagicDNSEnabled,
+		}
+	}
+	if p.CertDomains != nil {
+		if err := json.Unmarshal(p.CertDomains, &node.CertDomains); err != nil {
+			return err
+		}
+	}
+	applyNodeStatus(st, &node, certsKnown)
+	return nil
+}
+
+func applyNodeStatus(st *model.TailscaleStatus, node *ipnstate.Status, certsKnown bool) {
+	st.Connected = strings.EqualFold(node.BackendState, "Running")
+	ips := node.TailscaleIPs
+	if node.Self != nil {
+		st.DNSName = strings.TrimSuffix(strings.TrimSpace(node.Self.DNSName), ".")
+		if len(ips) == 0 {
+			ips = node.Self.TailscaleIPs
+		}
+	}
+	for _, ip := range ips {
+		if IsTailscaleIP(ip.AsSlice()) {
+			st.SelfIP = ip.String()
+			break
+		}
+	}
+	tail := node.CurrentTailnet
+	if tail != nil {
+		st.TailnetName = strings.TrimSpace(tail.Name)
+		if st.TailnetName == "" {
+			st.TailnetName = strings.TrimSpace(tail.MagicDNSSuffix)
+		}
+	}
+	if st.TailnetName == "" {
+		st.TailnetName = strings.TrimSpace(node.MagicDNSSuffix)
+	}
+	for _, warning := range node.Health {
+		msg := strings.ToLower(warning)
+		if strings.Contains(msg, "coordination server") || strings.Contains(msg, "relay server") ||
+			strings.Contains(msg, "network is down") || strings.Contains(msg, "derp") {
+			st.Issue = "network"
+			break
+		}
+	}
+	if !st.Connected {
+		if st.EmbeddedActive && strings.TrimSpace(node.AuthURL) != "" {
+			st.AuthURL = strings.TrimSpace(node.AuthURL)
+			st.Issue = ""
+			return
+		}
+		if st.Issue == "" && node.BackendState == "Starting" {
+			st.Issue = "starting"
+		}
+		return
+	}
+	switch {
+	case tail != nil && !tail.MagicDNSEnabled, certsKnown && len(node.CertDomains) == 0:
+		st.Issue = "https_disabled"
+	case st.DNSName == "":
+		st.Issue = "starting"
+	case len(node.CertDomains) > 0:
+		for _, domain := range node.CertDomains {
+			if strings.EqualFold(strings.TrimSuffix(domain, "."), st.DNSName) {
+				return
+			}
+		}
+		st.Issue = "cert_failed"
+	}
 }
 
 // ParseStatusJSON parses output of `tailscale status --json`.
 func ParseStatusJSON(raw []byte) (connected bool, dnsName, tailnetName string, err error) {
-	var p cliStatusPayload
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return false, "", "", err
-	}
-	connected = strings.EqualFold(p.BackendState, "Running")
-	if p.Self != nil {
-		dnsName = strings.TrimSuffix(strings.TrimSpace(p.Self.DNSName), ".")
-	}
-	if p.CurrentTailnet != nil && strings.TrimSpace(p.CurrentTailnet.Name) != "" {
-		tailnetName = strings.TrimSpace(p.CurrentTailnet.Name)
-	} else if p.CurrentTailnet != nil && strings.TrimSpace(p.CurrentTailnet.MagicDNSSuffix) != "" {
-		tailnetName = strings.TrimSpace(p.CurrentTailnet.MagicDNSSuffix)
-	} else {
-		tailnetName = strings.TrimSpace(p.MagicDNSSuffix)
-	}
-	return connected, dnsName, tailnetName, nil
+	var st model.TailscaleStatus
+	err = parseNodeStatus(raw, &st)
+	return st.Connected, st.DNSName, st.TailnetName, err
 }
 
 type cliServeTCP struct {

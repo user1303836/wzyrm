@@ -145,8 +145,11 @@ func (s *Server) recordFailedPairingCodeAttemptLocked(clientKey string) {
 }
 
 func (s *Server) verifiedTailscaleURL(ctx context.Context) string {
-	ts := s.probeTailscale(ctx, false)
-	if !ts.Connected || !ts.ServeActive || !ts.ServeVerified {
+	return tailscaleOrigin(s.probeTailscale(ctx, false))
+}
+
+func tailscaleOrigin(ts model.TailscaleStatus) string {
+	if !ts.Connected || !ts.ServeActive || !ts.ServeVerified || (ts.Issue != "" && ts.Issue != "network") {
 		return ""
 	}
 	dnsName := strings.TrimSuffix(strings.TrimSpace(ts.DNSName), ".")
