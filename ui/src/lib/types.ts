@@ -586,6 +586,7 @@ export interface BootstrapResponse {
   routing_rules?: RoutingRule[];
   rules?: RoutingRule[];
   custom_themes?: CustomThemeMeta[];
+  custom_themes_error?: boolean;
   plugin_actions: PluginAction[];
   server_info: ServerInfo;
   prefs?: UserPrefs;

@@ -175,17 +175,20 @@
   import { clipboardFiles, type CapturePost } from './lib/stagedFiles';
   import { localYMDFromISO, resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
   import {
-    applyTheme,
-    clearCachedCustomThemeCss,
+    BUILTIN_THEMES,
+    createThemeSyncController,
+    enterSafeThemeMode,
     isCustomThemeMode,
-    isValidThemeMode,
-    loadCustomThemeCss,
-    paintTheme,
-    watchSavedTheme,
+    isSafeThemeActive,
+    loadLastKnownGoodTheme,
     loadSavedTheme,
+    paintTheme,
+    setThemeStorageErrorHandler,
+    watchSavedTheme,
     watchSystemTheme,
     type BuiltinThemeId,
     type CustomThemeMeta,
+    type ThemeCacheEntry,
     type ThemeMode
   } from './lib/theme';
   import {
@@ -360,9 +363,18 @@
   const mediaTools = provideMediaTools(() => statusInfo, next => statusInfo = next);
   let latestSeq = $state(0);
 
-  const initialTheme = loadSavedTheme();
+  const initialSafeTheme = isSafeThemeActive();
+  let safeThemeActive = $state<boolean>(initialSafeTheme);
+  let lastKnownGoodTheme = $state<ThemeCacheEntry | null>(
+    loadLastKnownGoodTheme({ hub: initialHub, libraryId: initialLibraryId ?? '' })
+  );
+  let recoveringTheme = $state(false);
+  const initialThemeScope = { hub: initialHub, libraryId: initialLibraryId ?? '' };
+  const initialTheme: ThemeMode = initialSafeTheme ? 'light' : loadSavedTheme(initialThemeScope);
   let themeMode = $state<ThemeMode>(initialTheme);
-  let resolvedTheme = $state<BuiltinThemeId>(auxiliaryWindow ? paintTheme(initialTheme) : applyTheme(initialTheme));
+  let resolvedTheme = $state<BuiltinThemeId>(
+    initialSafeTheme ? enterSafeThemeMode() : paintTheme(initialTheme, { scope: initialThemeScope })
+  );
   const localHotkeys = loadSavedHotkeys();
   let hotkeys = $state<HotkeyMap>(localHotkeys);
   let hotkeyError = $state('');
@@ -540,6 +552,27 @@
   let toastHeight = $state(0);
   let shelfHeight = $state(0);
   let connectionRevision = $state(0);
+  const themeController = createThemeSyncController({
+    getIdentity: () => ({
+      hub: getEffectiveHubUrl(),
+      libraryId: activeLibraryId ?? '',
+      connectionRevision
+    }),
+    listThemes: (signal) => listCustomThemes(signal),
+    persistThemePref: async (mode) => {
+      await updatePrefs({ theme: mode });
+    },
+    onStateChange: (next) => {
+      themeMode = next.themeMode;
+      resolvedTheme = next.resolvedTheme;
+      customThemes = next.customThemes;
+      safeThemeActive = next.safeMode;
+      lastKnownGoodTheme = next.lastKnownGood;
+    },
+    onError: (msg) => {
+      if (!settingsOpen) showToast(msg, { durationMs: 5000 });
+    }
+  });
   const hubNotice = $derived.by(() => {
     void connectionRevision;
     return hubUpdateNotice(hubVersion, desktopVersion, isLoopbackHub(getEffectiveHubUrl()));
@@ -1514,12 +1547,56 @@
     }
   }
 
-  async function syncCustomThemeIfActive(mode: ThemeMode, cacheBust = false) {
-    if (!isCustomThemeMode(mode)) return;
-    const slug = mode.slice(7);
-    const meta = customThemes.find((t) => t.id === slug) ?? null;
-    const customCss = await loadCustomThemeCss(slug, meta, cacheBust);
-    if (themeMode === mode) resolvedTheme = applyTheme(mode, { customAppearance: meta?.appearance, customCss });
+  function describeThemeEntry(entry: ThemeCacheEntry | null): string {
+    if (!entry) return '';
+    if (entry.mode === 'system') return 'System';
+    if (isCustomThemeMode(entry.mode)) {
+      const slug = entry.mode.slice(7);
+      return customThemes.find((t) => t.id === slug)?.name || slug;
+    }
+    return BUILTIN_THEMES.find((t) => t.id === entry.mode)?.name || entry.mode;
+  }
+
+  async function handleRestorePreviousTheme() {
+    if (recoveringTheme) return;
+    recoveringTheme = true;
+    try {
+      const res = await themeController.restorePreviousTheme();
+      const label = res.restoredMode
+        ? res.restoredMode === 'system'
+          ? 'System'
+          : isCustomThemeMode(res.restoredMode)
+            ? customThemes.find((t) => t.id === res.restoredMode!.slice(7))?.name || res.restoredMode.slice(7)
+            : BUILTIN_THEMES.find((t) => t.id === res.restoredMode)?.name || res.restoredMode
+        : 'Light';
+      showToast(
+        res.queuedOffline
+          ? `Restored ${label} locally; will sync to hub when reconnected.`
+          : `Restored ${label}.`
+      );
+    } finally {
+      recoveringTheme = false;
+    }
+  }
+
+  function handleUseLightOnThisDevice() {
+    themeController.useLightOnThisDevice();
+    showToast('Using Light theme on this device. Your theme files were not modified.');
+  }
+
+  async function handleResetThemeAllDevices() {
+    if (recoveringTheme) return;
+    recoveringTheme = true;
+    try {
+      const res = await themeController.resetThemeOnAllDevices();
+      showToast(
+        res.queuedOffline
+          ? 'Switched to Light locally; will reset all devices once reconnected.'
+          : 'Reset theme to Light on all devices. Your theme files were not modified.'
+      );
+    } finally {
+      recoveringTheme = false;
+    }
   }
 
   function refreshPrefs() {
@@ -1531,15 +1608,15 @@
     }).catch(() => {});
   }
 
-  function applyPrefsObject(prefs?: UserPrefs | null, mediaAtStart = mediaRevision, keysAtStart = hotkeySync.revision) {
+  function applyPrefsObject(
+    prefs?: UserPrefs | null,
+    mediaAtStart = mediaRevision,
+    keysAtStart = hotkeySync.revision,
+    opts?: { skipTheme?: boolean }
+  ) {
     if (!prefs || typeof prefs !== 'object') return;
-    if (isValidThemeMode(prefs.theme)) {
-      themeMode = prefs.theme;
-      if (isCustomThemeMode(prefs.theme)) {
-        syncCustomThemeIfActive(prefs.theme, false);
-      } else {
-        resolvedTheme = applyTheme(prefs.theme);
-      }
+    if (!opts?.skipTheme) {
+      themeController.applyPrefsUpdate(prefs);
     }
     if (prefs.hotkeys && typeof prefs.hotkeys === 'object') {
       hotkeySync.receive(mergeHotkeys(prefs.hotkeys), keysAtStart);
@@ -1574,14 +1651,16 @@
     } catch {}
   }
 
-  function handleChangeTheme(mode: ThemeMode) {
-    themeMode = mode;
-    if (isCustomThemeMode(mode)) {
-      syncCustomThemeIfActive(mode, true);
-    } else {
-      resolvedTheme = applyTheme(mode);
-    }
-    persistPrefs({ theme: mode });
+  async function handleChangeTheme(
+    mode: ThemeMode,
+    opts?: { metaOverride?: CustomThemeMeta; cssOverride?: string }
+  ): Promise<{ ok: boolean; error?: string }> {
+    return themeController.selectTheme(mode, {
+      persist: true,
+      forceFetch: false,
+      metaOverride: opts?.metaOverride,
+      cssOverride: opts?.cssOverride
+    });
   }
 
   function dedupeById<T extends { id: string }>(list: T[]): T[] {
@@ -1596,26 +1675,12 @@
     return out;
   }
 
-  async function reconcileCustomThemes(nextList: CustomThemeMeta[], cacheBust = true) {
-    customThemes = dedupeById(nextList);
-    if (isCustomThemeMode(themeMode)) {
-      const slug = themeMode.slice(7);
-      if (customThemes.some((t) => t.id === slug)) {
-        await syncCustomThemeIfActive(themeMode, cacheBust);
-      } else {
-        clearCachedCustomThemeCss(slug);
-        themeMode = 'light';
-        resolvedTheme = applyTheme('light');
-        persistPrefs({ theme: 'light' });
-      }
-    }
+  async function refreshCustomThemesList() {
+    await themeController.refreshCatalog({ cacheBust: false });
   }
 
-  async function refreshCustomThemesList() {
-    try {
-      const list = await listCustomThemes();
-      await reconcileCustomThemes(list, true);
-    } catch {}
+  async function handleReloadActiveCustomTheme(): Promise<{ ok: boolean; error?: string }> {
+    return themeController.reloadActiveCustomTheme();
   }
 
   let mediaRevision = 0;
@@ -3111,6 +3176,7 @@
       }
       activeLibraryId = clean;
       setStoredLibraryId(clean);
+      if (prev) themeController.onConnectionChanged();
       void claimLegacyDropsForLibrary(clean).then(() => refreshOfflineDrops());
     }
   }
@@ -3438,10 +3504,6 @@
       if (viewRevision === viewsAtStart) replaceSavedViews(boot.saved_views ?? boot.views ?? []);
       if (initial || routingRules === rulesAtStart) routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
       serverInfo = boot.server_info;
-      if (boot.custom_themes) {
-        await reconcileCustomThemes(boot.custom_themes, false);
-        if (!current()) return null;
-      }
       pluginActions = boot.plugin_actions ?? [];
       if (boot.status) statusInfo = boot.status;
 
@@ -3456,7 +3518,12 @@
         autoTagVocabularyOnly = boot.status.hub.auto_tag_vocabulary_only;
       }
 
-      if (boot.prefs) applyPrefsObject(boot.prefs, mediaAtStart, keysAtStart);
+      themeController.reconcileBootstrap({
+        customThemes: boot.custom_themes,
+        customThemesError: boot.custom_themes_error,
+        prefs: boot.prefs
+      });
+      if (boot.prefs) applyPrefsObject(boot.prefs, mediaAtStart, keysAtStart, { skipTheme: true });
       latestSeq = Math.max(latestSeq, boot.latest_seq);
       isOffline = false;
       browserNeedsPairing = false;
@@ -3483,7 +3550,7 @@
     await Promise.all([
       boot.status ? null : refreshStatus(),
       boot.prefs ? null : refreshPrefs(),
-      boot.custom_themes && !isCustomThemeMode(themeMode) ? null : refreshCustomThemesList(),
+      boot.custom_themes && !boot.custom_themes_error ? null : refreshCustomThemesList(),
       refreshOfflinePins(),
       refreshStorageMigration(),
       refreshLibraryHandoff()
@@ -5363,7 +5430,7 @@
 
     if (ev.type === 'themes.updated') {
       if (Array.isArray(ev.payload)) {
-        await reconcileCustomThemes(ev.payload as CustomThemeMeta[], true);
+        await themeController.applyCatalogUpdate(ev.payload as CustomThemeMeta[], { cacheBust: true });
       } else {
         await refreshCustomThemesList();
       }
@@ -6112,6 +6179,7 @@
     wsConnected = false;
     const attempt = ++connectionAttempt;
     connectionRevision++;
+    themeController.onConnectionChanged();
     renameTarget = null;
     freshDeviceSaves = [];
     pairedDevice = firstDrop = null;
@@ -6248,15 +6316,22 @@
         themeMode = mode;
         resolvedTheme = resolved;
       });
-      if (isCustomThemeMode(themeMode)) {
-        syncCustomThemeIfActive(themeMode, false);
-      }
       return () => {
         if (stopPaletteSync) stopPaletteSync();
         unwatchTheme();
+        themeController.destroy();
         if (inTauri) document.removeEventListener('click', onExternalLinkClick, true);
       };
     }
+
+    const stopSavedThemeSync = watchSavedTheme(
+      (mode, resolved) => themeController.syncFromStorage(mode, resolved),
+      () => ({ hub: getEffectiveHubUrl(), libraryId: activeLibraryId ?? '' })
+    );
+    setThemeStorageErrorHandler((msg) => showToast(msg, { durationMs: 5000 }));
+    const unlistenSafeTheme = listenTauriEvent<void>('wzyrm://enter-safe-theme', () => {
+      themeController.enterSafeMode();
+    });
 
     const initialHash = location.hash;
     const stopEdgeScroll = installEdgeScroll(isWorkspaceDragActive);
@@ -6285,10 +6360,15 @@
           if (!viewRevision) savedViews = offline.saved_views ?? offline.views ?? [];
         }
         routingRules = offline.routing_rules ?? offline.rules ?? [];
-        if (offline.custom_themes) customThemes = offline.custom_themes;
         serverInfo = offline.server_info;
         if (offline.status) statusInfo = offline.status;
-        if (offline.prefs) applyPrefsObject(offline.prefs);
+        themeController.reconcileBootstrap({
+          customThemes: offline.custom_themes,
+          customThemesError: offline.custom_themes_error,
+          prefs: offline.prefs,
+          isOfflineCache: true
+        });
+        if (offline.prefs) applyPrefsObject(offline.prefs, undefined, undefined, { skipTheme: true });
         latestSeq = offline.latest_seq;
       }
     });
@@ -6366,6 +6446,7 @@
               tags = [];
               items = [];
               loadingFeed = true;
+              themeController.onConnectionChanged();
             }
           }
           if (cfg?.library_id) {
@@ -6514,10 +6595,13 @@
       window.removeEventListener('keydown', handleHistoryKey, true);
       window.removeEventListener('mouseup', handleHistoryMouse);
       setOfflineStorageErrorHandler(null);
+      setThemeStorageErrorHandler(null);
       setLibraryRelocatedHandler(null);
+      stopSavedThemeSync();
+      themeController.destroy();
       unwatchTheme();
       updates.destroy();
-      for (const subscription of [unlistenFind, unlistenStash, unlistenStashError, unlistenOutboundDrag, unlistenUpdates, unlistenProgress]) {
+      for (const subscription of [unlistenFind, unlistenStash, unlistenStashError, unlistenOutboundDrag, unlistenUpdates, unlistenProgress, unlistenSafeTheme]) {
         void subscription.then((remove) => remove());
       }
       clearTimeout(highlightTimer);
@@ -6598,6 +6682,49 @@
 {:else}
   <div class="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
     class:mac={tauriMac} class:quiet-mode={quietMode} class:quiet-drawer={hiddenDrawer} data-inactive={inactive || undefined} style:--window-zoom={uiZoom}>
+    {#if safeThemeActive}
+      <div
+        role="region"
+        aria-label="Theme safe mode recovery"
+        data-wzyrm-recovery="true"
+        style={`position:relative;z-index:2147483000;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 14px 8px ${tauriMac ? '92px' : '14px'};background:#f4f4f6;color:#18181b;border-bottom:1px solid #ccccd6;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;font-size:12px;line-height:1.35`}
+      >
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;color:#18181b">
+          <Icon name="shield" size={14} />
+          <span style="font-weight:600;color:#18181b">Safe mode — custom themes are paused</span>
+          {#if lastKnownGoodTheme}
+            <span style="color:#52525b">Previous: {describeThemeEntry(lastKnownGoodTheme)}</span>
+          {/if}
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <button
+            type="button"
+            disabled={!lastKnownGoodTheme || recoveringTheme}
+            title={lastKnownGoodTheme ? `Restore ${describeThemeEntry(lastKnownGoodTheme)}` : 'No previous theme recorded'}
+            onclick={() => void handleRestorePreviousTheme()}
+            style={`padding:4px 10px;border-radius:6px;border:1px solid #1f1f23;background:#1f1f23;color:#ffffff;font-size:11.5px;font-weight:500;cursor:${!lastKnownGoodTheme || recoveringTheme ? 'not-allowed' : 'pointer'};opacity:${!lastKnownGoodTheme || recoveringTheme ? '0.45' : '1'}`}
+          >
+            Restore Previous Theme
+          </button>
+          <button
+            type="button"
+            disabled={recoveringTheme}
+            onclick={handleUseLightOnThisDevice}
+            style="padding:4px 10px;border-radius:6px;border:1px solid #ccccd6;background:#ffffff;color:#18181b;font-size:11.5px;font-weight:500;cursor:pointer"
+          >
+            Use Light on This Device
+          </button>
+          <button
+            type="button"
+            disabled={recoveringTheme}
+            onclick={() => void handleResetThemeAllDevices()}
+            style="padding:4px 10px;border-radius:6px;border:1px solid #ccccd6;background:#ffffff;color:#18181b;font-size:11.5px;font-weight:500;cursor:pointer"
+          >
+            Reset Theme on All Devices
+          </button>
+        </div>
+      </div>
+    {/if}
     {#if quietMode}
       <button class="exit-quiet" class:awake={quietExitAwake} type="button" title="Exit Quiet Mode (Esc)" onclick={toggleQuietMode}>
         <Icon name="exit-fullscreen" size={14} />Exit Quiet Mode<kbd aria-hidden="true">Esc</kbd>
@@ -7698,6 +7825,7 @@
       {offlineCount}
       {themeMode}
       {customThemes}
+      {safeThemeActive}
       autoDownloadMedia={mediaPrefsReady ? autoDownloadMedia : undefined}
       {autoDownloadDirectFiles}
       {mediaPlatforms}
@@ -7733,7 +7861,7 @@
       onChangeTheme={handleChangeTheme}
       onChangeUiZoom={(z) => applyUiZoom(z, false)}
       onRefreshThemes={refreshCustomThemesList}
-      onReloadActiveCustomTheme={() => syncCustomThemeIfActive(themeMode, true)}
+      onReloadActiveCustomTheme={handleReloadActiveCustomTheme}
       onToggleAutoDownloadMedia={handleToggleAutoDownloadMedia}
       onToggleDirectFiles={handleToggleDirectFiles}
       onToggleMediaPlatforms={handleToggleMediaPlatforms}

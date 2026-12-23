@@ -18,7 +18,79 @@ pub mod windows;
 
 use std::time::Duration;
 
-use tauri::{Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use url::Url;
+
+pub fn has_safe_theme_arg<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter()
+        .any(|arg| matches!(arg.as_ref(), "--safe-theme" | "--no-custom-theme"))
+}
+
+pub fn with_safe_theme_query(url: &Url) -> Url {
+    let mut next = url.clone();
+    let pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(k, _)| k != "safe-theme")
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    {
+        let mut query = next.query_pairs_mut();
+        query.clear();
+        for (k, v) in pairs {
+            query.append_pair(&k, &v);
+        }
+        query.append_pair("safe-theme", "1");
+    }
+    next
+}
+
+fn build_main_window(app: &AppHandle, safe_theme: bool) -> tauri::Result<Option<WebviewWindow>> {
+    let Some(mut main_cfg) = app.config().app.windows.first().cloned() else {
+        return Ok(None);
+    };
+    if safe_theme {
+        main_cfg.url = WebviewUrl::App("index.html?safe-theme=1".into());
+    }
+    let cfg = hub::load_hub_config(app);
+    let builder = WebviewWindowBuilder::from_config(app, &main_cfg)?;
+    let main_win = links::attach_external_link_handlers(builder).build()?;
+    if (cfg.ui_zoom - hub::DEFAULT_UI_ZOOM).abs() > f64::EPSILON {
+        let _ = main_win.set_zoom(cfg.ui_zoom);
+    }
+    let app_for_close = app.clone();
+    let win_for_close = main_win.clone();
+    main_win.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            if hub::load_hub_config(&app_for_close).keep_running_in_background {
+                api.prevent_close();
+                let _ = win_for_close.hide();
+                tray::flash_tray_tooltip(
+                    &app_for_close,
+                    "wzyrm — Running in background".to_string(),
+                );
+            }
+        }
+    });
+    Ok(Some(main_win))
+}
+
+pub fn open_main_window_safe_theme(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        tray::show_main_window(app);
+        if let Ok(current) = window.url() {
+            let target = with_safe_theme_query(&current);
+            let _ = window.navigate(target);
+        }
+        let _ = app.emit_to("main", "wzyrm://enter-safe-theme", ());
+    } else if let Ok(Some(window)) = build_main_window(app, true) {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
 
 pub struct AppState {
     pub http_client: reqwest::Client,
@@ -72,27 +144,8 @@ pub fn run() {
             }
 
             // Build `main` from tauri.conf.json here so external link navigation & target=_blank handlers attach.
-            if let Some(main_cfg) = app.config().app.windows.first().cloned() {
-                let builder = WebviewWindowBuilder::from_config(app.handle(), &main_cfg)?;
-                let main_win = links::attach_external_link_handlers(builder).build()?;
-                if (cfg.ui_zoom - hub::DEFAULT_UI_ZOOM).abs() > f64::EPSILON {
-                    let _ = main_win.set_zoom(cfg.ui_zoom);
-                }
-                let app_for_close = app.handle().clone();
-                let win_for_close = main_win.clone();
-                main_win.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        if hub::load_hub_config(&app_for_close).keep_running_in_background {
-                            api.prevent_close();
-                            let _ = win_for_close.hide();
-                            tray::flash_tray_tooltip(
-                                &app_for_close,
-                                "wzyrm — Running in background".to_string(),
-                            );
-                        }
-                    }
-                });
-            }
+            let safe_theme = has_safe_theme_arg(std::env::args().skip(1));
+            build_main_window(app.handle(), safe_theme)?;
 
             tray::setup_tray(app)?;
 
@@ -200,4 +253,31 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod safe_theme_tests {
+    use super::*;
+
+    #[test]
+    fn safe_theme_cli_args_are_detected() {
+        assert!(!has_safe_theme_arg(["foo.png", "--other"]));
+        assert!(has_safe_theme_arg(["--safe-theme"]));
+        assert!(has_safe_theme_arg(["file.txt", "--no-custom-theme"]));
+    }
+
+    #[test]
+    fn with_safe_theme_query_sets_flag_and_preserves_other_parts() {
+        let tauri_url = Url::parse("tauri://localhost/index.html#channel/general").unwrap();
+        assert_eq!(
+            with_safe_theme_query(&tauri_url).as_str(),
+            "tauri://localhost/index.html?safe-theme=1#channel/general"
+        );
+
+        let dev_url = Url::parse("http://127.0.0.1:5173/?foo=bar&safe-theme=0#feed").unwrap();
+        assert_eq!(
+            with_safe_theme_query(&dev_url).as_str(),
+            "http://127.0.0.1:5173/?foo=bar&safe-theme=1#feed"
+        );
+    }
 }

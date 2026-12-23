@@ -20,11 +20,18 @@
   import {
     BUILTIN_THEMES,
     clearCachedCustomThemeCss,
-    CUSTOM_THEME_STARTER_TEMPLATE,
+    fetchCustomThemeCss,
     isCustomThemeMode,
+    loadThemeCacheEntry,
+    MAX_THEME_CSS_BYTES,
+    parseThemeHeader,
+    proposeThemeSlug,
+    validateThemeWithFallback,
     type CustomThemeMeta,
-    type ThemeMode
+    type ThemeMode,
+    type ThemeValidationResult
   } from '../lib/theme';
+  import { ESSENTIAL_THEME_STARTER, FULL_THEME_STARTER } from '../lib/themeStarters';
   import {
     comboFromKeyboardEvent,
     defaultHotkeyMap,
@@ -46,6 +53,7 @@
     disableTailscaleServe,
     enableTailscaleServe,
     getEffectiveHubUrl,
+    HttpError,
     listDevices,
     listRoutingRules,
     listShares,
@@ -79,6 +87,7 @@
   import StoragePanel from './StoragePanel.svelte';
   import BackupsPanel from './BackupsPanel.svelte';
   import UpdateDetails from './UpdateDetails.svelte';
+  import ThemePreview from './ThemePreview.svelte';
   import type { UpdateController } from '../lib/updates';
   import { summarizeMediaTools } from '../lib/downloads';
 
@@ -103,6 +112,7 @@
     offlineCount,
     themeMode,
     customThemes = [],
+    safeThemeActive = false,
     autoDownloadMedia,
     autoDownloadDirectFiles,
     mediaPlatforms = {},
@@ -163,6 +173,7 @@
     offlineCount: number;
     themeMode: ThemeMode;
     customThemes?: CustomThemeMeta[];
+    safeThemeActive?: boolean;
     autoDownloadMedia?: boolean;
     autoDownloadDirectFiles: boolean;
     mediaPlatforms?: Record<string, boolean>;
@@ -192,10 +203,13 @@
     offlineCachedBytes?: number;
     storageInitialAction?: 'none' | 'restore';
     onClose: () => void;
-    onChangeTheme: (mode: ThemeMode) => void;
+    onChangeTheme: (
+      mode: ThemeMode,
+      opts?: { metaOverride?: CustomThemeMeta; cssOverride?: string }
+    ) => Promise<{ ok: boolean; error?: string } | void> | void;
     onChangeUiZoom?: (nextZoom: number) => void;
     onRefreshThemes: () => Promise<void>;
-    onReloadActiveCustomTheme: () => Promise<void>;
+    onReloadActiveCustomTheme: () => Promise<{ ok: boolean; error?: string } | void>;
     onToggleAutoDownloadMedia: (enabled: boolean) => void;
     onToggleDirectFiles: (enabled: boolean) => void;
     onToggleMediaPlatforms: (ids: string[], enabled: boolean) => void;
@@ -288,7 +302,32 @@
   let importButton: HTMLButtonElement | undefined = $state();
   let nameInput: HTMLInputElement | undefined = $state();
   let themeError = $state<string | null>(null);
+  let themeNotice = $state<string | null>(null);
   let importingTheme = $state(false);
+  let committingTheme = $state(false);
+  let reloadingTheme = $state(false);
+  let deletingThemeId = $state<string | null>(null);
+  let exportingThemeId = $state<string | null>(null);
+  let themeDraftError = $state<string | null>(null);
+  let themeValidateAbort: AbortController | null = null;
+  type ThemeImportDraft = {
+    filename: string;
+    slug: string;
+    name: string;
+    author?: string;
+    description?: string;
+    appearance: 'light' | 'dark';
+    swatches: string[];
+    css: string;
+    sizeBytes: number;
+    validation: ThemeValidationResult;
+    conflictExisting?: CustomThemeMeta | null;
+  };
+  let draftTheme = $state<ThemeImportDraft | null>(null);
+  const draftExistingTheme = $derived.by(() => {
+    if (!draftTheme?.slug) return null;
+    return draftTheme.conflictExisting ?? customThemes.find((t) => t.id === draftTheme!.slug) ?? null;
+  });
 
   let doubleCopyEnabled = $state(false);
   let doubleCopyCapabilities = $state<DoubleCopyCapabilities>();
@@ -403,6 +442,11 @@
       recordingAction = null;
       pendingConflict = null;
       themeError = null;
+      themeNotice = null;
+      themeDraftError = null;
+      draftTheme = null;
+      themeValidateAbort?.abort();
+      themeValidateAbort = null;
       ruleError = null;
       tailscaleActionError = null;
       tailscaleAuthUrl = untrack(() => status?.tailscale?.auth_url ?? null);
@@ -425,7 +469,11 @@
         getDoubleCopyEnabled().then((v) => (doubleCopyEnabled = v));
         getHostSettings().then((hs) => (hostSettings = hs));
       }
-      return () => { current = false; };
+      return () => {
+        current = false;
+        themeValidateAbort?.abort();
+        themeValidateAbort = null;
+      };
     }
   });
 
@@ -579,8 +627,61 @@
       if (!open) return;
       clearTimeout(copyTimer);
       copiedKey = key;
+      if (key === 'template') themeError = null;
       copyTimer = setTimeout(() => copiedKey = null, 1500);
-    } catch {}
+    } catch {
+      if (key === 'template') {
+        themeError = 'Could not copy starter CSS to clipboard. Check browser clipboard permissions.';
+      } else {
+        onToast?.('Could not copy to clipboard. Check browser clipboard permissions.');
+      }
+    }
+  }
+
+  function describeThemeError(err: unknown, fallback: string): string {
+    if (err instanceof HttpError) {
+      if (err.status === 401 || err.status === 403) {
+        return 'Permission denied. Your session or token does not have theme write access.';
+      }
+      if (err.status === 413) {
+        return 'Theme CSS exceeds the 512 KB size limit.';
+      }
+      return err.message || fallback;
+    }
+    if (err instanceof Error && err.message) return err.message;
+    return fallback;
+  }
+
+  async function handleSelectTheme(mode: ThemeMode) {
+    themeError = null;
+    themeNotice = null;
+    try {
+      const res = await onChangeTheme(mode);
+      if (res && !res.ok && res.error) {
+        themeError = res.error;
+      }
+    } catch (err) {
+      themeError = describeThemeError(err, 'Could not switch theme.');
+    }
+  }
+
+  async function handleReloadTheme() {
+    if (reloadingTheme) return;
+    reloadingTheme = true;
+    themeError = null;
+    themeNotice = null;
+    try {
+      const res = await onReloadActiveCustomTheme();
+      if (res && !res.ok) {
+        themeError = res.error || 'Could not reload active custom theme.';
+      } else {
+        themeNotice = 'Reloaded active custom theme from hub.';
+      }
+    } catch (err) {
+      themeError = describeThemeError(err, 'Could not reload active custom theme.');
+    } finally {
+      reloadingTheme = false;
+    }
   }
 
   async function handleThemeImport(e: Event) {
@@ -589,38 +690,202 @@
     input.value = '';
     if (!file) return;
 
-    importingTheme = true;
     themeError = null;
+    themeNotice = null;
+    themeDraftError = null;
+
+    if (file.size === 0) {
+      themeError = 'Theme file is empty.';
+      return;
+    }
+    if (file.size > MAX_THEME_CSS_BYTES) {
+      themeError = `Theme file is ${formatBytes(file.size)}, which exceeds the 512 KB limit.`;
+      return;
+    }
+
+    themeValidateAbort?.abort();
+    const controller = new AbortController();
+    themeValidateAbort = controller;
+    importingTheme = true;
     try {
       const css = await file.text();
-      const baseId = file.name
-        .replace(/\.css$/i, '')
-        .toLowerCase()
-        .replace(/[^a-z0-9-]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 48);
-      const created = await uploadCustomTheme({ id: baseId || undefined, css });
-      await onRefreshThemes();
-      onChangeTheme(`custom:${created.id}`);
+      if (controller.signal.aborted) return;
+      const actualBytes = new TextEncoder().encode(css).length;
+      if (actualBytes > MAX_THEME_CSS_BYTES) {
+        themeError = `Theme file is ${formatBytes(actualBytes)}, which exceeds the 512 KB limit.`;
+        return;
+      }
+      const header = parseThemeHeader(css);
+      const proposedSlug = proposeThemeSlug(file.name, header.name);
+      const validation = await validateThemeWithFallback({
+        id: proposedSlug || undefined,
+        css,
+        filename: file.name,
+        signal: controller.signal
+      });
+      if (controller.signal.aborted) return;
+
+      const finalSlug = validation.slug || proposedSlug;
+      const meta = validation.meta;
+      draftTheme = {
+        filename: file.name,
+        slug: finalSlug,
+        name: meta?.name || header.name || finalSlug || file.name,
+        author: meta?.author ?? header.author,
+        description: meta?.description ?? header.description,
+        appearance: meta?.appearance ?? header.appearance,
+        swatches: meta?.swatches?.length ? meta.swatches.slice(0, 4) : header.swatches.slice(0, 4),
+        css,
+        sizeBytes: validation.size_bytes ?? actualBytes,
+        validation
+      };
     } catch (err) {
-      themeError = err instanceof Error ? err.message : 'Failed to import CSS theme';
+      if (controller.signal.aborted) return;
+      themeError = describeThemeError(err, 'Failed to validate CSS theme.');
     } finally {
+      if (themeValidateAbort === controller) themeValidateAbort = null;
       importingTheme = false;
       await tick();
       if (document.activeElement === document.body) importButton?.focus({ preventScroll: true });
     }
   }
 
-  async function handleDeleteTheme(t: CustomThemeMeta) {
+  function handleCancelDraftTheme() {
+    themeValidateAbort?.abort();
+    themeValidateAbort = null;
+    draftTheme = null;
+    themeDraftError = null;
+    importButton?.focus({ preventScroll: true });
+  }
+
+  async function handleKeepDraftTheme(opts: { replace: boolean }) {
+    if (!draftTheme || committingTheme) return;
+    const draft = draftTheme;
+    const existing = draftExistingTheme;
+    committingTheme = true;
+    themeDraftError = null;
+    themeError = null;
+    themeNotice = null;
     try {
-      clearCachedCustomThemeCss(t.id);
-      if (themeMode === `custom:${t.id}`) {
-        onChangeTheme('light');
+      const created = await uploadCustomTheme({
+        id: draft.slug || undefined,
+        css: draft.css,
+        replace: opts.replace,
+        ifRevision: opts.replace ? existing?.revision : undefined,
+        filename: draft.filename
+      });
+      draftTheme = null;
+      await onRefreshThemes();
+      const applyRes = await onChangeTheme(`custom:${created.id}`, {
+        metaOverride: created,
+        cssOverride: draft.css
+      });
+      if (applyRes && !applyRes.ok && applyRes.error) {
+        themeError = `Theme "${created.name}" was installed, but could not be applied: ${applyRes.error}`;
+      } else {
+        themeNotice = `Installed and applied "${created.name}".`;
       }
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 409) {
+        const conflict = err.data?.existing as CustomThemeMeta | undefined;
+        if (draftTheme) {
+          draftTheme = {
+            ...draftTheme,
+            conflictExisting: conflict ?? customThemes.find((t) => t.id === draft.slug) ?? {
+              id: draft.slug,
+              name: draft.name,
+              appearance: draft.appearance,
+              css_url: `/api/v1/themes/${encodeURIComponent(draft.slug)}.css`
+            }
+          };
+        }
+        themeDraftError =
+          err.data?.reason === 'revision_mismatch'
+            ? 'This theme changed on the hub while you were previewing it. Confirm replacement to overwrite.'
+            : 'A theme with this slug already exists. Confirm replacement to overwrite.';
+      } else if (err instanceof HttpError && err.status === 400 && Array.isArray(err.data?.errors)) {
+        const rawErrors = err.data.errors as ThemeValidationResult['errors'];
+        const rawWarnings = Array.isArray(err.data.warnings)
+          ? (err.data.warnings as ThemeValidationResult['warnings'])
+          : draft.validation.warnings;
+        if (draftTheme) {
+          draftTheme = {
+            ...draftTheme,
+            validation: {
+              ...draftTheme.validation,
+              valid: false,
+              errors: rawErrors,
+              warnings: rawWarnings,
+              source: 'server'
+            }
+          };
+        }
+        themeDraftError = err.message || 'Theme failed server validation.';
+      } else {
+        themeDraftError = describeThemeError(err, 'Failed to install CSS theme.');
+      }
+    } finally {
+      committingTheme = false;
+    }
+  }
+
+  function downloadCssText(filename: string, css: string) {
+    const blob = new Blob([css], { type: 'text/css; charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function handleExportTheme(t: CustomThemeMeta) {
+    if (exportingThemeId) return;
+    exportingThemeId = t.id;
+    themeError = null;
+    themeNotice = null;
+    try {
+      const res = await fetchCustomThemeCss(t.id, { meta: t });
+      let css = res.ok && res.status === 'ok' ? res.css : undefined;
+      if (!css) {
+        const cached = loadThemeCacheEntry();
+        if (cached?.slug === t.id && cached.css) css = cached.css;
+      }
+      if (!css) {
+        themeError = !res.ok ? res.error : `Could not export CSS for "${t.name}".`;
+        return;
+      }
+      downloadCssText(`${t.id}.css`, css);
+      themeNotice = `Exported ${t.id}.css.`;
+    } catch (err) {
+      themeError = describeThemeError(err, `Could not export "${t.name}".`);
+    } finally {
+      exportingThemeId = null;
+    }
+  }
+
+  async function handleDeleteTheme(t: CustomThemeMeta) {
+    if (deletingThemeId) return;
+    deletingThemeId = t.id;
+    themeError = null;
+    themeNotice = null;
+    const wasActive = themeMode === `custom:${t.id}`;
+    try {
       await deleteCustomTheme(t.id);
+      clearCachedCustomThemeCss(t.id);
+      if (wasActive) {
+        const switchRes = await onChangeTheme('light');
+        if (switchRes && !switchRes.ok && switchRes.error) {
+          themeError = switchRes.error;
+        }
+      }
       await onRefreshThemes();
     } catch (err) {
-      themeError = err instanceof Error ? err.message : 'Failed to delete theme';
+      themeError = describeThemeError(err, `Failed to delete "${t.name}".`);
+    } finally {
+      deletingThemeId = null;
     }
   }
 
@@ -831,6 +1096,7 @@
 
     <div
       data-wzyrm-part="modal"
+      data-wzyrm-kind="settings"
       tabindex="-1"
       use:focusPanel
       class="relative z-10 w-full max-w-[738px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[86vh] animate-item-in"
@@ -882,7 +1148,7 @@
               </div>
               <button
                 type="button"
-                onclick={() => onChangeTheme('system')}
+                onclick={() => void handleSelectTheme('system')}
                 class={`px-2.5 py-1 rounded-md border text-[11.5px] inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
                   themeMode === 'system'
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
@@ -894,12 +1160,21 @@
               </button>
             </div>
 
+            {#if safeThemeActive}
+              <div
+                role="status"
+                class="p-2 rounded-md bg-[var(--status-warn-soft)] text-[var(--status-warn-ink)] text-[11px]"
+              >
+                Safe mode is active — custom themes are paused. Selecting a theme below will exit safe mode.
+              </div>
+            {/if}
+
             <div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
               {#each BUILTIN_THEMES as th (th.id)}
                 {@const active = themeMode === th.id}
                 <button
                   type="button"
-                  onclick={() => onChangeTheme(th.id)}
+                  onclick={() => void handleSelectTheme(th.id)}
                   class={`px-1.5 py-2 rounded-lg border text-left transition cursor-pointer ${
                     active
                       ? 'border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)]/50'
@@ -928,32 +1203,46 @@
                 <div class="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onclick={() => copyText(CUSTOM_THEME_STARTER_TEMPLATE, 'template')}
+                    onclick={() => copyText(ESSENTIAL_THEME_STARTER, 'template')}
                     class="px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Icon name={copiedKey === 'template' ? 'check' : 'copy'} size={11} />
-                    <span>{copiedKey === 'template' ? 'Template Copied' : 'Copy Starter CSS'}</span>
+                    <span>{copiedKey === 'template' ? 'Starter Copied' : 'Copy Starter CSS'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => {
+                      downloadCssText('wzyrm-full-theme-reference.css', FULL_THEME_STARTER);
+                      themeError = null;
+                      themeNotice = 'Downloaded full theme token reference.';
+                    }}
+                    class="px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
+                    title="Download complete 153-token CSS starter reference"
+                  >
+                    <Icon name="download" size={11} />
+                    <span>Full Reference</span>
                   </button>
                   {#if isCustomThemeMode(themeMode)}
                     <button
                       type="button"
-                      onclick={onReloadActiveCustomTheme}
-                      class="px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
-                      title="Hot-reload active CSS theme from hub"
+                      disabled={reloadingTheme}
+                      onclick={() => void handleReloadTheme()}
+                      class="px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      title="Hot-reload active CSS theme and metadata from hub"
                     >
                       <Icon name="refresh" size={11} />
-                      <span>Reload</span>
+                      <span>{reloadingTheme ? 'Reloading...' : 'Reload'}</span>
                     </button>
                   {/if}
                   <button
                     type="button"
-                    disabled={importingTheme}
+                    disabled={importingTheme || committingTheme}
                     bind:this={importButton}
                     onclick={() => themeFileInput?.click()}
                     class="px-2.5 py-1 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   >
                     <Icon name="upload" size={11} />
-                    <span>{importingTheme ? 'Importing...' : 'Import .css'}</span>
+                    <span>{importingTheme ? 'Validating...' : 'Import .css'}</span>
                   </button>
                   <input
                     bind:this={themeFileInput}
@@ -967,9 +1256,40 @@
               </div>
 
               {#if themeError}
-                <div class="p-2 rounded-md bg-[var(--status-danger-soft)] text-[var(--status-danger-ink)] text-[11px]">
+                <div
+                  role="alert"
+                  class="p-2 rounded-md bg-[var(--status-danger-soft)] text-[var(--status-danger-ink)] text-[11px]"
+                >
                   {themeError}
                 </div>
+              {/if}
+
+              {#if themeNotice}
+                <div
+                  role="status"
+                  class="p-2 rounded-md bg-[var(--status-ok-soft)] text-[var(--status-ok-ink)] text-[11px]"
+                >
+                  {themeNotice}
+                </div>
+              {/if}
+
+              {#if draftTheme}
+                <ThemePreview
+                  slug={draftTheme.slug}
+                  name={draftTheme.name}
+                  author={draftTheme.author}
+                  description={draftTheme.description}
+                  appearance={draftTheme.appearance}
+                  swatches={draftTheme.swatches}
+                  css={draftTheme.css}
+                  sizeBytes={draftTheme.sizeBytes}
+                  validation={draftTheme.validation}
+                  existingTheme={draftExistingTheme}
+                  submitting={committingTheme}
+                  error={themeDraftError}
+                  onKeep={handleKeepDraftTheme}
+                  onCancel={handleCancelDraftTheme}
+                />
               {/if}
 
               {#if customThemes.length > 0}
@@ -985,12 +1305,12 @@
                     >
                       <button
                         type="button"
-                        onclick={() => onChangeTheme(`custom:${ct.id}`)}
-                        class="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+                        onclick={() => void handleSelectTheme(`custom:${ct.id}`)}
+                        class="flex-1 min-w-0 flex items-start gap-2 text-left cursor-pointer"
                       >
-                        <div class="flex items-center -space-x-1 shrink-0">
+                        <div class="flex items-center -space-x-1 pt-0.5 shrink-0">
                           {#each (ct.swatches && ct.swatches.length > 0
-                            ? ct.swatches.slice(0, 3)
+                            ? ct.swatches.slice(0, 4)
                             : (BUILTIN_THEMES.find(th => th.id === ct.appearance) ?? BUILTIN_THEMES[0]).swatches) as sw}
                             <span
                               class="w-3.5 h-3.5 rounded-full border swatch"
@@ -1003,17 +1323,35 @@
                           <div class="text-[10px] text-[var(--ink-muted)] truncate">
                             {ct.author ? `${ct.author} · ` : ''}{ct.appearance}
                           </div>
+                          {#if ct.description}
+                            <div class="text-[10.5px] text-[var(--ink-secondary)] truncate mt-0.5" title={ct.description}>
+                              {ct.description}
+                            </div>
+                          {/if}
                         </div>
                       </button>
-                      <button
-                        type="button"
-                        onclick={() => handleDeleteTheme(ct)}
-                        class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-soft)] cursor-pointer shrink-0"
-                        title={`Delete ${ct.name}`}
-                        aria-label={`Delete ${ct.name}`}
-                      >
-                        <Icon name="trash" size={12} />
-                      </button>
+                      <div class="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={exportingThemeId === ct.id}
+                          onclick={() => void handleExportTheme(ct)}
+                          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
+                          title={`Export ${ct.name} CSS`}
+                          aria-label={`Export ${ct.name} CSS`}
+                        >
+                          <Icon name="download" size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingThemeId === ct.id}
+                          onclick={() => void handleDeleteTheme(ct)}
+                          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-soft)] cursor-pointer disabled:opacity-50"
+                          title={`Delete ${ct.name}`}
+                          aria-label={`Delete ${ct.name}`}
+                        >
+                          <Icon name="trash" size={12} />
+                        </button>
+                      </div>
                     </div>
                   {/each}
                 </div>

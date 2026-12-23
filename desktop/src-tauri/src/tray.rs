@@ -98,6 +98,13 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         MenuItem::with_id(app, "quick_capture", "Quick Capture", true, None::<&str>)?;
     let quick_find_item = MenuItem::with_id(app, "quick_find", "Quick Find", true, None::<&str>)?;
     let show_item = MenuItem::with_id(app, "toggle", "Open wzyrm", true, None::<&str>)?;
+    let safe_theme_item = MenuItem::with_id(
+        app,
+        "open_safe_theme",
+        "Open Without Custom Theme",
+        true,
+        None::<&str>,
+    )?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let double_copy_item = CheckMenuItem::with_id(
         app,
@@ -121,6 +128,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
             &quick_capture_item,
             &quick_find_item,
             &show_item,
+            &safe_theme_item,
             &sep1,
             &double_copy_item,
             &sep2,
@@ -145,6 +153,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
             "quick_capture" => QuickWindow::Capture.toggle(app),
             "quick_find" => QuickWindow::Find.toggle(app),
             "toggle" => show_main_window(app),
+            "open_safe_theme" => crate::open_main_window_safe_theme(app),
             "updates" => {
                 show_main_window(app);
                 let _ = app.emit_to("main", "wzyrm://check-updates", ());

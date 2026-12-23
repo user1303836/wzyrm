@@ -14,7 +14,27 @@
     <script>
       (function () {
         try {
-          var mode = localStorage.getItem('wzyrm_theme') || 'light';
+          var root = document.documentElement;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          var safeTheme = false;
+          try {
+            safeTheme = new URLSearchParams(window.location.search).get('safe-theme') === '1';
+          } catch (e) {
+            safeTheme = /(?:^|[?&])safe-theme=1(?:&|$)/.test(window.location.search || '');
+          }
+          if (safeTheme) {
+            root.dataset.theme = 'light';
+            root.dataset.safeTheme = '1';
+            delete root.dataset.customTheme;
+            root.classList.remove('dark');
+            root.style.colorScheme = 'light';
+            root.style.backgroundColor = '#ffffff';
+            var existingStyle = document.getElementById('wzyrm-custom-theme');
+            if (existingStyle) existingStyle.remove();
+            if (meta) meta.setAttribute('content', '#F4F4F6');
+            return;
+          }
+
           var themeColors = {
             light: '#F4F4F6',
             paper: '#ECE9DC',
@@ -23,12 +43,82 @@
             charcoal: '#100F0F'
           };
           var canvases = { light: '#ffffff', paper: '#fffcf0', mono: '#ffffff', dark: '#16181d', charcoal: '#191816' };
-          var resolved = 'light';
+          var slugRe = /^[a-z0-9][a-z0-9-]{0,47}$/;
+
+          var isTauri =
+            location.protocol === 'tauri:' ||
+            location.hostname === 'tauri.localhost' ||
+            '__TAURI_INTERNALS__' in window ||
+            '__TAURI__' in window;
+          var savedHub = (localStorage.getItem('wzyrm_hub_url') || '').trim().replace(/\/+$/, '');
+          var hub =
+            savedHub ||
+            (isTauri
+              ? 'http://127.0.0.1:7433'
+              : /^https?:$/i.test(location.protocol)
+                ? location.origin
+                : 'http://127.0.0.1:7433');
+          var libId = (localStorage.getItem('wzyrm_library_id') || '').trim();
+
+          var entry = null;
+          var keysToTry = libId
+            ? ['wzyrm_theme_v1:' + hub + '|' + libId, 'wzyrm_theme_v1:' + hub + '|']
+            : ['wzyrm_theme_v1:' + hub + '|'];
+          for (var i = 0; i < keysToTry.length; i++) {
+            var rawEntry = localStorage.getItem(keysToTry[i]);
+            if (!rawEntry) continue;
+            try {
+              var parsed = JSON.parse(rawEntry);
+              if (
+                parsed &&
+                parsed.schema === 1 &&
+                parsed.hub === hub &&
+                (!libId || !parsed.libraryId || parsed.libraryId === libId) &&
+                typeof parsed.mode === 'string'
+              ) {
+                entry = parsed;
+                break;
+              }
+            } catch (e) {}
+          }
+
+          var mode = 'light';
           var customSlug = '';
-          if (mode.indexOf('custom:') === 0) {
-            customSlug = mode.slice(7);
-            var app = localStorage.getItem('wzyrm_custom_theme_appearance') || 'light';
-            resolved = app === 'dark' ? 'dark' : 'light';
+          var customAppearance = 'light';
+          var cachedCss = '';
+
+          if (entry) {
+            mode = entry.mode;
+            if (mode.indexOf('custom:') === 0) {
+              var candidate = mode.slice(7);
+              if (slugRe.test(candidate)) {
+                customSlug = candidate;
+                customAppearance = entry.appearance === 'dark' ? 'dark' : 'light';
+                if (entry.slug === candidate && typeof entry.css === 'string' && entry.css) {
+                  cachedCss = entry.css;
+                }
+              } else {
+                mode = 'light';
+              }
+            }
+          } else {
+            var legacyMode = localStorage.getItem('wzyrm_theme') || 'light';
+            if (legacyMode.indexOf('custom:') === 0) {
+              var legacySlug = legacyMode.slice(7);
+              if (slugRe.test(legacySlug)) {
+                mode = legacyMode;
+                customSlug = legacySlug;
+                customAppearance = localStorage.getItem('wzyrm_custom_theme_appearance') === 'dark' ? 'dark' : 'light';
+                cachedCss = localStorage.getItem('wzyrm_custom_theme_css:' + legacySlug) || '';
+              }
+            } else if (legacyMode === 'system' || themeColors[legacyMode]) {
+              mode = legacyMode;
+            }
+          }
+
+          var resolved = 'light';
+          if (customSlug) {
+            resolved = customAppearance;
           } else if (mode === 'system') {
             resolved =
               window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -37,23 +127,24 @@
           } else if (themeColors[mode]) {
             resolved = mode;
           }
+
           var isDark = resolved === 'dark' || resolved === 'charcoal';
-          var root = document.documentElement;
           root.dataset.theme = resolved;
           root.style.backgroundColor = 'var(--bg-canvas, ' + canvases[resolved] + ')';
           if (customSlug) {
             root.dataset.customTheme = customSlug;
-            var cachedCss = localStorage.getItem('wzyrm_custom_theme_css:' + customSlug);
             if (cachedCss) {
               var style = document.createElement('style');
               style.id = 'wzyrm-custom-theme';
               style.textContent = cachedCss;
               document.head.appendChild(style);
             }
+          } else {
+            delete root.dataset.customTheme;
           }
           if (isDark) root.classList.add('dark');
+          else root.classList.remove('dark');
           root.style.colorScheme = isDark ? 'dark' : 'light';
-          var meta = document.querySelector('meta[name="theme-color"]');
           var frame = themeColors[resolved];
           if (customSlug && cachedCss) {
             var canvas = document.createElement('canvas');
@@ -64,7 +155,7 @@
               ctx.fillStyle = getComputedStyle(root).getPropertyValue('--bg-frame').trim();
               ctx.fillRect(0, 0, 1, 1);
               var rgba = ctx.getImageData(0, 0, 1, 1).data;
-              if (rgba[3] === 255) frame = '#' + Array.from(rgba.slice(0, 3), v => v.toString(16).padStart(2, '0')).join('');
+              if (rgba[3] === 255) frame = '#' + Array.from(rgba.slice(0, 3), function (v) { return v.toString(16).padStart(2, '0'); }).join('');
             }
           }
           if (meta) meta.setAttribute('content', frame);

@@ -74,7 +74,7 @@ import type {
   UserPrefs,
   WSEvent
 } from './types';
-import type { CustomThemeMeta } from './theme';
+import type { CustomThemeMeta, ThemeDiagnostic, ThemeValidationResult } from './theme';
 import { detectDefaultDevice } from './format.ts';
 
 const CHUNK_THRESHOLD_BYTES = 8 * 1024 * 1024; // >= 8 MB uses resumable chunked upload
@@ -1414,19 +1414,167 @@ export async function deleteShare(id: string): Promise<void> {
   await reqJSON(`/api/v1/shares/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export async function listCustomThemes(): Promise<CustomThemeMeta[]> {
-  return reqJSON<CustomThemeMeta[]>('/api/v1/themes');
+export async function listCustomThemes(signal?: AbortSignal): Promise<CustomThemeMeta[]> {
+  return reqJSON<CustomThemeMeta[]>('/api/v1/themes', { signal });
+}
+
+function normalizeDiagnostics(raw: unknown, defaultSeverity: 'error' | 'warning'): ThemeDiagnostic[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ThemeDiagnostic[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim()) {
+      out.push({ severity: defaultSeverity, code: defaultSeverity, message: item.trim() });
+    } else if (item && typeof item === 'object' && typeof (item as { message?: unknown }).message === 'string') {
+      const d = item as Record<string, unknown>;
+      out.push({
+        severity: d.severity === 'warning' ? 'warning' : d.severity === 'error' ? 'error' : defaultSeverity,
+        code: typeof d.code === 'string' && d.code ? d.code : defaultSeverity,
+        message: String(d.message),
+        line: typeof d.line === 'number' ? d.line : undefined,
+        column: typeof d.column === 'number' ? d.column : undefined,
+        field: typeof d.field === 'string' ? d.field : undefined,
+        suggestion: typeof d.suggestion === 'string' ? d.suggestion : undefined
+      });
+    }
+  }
+  return out;
+}
+
+function normalizeValidationResponse(data: Record<string, unknown>): ThemeValidationResult {
+  const errors = normalizeDiagnostics(data.errors, 'error');
+  const warnings = normalizeDiagnostics(data.warnings, 'warning');
+  const rawMeta = data.meta && typeof data.meta === 'object' ? (data.meta as Record<string, unknown>) : undefined;
+  return {
+    valid: typeof data.valid === 'boolean' ? data.valid : errors.length === 0,
+    slug: typeof data.slug === 'string' && data.slug ? data.slug : undefined,
+    revision: typeof data.revision === 'string' && data.revision ? data.revision : undefined,
+    size_bytes: typeof data.size_bytes === 'number' ? data.size_bytes : undefined,
+    meta: rawMeta
+      ? {
+          name: typeof rawMeta.name === 'string' ? rawMeta.name : undefined,
+          author: typeof rawMeta.author === 'string' ? rawMeta.author : undefined,
+          appearance: rawMeta.appearance === 'dark' ? 'dark' : 'light',
+          description: typeof rawMeta.description === 'string' ? rawMeta.description : undefined,
+          swatches: Array.isArray(rawMeta.swatches)
+            ? rawMeta.swatches.filter((s): s is string => typeof s === 'string')
+            : undefined
+        }
+      : undefined,
+    errors,
+    warnings,
+    source: 'server'
+  };
+}
+
+function buildThemeFormData(payload: {
+  id?: string;
+  css: string;
+  replace?: boolean;
+  ifRevision?: string;
+  filename?: string;
+}): FormData {
+  const form = new FormData();
+  const fname = payload.filename?.trim() || `${payload.id?.trim() || 'theme'}.css`;
+  form.append('file', new Blob([payload.css], { type: 'text/css; charset=utf-8' }), fname);
+  if (payload.id) form.append('id', payload.id);
+  if (payload.replace !== undefined) form.append('replace', String(payload.replace));
+  if (payload.ifRevision) form.append('if_revision', payload.ifRevision);
+  return form;
+}
+
+export async function validateCustomTheme(payload: {
+  id?: string;
+  css: string;
+  filename?: string;
+  signal?: AbortSignal;
+}): Promise<ThemeValidationResult | null> {
+  const send = async (asMultipart: boolean) => {
+    const headers = baseHeaders(asMultipart ? {} : { 'Content-Type': 'application/json' });
+    if (!hubsWithoutClientId.has(getEffectiveHubUrl())) {
+      headers['X-Wzyrm-Client'] = clientId;
+    }
+    const body = asMultipart
+      ? buildThemeFormData({ id: payload.id, css: payload.css, filename: payload.filename })
+      : JSON.stringify({ id: payload.id || undefined, css: payload.css });
+    return fetch(resolveApiUrl('/api/v1/themes/validate'), {
+      method: 'POST',
+      headers,
+      body,
+      signal: payload.signal
+    });
+  };
+
+  let resp = await send(typeof FormData !== 'undefined' && typeof Blob !== 'undefined');
+  if (resp.status === 415) {
+    resp = await send(false);
+  }
+  if (resp.status === 404) {
+    // Older hub without /api/v1/themes/validate: caller falls back to local validation.
+    return null;
+  }
+  let data: Record<string, unknown> | undefined;
+  try {
+    data = (await resp.json()) as Record<string, unknown>;
+  } catch {}
+
+  if (resp.ok && data) {
+    return normalizeValidationResponse(data);
+  }
+  if (resp.status === 400 && data && (Array.isArray(data.errors) || typeof data.valid === 'boolean')) {
+    return normalizeValidationResponse({ ...data, valid: false });
+  }
+  const msg =
+    (typeof data?.error === 'string' && data.error) ||
+    (resp.status === 401 || resp.status === 403
+      ? 'Permission denied while validating theme.'
+      : `HTTP ${resp.status}`);
+  throw new HttpError(resp.status, msg, data);
 }
 
 export async function uploadCustomTheme(payload: {
   id?: string;
   css: string;
+  replace?: boolean;
+  ifRevision?: string;
+  filename?: string;
+  signal?: AbortSignal;
 }): Promise<CustomThemeMeta> {
-  return reqJSON<CustomThemeMeta>('/api/v1/themes', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
+  const send = async (asMultipart: boolean) => {
+    const headers = baseHeaders(asMultipart ? {} : { 'Content-Type': 'application/json' });
+    if (!hubsWithoutClientId.has(getEffectiveHubUrl())) {
+      headers['X-Wzyrm-Client'] = clientId;
+    }
+    const body = asMultipart
+      ? buildThemeFormData(payload)
+      : JSON.stringify({
+          id: payload.id || undefined,
+          css: payload.css,
+          ...(payload.replace !== undefined ? { replace: payload.replace } : {}),
+          ...(payload.ifRevision ? { if_revision: payload.ifRevision } : {})
+        });
+    return fetch(resolveApiUrl('/api/v1/themes'), {
+      method: 'POST',
+      headers,
+      body,
+      signal: payload.signal
+    });
+  };
+
+  let resp = await send(typeof FormData !== 'undefined' && typeof Blob !== 'undefined');
+  if (resp.status === 415) {
+    resp = await send(false);
+  }
+  if (!resp.ok) {
+    let msg = `HTTP ${resp.status}`;
+    let data: Record<string, unknown> | undefined;
+    try {
+      const err = (await resp.json()) as Record<string, unknown>;
+      data = err;
+      if (typeof err?.error === 'string' && err.error) msg = err.error;
+    } catch {}
+    throw new HttpError(resp.status, msg, data);
+  }
+  return (await resp.json()) as CustomThemeMeta;
 }
 
 export async function deleteCustomTheme(id: string): Promise<void> {
