@@ -814,7 +814,7 @@ function checkResourcePolicy(rawText, decodedText, line, diagnostics) {
 }
 
 function getSelectorSubjects(selectorStr) {
-  return selectorStr.split(',').map((part) => {
+  return splitTopLevelCommas(selectorStr).map((part) => {
     const trimmed = part.trim();
     // Split on top-level combinators (whitespace, >, +, ~) outside [] and ()
     let depthBracket = 0;
@@ -837,8 +837,8 @@ function getSelectorSubjects(selectorStr) {
 function findCriticalTarget(selectorStr) {
   const subjects = getSelectorSubjects(selectorStr);
   for (const subj of subjects) {
-    // Ignore decorative pseudo-elements
-    if (/::(?:before|after|backdrop|placeholder|selection|scrollbar)/i.test(subj)) continue;
+    // Ignore decorative pseudo-elements at the end of the subject (e.g. ::before, :after, :is(...)::before)
+    if (/::?(?:before|after|backdrop|placeholder|selection|scrollbar|marker)\s*$/i.test(subj)) continue;
     // Ignore selectors explicitly guarded by [hidden] or [inert]
     if (/\[(?:hidden|inert)\b/i.test(subj)) continue;
 

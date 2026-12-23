@@ -2511,11 +2511,11 @@
     },
     {
       "name": "channel-row",
-      "description": "Individual channel row wrapper in the sidebar.",
+      "description": "Individual channel row wrapper in the sidebar (active state is aria-current=\"page\" on its descendant destination button).",
       "states": [
         "[data-row-tint]",
-        "[data-active]",
-        "[data-selected]"
+        "[data-selected]",
+        "descendant [aria-current=\"page\"]"
       ],
       "occurrences": 1,
       "sites": [
@@ -2532,7 +2532,7 @@
     },
     {
       "name": "composer",
-      "description": "Bottom capture composer shell.",
+      "description": "Full-width outer bottom capture composer dock wrapping the inner input card.",
       "occurrences": 1,
       "sites": [
         "ui/src/components/Composer.svelte"
@@ -2658,10 +2658,10 @@
     },
     {
       "name": "lenses",
-      "description": "Sidebar field tiles container.",
+      "description": "Sidebar field tiles container (active state is on descendant button).",
       "states": [
-        "[data-lens]",
-        "[aria-current=\"page\"]"
+        "descendant [data-lens]",
+        "descendant [aria-current=\"page\"]"
       ],
       "occurrences": 1,
       "sites": [
@@ -2988,9 +2988,9 @@
     },
     {
       "name": "thread-row",
-      "description": "Nested thread row beneath a channel in the sidebar.",
+      "description": "Nested thread row beneath a channel in the sidebar (active state is aria-current=\"page\" on its descendant button).",
       "states": [
-        "[data-active]"
+        "descendant [aria-current=\"page\"]"
       ],
       "occurrences": 1,
       "sites": [

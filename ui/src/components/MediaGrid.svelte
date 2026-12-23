@@ -1337,7 +1337,7 @@
   .visual .metadata > *, .video-label {
     padding: 2px 5px;
     border-radius: 4px;
-    color: var(--media-control-border);
+    color: var(--media-badge-ink);
     background: color-mix(in srgb, var(--bg-media) 80%, transparent);
   }
   .stack-tools {
@@ -1355,7 +1355,7 @@
     height: 24px;
     padding-inline: 6px;
     border-radius: var(--radius-control);
-    color: var(--media-control-border);
+    color: var(--media-badge-ink);
     background: color-mix(in srgb, var(--bg-media) 82%, transparent);
     font-size: 11px;
     font-weight: 500;

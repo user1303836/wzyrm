@@ -214,10 +214,10 @@ const INTERNAL_TOKEN_ALLOWLIST = {
 
 const PART_DESCRIPTORS = {
   'rail': { description: 'Left navigation sidebar container.', states: ['[data-compact]', '[inert]'] },
-  'lenses': { description: 'Sidebar field tiles container.', states: ['[data-lens]', '[aria-current="page"]'] },
-  'channel-row': { description: 'Individual channel row wrapper in the sidebar.', states: ['[data-row-tint]', '[data-active]', '[data-selected]'] },
+  'lenses': { description: 'Sidebar field tiles container (active state is on descendant button).', states: ['descendant [data-lens]', 'descendant [aria-current="page"]'] },
+  'channel-row': { description: 'Individual channel row wrapper in the sidebar (active state is aria-current="page" on its descendant destination button).', states: ['[data-row-tint]', '[data-selected]', 'descendant [aria-current="page"]'] },
   'category-row': { description: 'Collapsible category header row in the sidebar.', states: ['[data-row-tint]', '[aria-expanded]'] },
-  'thread-row': { description: 'Nested thread row beneath a channel in the sidebar.', states: ['[data-active]'] },
+  'thread-row': { description: 'Nested thread row beneath a channel in the sidebar (active state is aria-current="page" on its descendant button).', states: ['descendant [aria-current="page"]'] },
   'header': { description: 'Top workspace, collection, or tab-dump header bar.' },
   'active-filters': { description: 'Contextual active filter chips bar with Save view and Clear actions.' },
   'utility-rail': { description: 'Right desktop workspace utility rail.' },
@@ -229,7 +229,7 @@ const PART_DESCRIPTORS = {
   'marquee': { description: 'Drag-to-select marquee overlay in the Media Grid.' },
   'files-list': { description: 'Files lens extension filters and sortable table.' },
   'card': { description: 'Individual Stream item or Tab Dump entry.' },
-  'composer': { description: 'Bottom capture composer shell.' },
+  'composer': { description: 'Full-width outer bottom capture composer dock wrapping the inner input card.' },
   'staged-attachments': { description: 'Staged file preview strip inside the Composer.' },
   'status-strip': { description: 'Persistent bottom status footer strip.' },
   'pinned-drawer': { description: 'Right-hand channel Pinned items drawer.' },

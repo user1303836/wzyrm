@@ -505,6 +505,7 @@ export async function runThemePreview(opts) {
       baseURL: hub.baseURL,
       viewport: { width: opts.width, height: opts.height },
       deviceScaleFactor: 1,
+      reducedMotion: 'reduce',
       serviceWorkers: 'block'
     });
     await context.addInitScript((origin) => {
@@ -552,6 +553,18 @@ export async function runThemePreview(opts) {
       try {
         await prepareFn();
         await waitForThemeApplied(page, installedSlug);
+        await page.evaluate(async () => {
+          const anims = document.getAnimations?.() ?? [];
+          await Promise.allSettled(
+            anims
+              .filter((a) => {
+                const eff = a.effect?.getComputedTiming?.();
+                return eff && Number.isFinite(eff.iterations) && eff.iterations <= 1;
+              })
+              .map((a) => a.finished)
+          );
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        });
         const audit = await auditLiveDom(page, id);
         await page.screenshot({ path: filePath });
         viewAudits.push({ ...audit, durationMs: Date.now() - t0, screenshot: `screenshots/${filename}`, ok: true });
@@ -665,6 +678,7 @@ export async function runThemePreview(opts) {
       const qfInput = page.locator('[data-wzyrm-part="quick-find"] input[role="combobox"]');
       await qfInput.fill('studio');
       await page.locator('[data-wzyrm-part="quick-find"] [role="option"]').first().waitFor();
+      await page.locator('[data-wzyrm-part="quick-find"]', { hasText: /Searching/i }).waitFor({ state: 'hidden', timeout: 2500 }).catch(() => {});
     });
     await closeQuickFind();
 
@@ -734,8 +748,9 @@ export async function runThemePreview(opts) {
         staticReport.ok &&
         consoleErrors.length === 0 &&
         pageErrors.length === 0 &&
+        failedResponses.length === 0 &&
         unexpectedExternalRequests.length === 0 &&
-        viewAudits.every((v) => v.ok),
+        viewAudits.every((v) => v.ok && (v.failedCount ?? 0) === 0),
       candidate: path.basename(opts.cssFile),
       installed: installBody,
       viewport: { width: opts.width, height: opts.height },

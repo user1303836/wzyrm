@@ -388,3 +388,32 @@ test('themeFixture synthetic PNG, WAV, and waveform generators produce valid det
   assert.equal(peaks.length, 64);
   assert.ok(peaks.every((p) => p >= 0.08 && p <= 0.98));
 });
+
+test('theme-check permits pointer-events: none on decorative pseudo-elements but blocks it on real surfaces', () => {
+  const decorative = `/* @wzyrm-theme
+ * name: Decorative Header
+ * appearance: light
+ * swatches: #f4f4f6, #ffffff, #2b4bf2
+ */
+:is([data-wzyrm-part="header"], [data-wzyrm-part="rail"])::before,
+[data-wzyrm-part="header"]:after {
+  content: '';
+  pointer-events: none;
+}
+`;
+  const okRes = validateThemeCss(decorative, { file: 'decorative.css', strict: true });
+  assert.equal(okRes.ok, true, `unexpected errors: ${JSON.stringify(okRes.errors)}`);
+
+  const hostile = `/* @wzyrm-theme
+ * name: Hostile Header
+ * appearance: light
+ * swatches: #f4f4f6, #ffffff, #2b4bf2
+ */
+:is([data-wzyrm-part="header"]::before, [data-wzyrm-part="header"]) {
+  pointer-events: none;
+}
+`;
+  const badRes = validateThemeCss(hostile, { file: 'hostile.css' });
+  assert.equal(badRes.ok, false);
+  assert.ok(badRes.errors.some((e) => e.code === 'safety.unclickable_control'));
+});
