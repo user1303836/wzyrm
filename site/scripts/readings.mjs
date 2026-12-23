@@ -26,7 +26,8 @@ export async function reading(path, method) {
   if (method !== 'GET') return reply(405);
   try {
     const upstream = await fetch(source, {
-      redirect: 'error',
+      headers: { 'User-Agent': 'wzyrm preview (https://wzyrm.com/)' },
+      redirect: 'manual',
       signal: AbortSignal.timeout(8000),
       cf: { cacheEverything: true, cacheTtlByStatus: { '200': 3600, '201-599': -1 } }
     });

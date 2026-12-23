@@ -36,8 +36,8 @@ test('reader sources stay inert and do not inherit request or upstream headers',
     const response = await request(id + '?url=https://example.com');
     const [upstream, options] = fetch.mock.calls.at(-1).arguments;
     assert.equal(upstream, url);
-    assert.equal(options.redirect, 'error');
-    assert.equal(options.headers, undefined);
+    assert.equal(options.redirect, 'manual');
+    assert.deepEqual(options.headers, { 'User-Agent': 'wzyrm preview (https://wzyrm.com/)' });
     assert.ok(options.signal instanceof AbortSignal);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('Content-Type'), 'text/plain; charset=utf-8');
@@ -50,6 +50,7 @@ test('reader sources stay inert and do not inherit request or upstream headers',
 test('failed, empty and oversized readings are never cached or served partially', async t => {
   const fetch = t.mock.method(globalThis, 'fetch');
   for (const upstream of [
+    Response.redirect('https://example.com/', 302),
     new Response('access denied', { status: 403 }),
     new Response(''),
     new Response('large', { headers: { 'Content-Length': '50000000' } }),
