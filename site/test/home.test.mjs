@@ -9,7 +9,7 @@ import { docs } from '../pages/docs.mjs';
 import { chapters } from '../pages/guide.mjs';
 import { origin, siteHeader } from '../pages/layout.mjs';
 import { endpoint, fallback, fileSize, repository } from '../public/assets/releases.js';
-import { home } from '../scripts/home.mjs';
+import { home, sharedScripts } from '../scripts/home.mjs';
 
 const macCommand = 'curl -fsSL https://github.com/user1303836/wzyrm/releases/latest/download/install.sh | sh';
 const macSource = 'https://github.com/user1303836/wzyrm/blob/main/install.sh';
@@ -29,7 +29,7 @@ test('the site builds a complete homepage from the tracked sources', t => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const html = home(dir);
   const guide = docs();
-  const { files, clip, playlist, release } = JSON.parse(
+  const { files, clip, playlist, release, linkImages } = JSON.parse(
     html.match(/<script type="application\/json" id="payload">(.+)<\/script>/)[1]
   );
   assert.deepEqual(release, fallback);
@@ -74,6 +74,21 @@ test('the site builds a complete homepage from the tracked sources', t => {
     new vm.Script(asset(path).toString(), { filename: path });
   }
   asset(clip.poster);
+  for (const image of Object.values(linkImages)) asset(image);
+  const demo = asset(scripts.at(-1)[1]).toString();
+  for (const [, filename] of demo.matchAll(/files\['([^']+)'\]/g)) {
+    assert.ok(Object.hasOwn(files, filename), 'Unknown sample file ' + filename);
+  }
+  const links = readFileSync(new URL('../pages/home/links.js', import.meta.url), 'utf8');
+  const metadata = vm.runInNewContext(links + '\n;linkMetadata');
+  for (const { avatar, image } of metadata.values()) {
+    for (const key of [avatar, image].filter(Boolean)) {
+      assert.ok(Object.hasOwn(linkImages, key), 'Missing link preview ' + key);
+    }
+  }
+  for (const [, name] of demo.matchAll(/\bicon\('([A-Z]\w+)'\)/g)) {
+    assert.ok(html.includes(`id="i${name}"`), 'Missing demo icon ' + name);
+  }
   for (const file of Object.values(files)) {
     assert.equal(asset(file.src).length, file.size);
     if (file.preview) asset(file.preview);
@@ -85,6 +100,39 @@ test('the site builds a complete homepage from the tracked sources', t => {
   const grace = files['Grace Under Maximal Pressure.mp3'];
   assert.equal(grace.credit, 'Audio by binty');
   assert.equal(grace.artistPage, undefined);
+});
+
+test('the preview shares app symbols, sidebar snapping and grid geometry', () => {
+  const { symbolCatalog, sidebarSizing, semanticGrid } = vm.runInNewContext(
+    sharedScripts().join('\n;\n') + '\n;({ symbolCatalog, sidebarSizing, semanticGrid })'
+  );
+  const symbols = symbolCatalog.filterSymbols('wave');
+  assert.ok(symbols.some(s => s.id === 'waveform-rack'));
+  assert.ok(symbolCatalog.getSymbol('iso-cube').shapes.length);
+  const resize = sidebarSizing.trackSidebarResize({ compact: false, width: 220 });
+  assert.equal(resize(70).compact, true);
+  assert.equal(resize(220).compact, false);
+  const metrics = semanticGrid.computeGridMetrics(4, 4, 15);
+  const left = semanticGrid.cellRect(0, 0, metrics);
+  const right = semanticGrid.cellRect(1, 0, metrics);
+  assert.ok(left.x + left.width <= right.x);
+  assert.equal(left.y, right.y);
+});
+
+test('saved links render offline, expose searchable text and only match exact URLs', () => {
+  const source = readFileSync(new URL('../pages/home/links.js', import.meta.url), 'utf8');
+  const { previewLinks, linkPreview, linkSearch } = vm.runInNewContext(
+    source + '\n;({previewLinks, linkPreview, linkSearch})',
+    { URL, icon: () => '', safe: String, book: { linkImages: {} } }
+  );
+  for (const url of Object.values(previewLinks)) {
+    const card = linkPreview(url);
+    assert.ok(card.includes(`href="${url}"`));
+    assert.doesNotMatch(card, /src="https?:/);
+    assert.ok(linkSearch(url).length);
+    assert.equal(linkPreview(url + '?extra'), '');
+  }
+  assert.equal(linkPreview('javascript:alert(1)'), '');
 });
 
 test('the Mac tab and the first-launch bookmark each offer a copyable installer', () => {

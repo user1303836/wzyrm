@@ -1,4 +1,4 @@
-function captureTools({ on, frame, popup, closePopup, pop, destination, capture, say, channels }) {
+function captureTools({ symbols, on, frame, popup, closePopup, pop, destination, capture, say, channels }) {
   const plus = $('plus-btn'),
     input = $('composer-file'),
     form = $('composer-form'),
@@ -51,7 +51,7 @@ function captureTools({ on, frame, popup, closePopup, pop, destination, capture,
       matches
         .map(
           (s, i) =>
-            `<button role="option" id="dest-${i}" data-dest="${i}" tabindex="-1">${icon('Hash')}<span>${safe(s)}</span>${s === capture.channel ? icon('Check') : ''}</button>`,
+            `<button role="option" id="dest-${i}" data-dest="${i}" tabindex="-1">${symbols.icon(s)}<span>${safe(s)}</span>${s === capture.channel ? icon('Check') : ''}</button>`,
         )
         .join('') || '<p>No channels</p>'
     highlight(initial ? Math.max(0, matches.indexOf(capture.channel)) : 0)

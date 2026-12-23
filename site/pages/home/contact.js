@@ -61,7 +61,7 @@ function createSheet({ feed, on, lookup, fileAt }) {
     }
     if (o.text === book.clip.url) return { el, att: { width: 4, height: 3 } }
     if (o.tabs) return { el, kind: 'tab_dump' }
-    if (/^https?:\S+$/.test(o.text)) return { el, kind: 'link', title: o.text }
+    if (/^https?:\S+$/.test(o.text)) return { el, kind: 'link', title: linkMetadata.get(o.text)?.title || o.text }
     return { el, kind: 'note', item: { body: o.text } }
   }
   function mount() {

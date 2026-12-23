@@ -1,4 +1,4 @@
-function createLibrary({ feed, on, photo, check, fileHTML, saveLink, button, rerender, focusFile }) {
+function createLibrary({ symbols, feed, on, photo, check, fileHTML, saveLink, button, rerender, focusFile }) {
   let query = '',
     type = 'all',
     ext = '',
@@ -70,13 +70,13 @@ function createLibrary({ feed, on, photo, check, fileHTML, saveLink, button, rer
       ${check(f)}
       <div class="col-name"><button data-act="inline" aria-label="Preview ${name}" title="Inline preview">${badge(f)}</button><span title="${name}">${name}</span></div>
       <span class="col-kind">${safe(typeName(f))}</span>
-      <button class="col-channel" data-go="#${safe(o.channel)}">#${safe(o.channel)}</button><time class="col-saved" title="${safe(longTime(o.created))}">${safe(o.day)}</time>
+      <button class="col-channel" data-go="#${safe(o.channel)}">${symbols.icon(o.channel, 13)}${safe(o.channel)}</button><time class="col-saved" title="${safe(longTime(o.created))}">${safe(o.day)}</time>
       <span class="col-size">${sizeOf(f.size)}</span></article>${expanded ? preview(o, f, i) : ''}`
   }
   function audioRow({ o, f, i }) {
     return `<article class="msg sample-row" tabindex="-1" data-id="${o.id}" data-file="${i}" draggable="true">
       <div class="sample-tools">${check(f)}<button class="filename" title="${safe(f.name)}" data-act="listen">${safe(f.name)}</button>
-        <button class="source-link" data-jump="${o.id}" title="Jump to source">#${safe(o.channel)}</button>
+        <button class="source-link" data-jump="${o.id}" title="Jump to source">${symbols.icon(o.channel, 13)}${safe(o.channel)}</button>
         ${button('info', 'Info', 'Inspector')}</div>${fileHTML(f, i)}</article>`
   }
   function render(items, isAudio) {

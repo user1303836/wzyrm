@@ -7,6 +7,7 @@ import { Script } from 'node:vm'
 import { icons } from '../public/vendor/lucide.mjs'
 import { fallback, fileSize } from '../public/assets/releases.js'
 import { commandHTML, macInstallCommand, macScriptSource, siteHeader } from '../pages/layout.mjs'
+import { symbolStyles } from './symbols.mjs'
 
 const base = fileURLToPath(new URL('../pages/home/', import.meta.url))
 const read = (name) => readFileSync(join(base, name), 'utf8')
@@ -59,19 +60,46 @@ function library(asset) {
     creator: 'iceepilot',
     poster: asset('.jpg', readFileSync(join(base, 'previews/mr7rjlVOqfY.jpg'))),
   }
-  return { files, release: fallback, playlist, clip }
+  const linkImages = Object.fromEntries(
+    ['flip', 'deepseek', 'kache-avatar', 'flip-avatar'].map((name) => [
+      name,
+      asset('.jpg', readFileSync(join(base, 'previews', name + '.jpg'))),
+    ]),
+  )
+  return { files, release: fallback, playlist, clip, linkImages }
 }
 
-function scripts() {
-  const shared = ['voiceMemo', 'lightboxPeek', 'contactSheet'].map((name) => {
+export function sharedScripts() {
+  return ['voiceMemo', 'lightboxPeek', 'symbols', 'semanticGrid', 'sidebar', 'contactSheet'].map((name) => {
     const code = stripTypeScriptTypes(read('../../../ui/src/lib/' + name + '.ts'))
       .replace(/^export (?=(?:async )?function\b|class\b|const\b)/gm, '')
+      .replace(/^export \{ isEditableTarget \} from .*$/m, '')
+    if (name === 'symbols')
+      return `const symbolCatalog = (() => {
+      ${code}
+      return { ROW_TINTS, SYMBOL_CATEGORIES, DEFAULT_CHANNEL_SYMBOL_ID, filterSymbols, getSymbol }
+    })()`
+    if (name === 'sidebar')
+      return `const sidebarSizing = (() => {
+      ${code}
+      return { sidebarWidth, clampSidebarWidth, trackSidebarResize }
+    })()`
+    if (name === 'semanticGrid')
+      return `const semanticGrid = (() => {
+      ${code}
+      return { computeGridMetrics, cellRect, computeTerritoryGeometry, computeIslandLabels, islandLabelOpacity,
+        computeAffinityArcs, fitCamera, formatZoomMultiplier, clampCamera, panCamera, zoomAroundPoint,
+        fitTopicCamera, focusCellCamera, findNeighborCell, generateMiniWaveform }
+    })()`
     if (name !== 'contactSheet') return code
     return `const contactSheet = (() => {
       ${code}
       return { sheetPreferences, layoutDays, moveInSheet, sheetAnchor, dayHeaderHeight, minSize, maxSize }
     })()`
   })
+}
+
+function scripts() {
   const scripts = [
     'core.js',
     'rotor.js',
@@ -96,13 +124,17 @@ function scripts() {
     'library.js',
     'contact.js',
     'selection.js',
+    'links.js',
+    'symbols.js',
+    'semantic.js',
+    'sidebar.js',
     'replica.js',
     'scene.js',
     'anatomy.js',
     'projection.js',
     'zone.js',
   ].map(read)
-  return "'use strict';\n" + [read('tab-data.js'), ...shared, ...scripts].join('\n;\n')
+  return "'use strict';\n" + [read('tab-data.js'), ...sharedScripts(), ...scripts].join('\n;\n')
 }
 
 export function home(dir) {
@@ -127,16 +159,30 @@ export function home(dir) {
   inject('mac-command', commandHTML(macInstallCommand))
   inject('mac-source', macScriptSource)
   inject('download-version', fallback.tag)
-  inject('other-downloads', [
-    download('windows', 'Windows', 'x64'),
-    download('linux', 'Linux', 'AppImage'),
-    download('deb', 'Linux', 'Debian'),
-    download('android', 'Android', 'APK'),
-    download('extension', 'Browser', 'Extension'),
-  ].join('\n    '))
-  const styles = ['page', 'anatomy', 'zone', 'window', 'replica', 'tabs', 'workspace', 'library'].map(
-    (name) => read(name + '.css'),
+  inject(
+    'other-downloads',
+    [
+      download('windows', 'Windows', 'x64'),
+      download('linux', 'Linux', 'AppImage'),
+      download('deb', 'Linux', 'Debian'),
+      download('android', 'Android', 'APK'),
+      download('extension', 'Browser', 'Extension'),
+    ].join('\n    '),
   )
+  const styles = [
+    'page',
+    'anatomy',
+    'zone',
+    'window',
+    'replica',
+    'tabs',
+    'workspace',
+    'library',
+    'links',
+    'symbols',
+    'semantic',
+  ].map((name) => read(name + '.css'))
+  styles.push(symbolStyles())
   const molt = asset('.webp', readFileSync(join(base, 'molt.webp')))
   styles.push(':root{--still:url(/assets/crest.webp);--unwound:url(' + molt + ')}')
   styles.unshift(read('../../public/assets/base.css'))
@@ -146,6 +192,8 @@ export function home(dir) {
       ' ',
     ),
   )
+  for (const name of ['Pipette', 'Minus', 'Bookmark', 'GripVertical', 'Globe', 'Monitor'])
+    symbolNames.add(name)
   html = html.replaceAll(/<i data-lucide="([\w-]+)"><\/i>/g, (_, name) => {
     name = name
       .split('-')

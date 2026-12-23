@@ -1,4 +1,4 @@
-function captureDraft({ composer, destination, on, send, focus, uploadType, changed }) {
+function captureDraft({ symbols, composer, destination, on, send, focus, uploadType, changed }) {
   const staged = $('staged'),
     submit = $('composer-form').querySelector('[type=submit]'),
     input = $('composer-file')
@@ -10,9 +10,9 @@ function captureDraft({ composer, destination, on, send, focus, uploadType, chan
   function restore() {
     composer.value = draft.body
     destination.value = key
-    destination.textContent = '#' + key
-    destination.title = 'Change destination (#' + key + ')'
-    destination.setAttribute('aria-label', 'Destination #' + key)
+    destination.innerHTML = symbols.icon(key, 13) + '<span>' + safe(key) + '</span>'
+    destination.title = 'Change destination (' + key + ')'
+    destination.setAttribute('aria-label', 'Destination ' + key)
     draw()
   }
   function update() {

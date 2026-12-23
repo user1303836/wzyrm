@@ -59,10 +59,12 @@
       <aside class="app-side" id="app-side">
        <div class="sb-top">
          <img src="/favicon.svg" alt="" width="20" height="20">
+         <button id="railExpand" class="mini-ic" aria-label="Expand sidebar" title="Expand sidebar"><i data-lucide="chevron-right"></i></button>
          <span>wzyrm</span>
+         <button type="button" class="mini-ic" id="compactSidebar" title="Compact icon rail" aria-label="Compact icon rail"><i data-lucide="chevrons-left"></i></button>
          <button type="button" class="mini-ic" id="sb-theme" title="Switch window theme" aria-label="Switch window theme"><i data-lucide="sun-moon"></i></button>
        </div>
-       <button type="button" class="sb-qf" id="sb-qf-btn">
+       <button type="button" class="sb-qf" id="sb-qf-btn" aria-label="Quick Find" title="Quick Find">
          <i data-lucide="search"></i><span>Quick Find</span><kbd>⌘K</kbd>
        </button>
        <nav class="lenses l-tiles" aria-label="Smart views" id="sb-smart">
@@ -80,21 +82,31 @@
        </div>
        <nav class="sb-nav" aria-label="Channels" id="sb-channels"></nav>
       <div class="sb-foot">
-       <button type="button" class="sb-btn" data-act="shelf"><i data-lucide="archive"></i>Shelf<span class="cnt" id="shelfSize"></span></button>
-       <button type="button" class="sb-btn" data-act="tabdump" aria-haspopup="dialog"><i data-lucide="panels-top-left"></i>Tab Dump<span class="cnt" id="tabCount"></span></button>
+       <button type="button" class="sb-btn" data-act="shelf" title="Shelf" aria-label="Shelf"><i data-lucide="archive"></i><span>Shelf</span><span class="cnt" id="shelfSize"></span></button>
+       <button type="button" class="sb-btn" data-act="tabdump" aria-haspopup="dialog" title="Tab Dump" aria-label="Tab Dump"><i data-lucide="panels-top-left"></i><span>Tab Dump</span><span class="cnt" id="tabCount"></span></button>
       </div>
       </aside>
+      <div id="sidebarResize" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" aria-controls="app-side" tabindex="0"></div>
       <section class="app-center" aria-label="Stash">
        <div class="app-top">
          <button type="button" class="top-btn" id="toggle-sb-btn" aria-controls="app-side" aria-expanded="true" aria-label="Toggle sidebar" title="Toggle sidebar" style="padding:4px 6px"><i data-lucide="panel-left"></i></button>
-         <div class="chan-h" id="chan-heading"><i data-lucide="hash"></i><span>general</span><small id="chan-count">8 items</small></div>
+         <button id="findMobile" aria-label="Quick Find" class="mini-act" data-act="search"><i data-lucide="search"></i></button>
+         <div class="chan-h" id="chan-heading"></div>
          <div class="top-right">
+           <button id="filterPosts" aria-label="Filter" title="Filter" aria-haspopup="menu" aria-expanded="false" class="top-btn"><i data-lucide="filter"></i><span>Filter</span></button>
            <div class="mode-seg" id="layout-seg" role="group" aria-label="Channel layout">
              <button type="button" data-layout="stream" aria-pressed="true"><i data-lucide="list"></i><span>Stream</span></button>
              <button type="button" data-layout="grid" aria-pressed="false"><i data-lucide="layout-grid"></i><span>Grid</span></button>
+             <button type="button" data-layout="list" id="listMode" aria-pressed="false" hidden><i data-lucide="table"></i><span>List</span></button>
+             <button type="button" data-layout="semantic" aria-pressed="false">
+               <svg class="lucide" data-icon="semantic-grid" viewBox="0 0 24 24" aria-hidden="true">
+                 <rect x="3" y="3" width="8" height="6" rx="1"/>
+                 <rect x="14" y="3" width="7" height="10" rx="1"/>
+                 <rect x="3" y="12" width="8" height="9" rx="1"/>
+                 <rect x="14" y="16" width="7" height="5" rx="1"/>
+               </svg><span>Semantic</span>
+             </button>
            </div>
-        <button id="listMode" class="mini-act" aria-label="List" title="List" data-layout="list" aria-pressed="false" hidden><i data-lucide="table"></i></button>
-        <button id="findMobile" aria-label="Quick Find" class="mini-act" data-act="search"><i data-lucide="search"></i></button>
         <button id="moreMobile" class="mini-act" aria-label="More actions" aria-haspopup="menu" aria-expanded="false"><i data-lucide="ellipsis"></i></button>
        </div>
        </div>

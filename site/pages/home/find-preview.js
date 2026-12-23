@@ -1,7 +1,7 @@
 function searchPreview(hit, helpers) {
   if (!hit) return ''
   const { item: o, file: f, channel } = hit
-  if (channel) return `<p class="channel-preview">${icon('Hash')}${safe(channel)}</p>`
+  if (channel) return `<p class="channel-preview">${helpers.symbols.icon(channel)}${safe(channel)}</p>`
   let asset = ''
   if (f) {
     const i = o.files.indexOf(f)
@@ -26,8 +26,8 @@ function searchPreview(hit, helpers) {
       <small>${meta.filter(Boolean).map(safe).join(' · ')}</small></div>
       </div>${strip}`
   }
-  return `<article data-id="${o.id}">${asset}${o.text ? `<p>${helpers.format(o.text)}</p>` : ''}
+  return `<article data-id="${o.id}">${asset}${linkPreview(o.text) || (o.text ? `<p>${helpers.format(o.text)}</p>` : '')}
     ${o.tabs ? `<button data-act="inspectTabs" class="slim-act">${icon('PanelsTopLeft')} ${o.tabs.length} tabs</button>` : ''}
-    <small class="found-source">${icon('Hash')}${safe(o.channel)} · ${safe(longTime(o.created))}</small>
+    <small class="found-source">${helpers.symbols.icon(o.channel, 13)}${safe(o.channel)} · ${safe(longTime(o.created))}</small>
   </article>`
 }

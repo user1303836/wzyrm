@@ -1,6 +1,6 @@
 # wzyrm.com
 
-The interactive homepage (`/`) and documentation (`/docs/`) use Node.js 22.13+ with no npm dependencies. Run the build from a checkout of the repository. The homepage shares the app’s grid, voice memo, preview and icon code in `ui/src/`.
+The interactive homepage (`/`) and documentation (`/docs/`) use Node.js 22.13+ with no npm dependencies. Run the build from a checkout of the repository. The homepage shares the app’s grid layouts, sidebar sizing, channel symbols, theme tints, voice memo and preview code in `ui/src/`.
 
 ## Local preview
 
@@ -19,6 +19,8 @@ Open `http://127.0.0.1:4173/` or `http://127.0.0.1:4173/docs/`. Pass `-- --port 
 Home, info and docs share the navigation in `site/pages/layout.mjs` and the styles in `site/public/assets/base.css`. Edit the guide text in `site/pages/guide.mjs` and its layout in `site/pages/docs.mjs` and `site/public/assets/docs.css`. Keep existing section IDs stable so bookmarks and links from the app still work.
 
 Edit the homepage in `site/pages/home.html` and `site/pages/home/`. Use `/#info`, `/#zone`, `/#download` or `/?channel=sound` to preview a specific view. The build gives scripts and media content-based URLs so they can be cached independently. Visitors’ changes to the demo stay in the current tab.
+
+Open `/?view=everything&layout=semantic` to try the Semantic grid across the sample library. The demo groups posts by keywords and samples colors from thumbnails locally. It runs without a hub or an embedding model. Link cards use saved metadata in `site/pages/home/links.js` and local images, so opening the demo makes no requests to those sites.
 
 To update the sample library, add originals to `site/pages/home/media/` or `chamber/`, reference them in the demo and run `npm --prefix site run previews` with ffmpeg and ffprobe installed. Commit the originals and generated previews together. The normal build uses the committed previews.
 

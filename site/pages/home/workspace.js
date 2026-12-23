@@ -39,7 +39,7 @@ const postTags = (o) => [...new Set([...bodyTags(o.text), ...o.tags])]
 const tagsOf = (o) => postTags(o).concat(o.files.flatMap((f) => f.tags || []))
 const fileKind = (f) =>
   f.type === 'image' || f.type === 'video' ? f.type : f.type === 'audio' ? 'audio' : 'file'
-function workspaceDrawer({ button, photo, fileHTML, saveLink, format }) {
+function workspaceDrawer({ symbols, button, photo, fileHTML, saveLink, format }) {
   const heading = (name, glyph, label, controls = '') => `<header class="drawer-head">
       ${icon(glyph)}<h2>${safe(name)}</h2>${controls}
       ${button('closeDrawer', 'X', 'Close ' + label)}</header>`
@@ -61,7 +61,7 @@ function workspaceDrawer({ button, photo, fileHTML, saveLink, format }) {
         <button type="button" class="add-tag" data-add-tag="${scope}" aria-label="Add tag to ${label.toLowerCase()}">${icon('Plus')}</button></div>`
     const ext = extension(f)
     return `<section class="drawer-part"><h3>Channel &amp; Tags</h3>
-        <div class="insp-shortcuts"><button data-go="#${safe(o.channel)}">${icon('Hash')}${safe(o.channel)}</button>
+        <div class="insp-shortcuts"><button data-go="#${safe(o.channel)}">${symbols.icon(o.channel, 14)}${safe(o.channel)}</button>
         ${ext ? `<button data-ext="${safe(ext)}" title="Find all .${safe(ext)} files across all channels">.${safe(ext)}</button>` : ''}</div>
         ${group(o.tags, 'Post', 'post')}${f ? group(f.tags || [], 'This file', 'file') : ''}</section>`
   }
@@ -117,8 +117,8 @@ function workspaceDrawer({ button, photo, fileHTML, saveLink, format }) {
         <div class="peek-meta"><time title="${safe(longTime(o.created))}">${safe(o.day)} · ${safe(o.time)}</time>
         <button data-jump="${o.id}" aria-label="Jump to item in channel" title="Jump to item in channel">${icon('ArrowUpRight')}</button>
         ${pins ? button('pin', 'PinOff', 'Unpin item') : button('shelve', o.shelf ? 'Check' : 'Archive', o.shelf ? 'Remove from shelf' : 'Keep on Shelf', o.shelf)}</div>
-        ${pins ? '' : `<button data-go="#${safe(o.channel)}" class="peek-channel">#${safe(o.channel)}</button>`}
-        ${o.text ? `<p>${format(o.text)}</p>` : ''}
+        ${pins ? '' : `<button data-go="#${safe(o.channel)}" class="peek-channel">${symbols.icon(o.channel, 13)}${safe(o.channel)}</button>`}
+        ${linkPreview(o.text) || (o.text ? `<p>${format(o.text)}</p>` : '')}
         ${o.files.some((f) => ['image', 'video'].includes(f.type)) ? `<div class="peek-pictures">${o.files.map(photo).join('')}</div>` : ''}
         ${o.files.map((f, i) => (['image', 'video'].includes(f.type) ? '' : fileHTML(f, i))).join('')}
       </article>`

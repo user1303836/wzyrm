@@ -9,7 +9,6 @@ replica = (() => {
     dialog = $('panel')
   const drawer = $('workspaceDrawer'),
     popup = $('popup')
-  const drawers = workspaceDrawer({ button, photo, fileHTML, saveLink, format })
   let pane,
     drawerTrigger,
     quietReturn,
@@ -19,9 +18,24 @@ replica = (() => {
   let lastPin = 0,
     activeAttachment,
     dayFilter = '',
-    deviceFilter = ''
+    deviceFilter = '',
+    typeFilter = 'all'
+  const modes = new Map()
   const signal = new AbortController()
   const on = (el, type, fn, opts) => el.addEventListener(type, fn, { ...opts, signal: signal.signal })
+  const symbols = channelSymbols({
+    frame,
+    on,
+    popup,
+    pop,
+    closePopup,
+    channels: () => channels,
+    change: () => {
+      $('clearDemo').hidden = false
+    },
+  })
+  const sideSize = resizeSidebar({ frame, side, on })
+  const drawers = workspaceDrawer({ button, photo, fileHTML, saveLink, format, symbols })
   const picked = new Set()
   const selection = workspaceSelection({
     frame,
@@ -51,6 +65,7 @@ replica = (() => {
   const defaults = ['general', 'sound', 'references', 'notes']
   const lenses = {
     everything: 'Everything',
+    devices: 'From devices',
     media: 'Media',
     links: 'Links',
     files: 'Files',
@@ -89,7 +104,7 @@ replica = (() => {
       entry.text = tabTitle(tabs.length)
       items = [entry, ...items.filter((o) => o !== entry)]
       $('clearDemo').hidden = false
-      go(channel(entry.channel))
+      go(channel(entry.channel), 'stream')
       return rowFor(entry.id).querySelector('.tab-bundle')
     },
     extract(o, tabs, to) {
@@ -102,7 +117,7 @@ replica = (() => {
       if (note === tabTitle(previous.length)) o.text = tabTitle(o.tabs.length)
       items.unshift(...moved)
       render()
-      say(moved.length + (moved.length === 1 ? ' tab' : ' tabs') + ' to #' + to, 'Undo', () => {
+      say(moved.length + (moved.length === 1 ? ' tab' : ' tabs') + ' to ' + to, 'Undo', () => {
         if (!items.includes(o)) return
         items = items.filter((it) => !moved.includes(it))
         o.tabs = previous
@@ -130,6 +145,7 @@ replica = (() => {
   const serialise = (entry) =>
     [
       entry.text,
+      linkSearch(entry.text),
       entry.text === book.clip.url ? book.clip.title + ' ' + book.clip.creator + ' youtube' : '',
       entry.channel,
       entry.device,
@@ -145,6 +161,7 @@ replica = (() => {
   const entries = (view, apply = false) =>
     items.filter((o) => {
       if (apply && dayFilter && !dateMatches(o, dayFilter)) return false
+      if (apply && !matchesFilter(o)) return false
       if (view === 'devices') return !deviceFilter || o.device === deviceFilter
       if (view.startsWith('#')) return channel(o.channel) === view
       if (view.startsWith('!')) return tagsOf(o).some((t) => t.toLowerCase() === view.slice(1).toLowerCase())
@@ -170,7 +187,8 @@ replica = (() => {
     entries(which)
       .filter((o) => o.pinned)
       .sort((a, b) => b.pinOrder - a.pinOrder || b.created - a.created)
-  const modalLayers = '.app-side,.app-center,#tabWorkspace,.app-rail,.app-status,.workspace-drawer,#exitQuiet'
+  const modalLayers =
+    '.app-side,#sidebarResize,.app-center,#tabWorkspace,.app-rail,.app-status,.workspace-drawer,#exitQuiet'
   const isEditing = (el) => el.matches('input,textarea,select,[contenteditable=true]')
   const safeFocus = (el) => el?.focus({ preventScroll: true })
   const inView = (el, parent) => {
@@ -191,8 +209,10 @@ replica = (() => {
     pinnedTop = feed.scrollTop
   }
   const sheet = createSheet({ feed, on, fileAt, lookup: (id) => lookup(id) })
+  const semantic = createSemanticGrid({ feed, on, select, showEntry, info, selection, format, fileHTML })
   const keepEnd = new ResizeObserver(() => {
     sheet.resize()
+    semantic.resize()
     pinEnd()
   })
   on(
@@ -291,16 +311,22 @@ replica = (() => {
   function initialise(params) {
     dump.reset()
     sheet.reset()
+    semantic.reset()
+    modes.clear()
+    symbols.reset()
+    sideSize.reset()
     channels = defaults.slice()
     const initialChannel = params?.get('channel')
-    which =
-      params?.get('view') === 'media'
-        ? 'media'
-        : defaults.includes(initialChannel)
-          ? channel(initialChannel)
-          : '#general'
-    layout = which === 'media' || params?.get('layout') === 'grid' ? 'grid' : 'stream'
+    const initialView = params?.get('view')
+    which = Object.hasOwn(lenses, initialView)
+      ? initialView
+      : channel(defaults.includes(initialChannel) ? initialChannel : 'general')
+    const requested = params?.get('layout')
+    layout = viewModes().includes(requested) ? requested : defaultMode()
+    modes.set(which, layout)
     items = [
+      add('notes', 'Today', '10:34 PM', 'Mac mini', previewLinks.kache),
+      add('references', 'Today', '10:30 PM', 'Studio', previewLinks.geohot),
       add('sound', 'Today', '10:25 PM', 'Studio', '', [files['Grace Under Maximal Pressure.mp3']]),
       add('sound', 'Today', '10:24 PM', 'Studio', book.clip.url),
       add('general', 'Today', '10:22 PM', 'Mac mini', 'THE DAWN OF LIQUID SOFTWARE', [
@@ -317,6 +343,8 @@ replica = (() => {
         [samples[0]],
         true,
       ),
+      add('general', 'Today', '9:44 PM', 'Phone', '', [files['stop-trading.png']]),
+      add('references', 'Today', '9:42 PM', 'Phone', previewLinks.flip),
       add('references', 'Today', '9:40 PM', 'Phone', '', [files['edges.png']]),
       add(
         'notes',
@@ -327,6 +355,8 @@ replica = (() => {
 Jev makes the decisions, an LLM does the writing, and a little program ties it together.
 Jev makes the decisions, an LLM does the writing, and a little program ties it together.bro wtf is JEV`,
       ),
+      add('sound', 'Today', '9:21 PM', 'Studio', '', [files['the-final-experiment.png']]),
+      add('notes', 'Today', '9:14 PM', 'Mac mini', previewLinks.deepseek),
       add('notes', 'Today', '9:06 PM', 'Phone', '', [files['houseplant.png']]),
       add(
         'general',
@@ -351,7 +381,9 @@ Jev makes the decisions, an LLM does the writing, and a little program ties it t
         'She wanted to know where I had bought her. "The Final Fucking Kpop Concert. Ever."',
         [files['ever.png']],
       ),
+      add('references', 'Today', '8:43 PM', 'Mac mini', '', [files['swarm-scaling-law.jpg']]),
       add('references', 'Today', '8:41 PM', 'Phone', '', [files['HZUTOBhakAArqKD.jpeg']]),
+      add('sound', 'Today', '8:29 PM', 'Phone', '', [files['Screen_Recording_20261216_173316_YouTube.mp4']]),
       add('notes', 'Today', '8:16 PM', 'Mac mini', 'burnign money', [
         files['grimshot-2026-03-03T100828367809175.png'],
       ]),
@@ -365,6 +397,7 @@ Jev makes the decisions, an LLM does the writing, and a little program ties it t
         "think about it because kumi has full read access to your ableton project, so it doesn't necessarily need to modify/write to ableton directly.",
         [files['stab-twirly.png']],
       ),
+      add('general', 'Today', '7:13 PM', 'Phone', '', [files['2135418898929561601_1.mp4']]),
       add('general', 'Today', '7:02 PM', 'Mac mini', '', [files['Vnav358Y.mp4']]),
       add('general', 'Today', '6:51 PM', 'Phone', '', [files['gg.webp']]),
       add('general', 'Today', '6:44 PM', 'Phone', '', [files['maquette.png'], files['traffic-cones.png']]),
@@ -378,6 +411,7 @@ Jev makes the decisions, an LLM does the writing, and a little program ties it t
         true,
         true,
       ),
+      add('notes', 'Today', '5:39 PM', 'Phone', '', [files['just-make-the-computer-better.png']]),
       add('notes', 'Today', '5:06 PM', 'Phone', '', [files['HLW8onDXIAA18XR.jpeg']]),
       add(
         'notes',
@@ -394,9 +428,13 @@ Jev makes the decisions, an LLM does the writing, and a little program ties it t
       add('references', 'Today', '4:43 PM', 'Phone', '', [files['iterating.png']]),
       add('sound', 'Today', '4:31 PM', 'Phone', '', [files['merch-booth.png']]),
       add('sound', 'Today', '4:09 PM', 'Studio', samples[1].artistPage, [samples[1]]),
+      add('notes', 'Today', '3:45 PM', 'Mac mini', '', [files['security-settings.png']]),
       add('references', 'Today', '3:21 PM', 'Studio', '', [files['thru-5.png']]),
       add('notes', 'Today', '3:16 PM', 'Studio', samples[3].artistPage, [samples[3]]),
       add('sound', 'Today', '2:52 PM', 'Studio', 'https://www.youtube.com/watch?v=OrCOflk2QmQ'),
+      add('references', 'Today', '2:44 PM', 'Phone', '', [
+        files['Screen_Recording_20261208_102934_YouTube.mp4'],
+      ]),
       add('sound', 'Today', '2:38 PM', 'Phone', '', [files['eurorack-schudder-1.jpg']]),
       add('references', 'Today', '1:51 PM', 'Phone', '', [files['belllyian-kmlsmira.mp4']]),
       add('notes', 'Today', '1:37 PM', 'Phone', 'D minor in the air conditioning again.'),
@@ -469,6 +507,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       add('general', 'Monday', '9:22 AM', 'Phone', '7th & 7th. No crossing signal. #field'),
     ]
     dayFilter = deviceFilter = ''
+    typeFilter = 'all'
     active = activeAttachment = pane = quietReturn = null
     lastPin = 0
     for (const o of items) for (const f of o.files) f.tags = []
@@ -657,10 +696,14 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     if (!o.files.length && o.text === book.clip.url)
       return `<article class="msg grid-cell grid-clip ${o.id === active ? 'selected' : ''}" tabindex="-1" data-id="${o.id}">${videoLink()}
       <button class="quick-info" data-act="info" title="Inspector" aria-label="Inspect ${safe(book.clip.title)}">${icon('Info')}</button></article>`
+    if (!o.files.length && linkMetadata.has(o.text))
+      return `<article class="msg grid-cell grid-link" tabindex="-1" data-id="${o.id}">${linkPreview(o.text)}
+        <button class="quick-info" data-act="info" aria-label="Inspect link" title="Inspector">${icon('Info')}</button></article>`
     if (!o.files.length) return message(o)
     return o.files
       .map((f, i) => {
         if (which === 'media' && !visual(f)) return ''
+        if (['audio', 'image', 'video', 'file'].includes(typeFilter) && typeFilter !== f.type) return ''
         if (
           which.startsWith('!') &&
           !postTags(o).includes(which.slice(1)) &&
@@ -772,11 +815,13 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       '</time><i class="arrow"></i>' +
       (which.startsWith('#')
         ? '<span class="source">' + safe(source) + '</span>'
-        : '<button class="source" data-go="' + safe(source) + '">' + safe(source) + '</button>') +
+        : `<button class="source" data-go="${safe(source)}">${symbols.icon(o.channel, 13)}${safe(o.channel)}</button>`) +
       '<div class="act-group">' +
       acts +
       '</div></div>' +
-      (o.text === book.clip.url ? videoLink() : o.text ? '<p>' + format(o.text) + '</p>' : '') +
+      (o.text === book.clip.url
+        ? videoLink()
+        : linkPreview(o.text) || (o.text ? '<p>' + format(o.text) + '</p>' : '')) +
       (o.tags.length
         ? '<div class="feed-tags">' +
           o.tags
@@ -796,6 +841,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     let html = '',
       last = ''
     if (inLibrary()) html = library.render(view, which === 'audio')
+    else if (layout === 'semantic') html = semantic.render(view, which)
     else
       for (const o of isStream() ? view.slice().reverse() : view) {
         if (o.day !== last) {
@@ -820,51 +866,12 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       : layout === 'grid'
         ? all('.msg', feed).length
         : view.length
-    $('chan-heading').innerHTML =
-      icon(
-        which.startsWith('#')
-          ? 'Hash'
-          : which === 'media'
-            ? 'Images'
-            : which === 'audio'
-              ? 'AudioLines'
-              : which === 'pinned'
-                ? 'Pin'
-                : which === 'links'
-                  ? 'Link2'
-                  : which === 'files'
-                    ? 'Files'
-                    : 'Layers',
-      ) +
-      '<span>' +
-      safe(
-        lenses[which] ||
-          (which === 'devices'
-            ? 'From devices'
-            : which.startsWith('!')
-              ? '#' + which.slice(1)
-              : which.slice(1)),
-      ) +
-      '</span><small id="chan-count">' +
-      count +
-      (inLibrary() ? ' file' : ' item') +
-      (count === 1 ? '' : 's') +
-      '</small>'
+    const title = lenses[which] || (which.startsWith('!') ? '#' : '') + which.slice(1)
+    const glyph = which.startsWith('#') ? symbols.icon(title, 15) : ''
+    $('chan-heading').innerHTML = `${glyph}<span title="${safe(title)}">${safe(title)}</span>
+      <small id="chan-count" title="${inLibrary() ? 'Matching files' : 'Total posts'}">${count}</small>`
     $('sb-channels').innerHTML = channels
-      .map(
-        (ch, i) =>
-          '<button type="button" class="sb-btn" data-channel="' +
-          i +
-          '" aria-pressed="' +
-          (which === channel(ch)) +
-          '">' +
-          icon('Hash') +
-          '<span>' +
-          safe(ch) +
-          '</span><span class="cnt">' +
-          entries(channel(ch)).length +
-          '</span></button>',
-      )
+      .map((ch, i) => symbols.row(ch, i, which === channel(ch), entries(channel(ch)).length))
       .join('')
     for (const el of all('[data-view]', frame)) {
       const id = el.dataset.view
@@ -875,7 +882,8 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     }
     for (const el of all('[data-layout]', frame)) {
       el.setAttribute('aria-pressed', el.dataset.layout === layout)
-      el.setAttribute('aria-label', { stream: 'Stream', grid: 'Grid', list: 'List' }[el.dataset.layout])
+      el.title = el.textContent.trim()
+      el.setAttribute('aria-label', el.title)
     }
     syncRail()
     if (active) rowFor(active)?.classList.add('selected')
@@ -887,6 +895,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     $('demoStats').textContent = 'Local · ' + sizeOf(total)
     renderScope()
     sheet.mount()
+    semantic.mount()
     refreshSelection()
     if (pane?.kind === 'pinned' || pane?.kind === 'around') drawPane(true)
     if (restore) restore()
@@ -911,7 +920,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       el.setAttribute('aria-pressed', String(pressed))
       if (id === 'pinned')
         el.dataset.tip = which.startsWith('#')
-          ? 'Pinned in ' + which + ' (' + channelPins().length + ')'
+          ? 'Pinned in ' + which.slice(1) + ' (' + channelPins().length + ')'
           : 'Pinned items'
       el.title = el.dataset.tip
       if (['pinned', 'inspector'].includes(id)) el.setAttribute('aria-controls', 'workspaceDrawer')
@@ -921,6 +930,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     const smallSide = narrow || (!!pane && bezel.clientWidth <= 823)
     const floating = smallSide && !!show
     frame.classList.toggle('side-visible', floating)
+    sideSize.enable(!smallSide && !collapsed && !quiet)
     $('dismissSidebar').hidden = !floating
     frame.classList.toggle('collapsed', !smallSide && collapsed)
     frame.classList.toggle('quiet', quiet)
@@ -990,6 +1000,13 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     savedFocus = null
     return true
   }
+  function viewModes() {
+    if (which === 'audio') return ['stream']
+    return which === 'files' ? ['stream', 'grid', 'list', 'semantic'] : ['stream', 'grid', 'semantic']
+  }
+  function defaultMode() {
+    return modes.get(which) || (which === 'media' ? 'grid' : which === 'files' ? 'list' : 'stream')
+  }
   function go(view, mode) {
     dump.back(false)
     closePopup()
@@ -1000,14 +1017,16 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     library.reset()
     clearSelection()
     which = view
-    layout = mode || (view === 'media' ? 'grid' : view === 'files' ? 'list' : 'stream')
+    layout = mode || defaultMode()
     active = activeAttachment = null
     dayFilter = deviceFilter = ''
+    typeFilter = 'all'
     render(true)
     capture.select(composerChannel())
   }
   function switchLayout(mode) {
-    if (mode === layout) return
+    if (mode === layout || !viewModes().includes(mode)) return
+    modes.set(which, mode)
     const focusedRow = feed.contains(document.activeElement)
     const target = rowFor(active)
     const latest = atEnd()
@@ -1086,6 +1105,61 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     },
     { capture: true },
   )
+  const filters = {
+    all: ['All', 'Layers'],
+    image: ['Image', 'Image'],
+    video: ['Video', 'Video'],
+    audio: ['Audio', 'Music'],
+    link: ['Link', 'Link'],
+    file: ['File', 'File'],
+    tabs: ['Dumps', 'PanelsTopLeft'],
+    note: ['Note', 'FileText'],
+  }
+  function matchesFilter(o) {
+    if (typeFilter === 'all') return true
+    if (typeFilter === 'note') return !!o.text && !o.files.length && !o.tabs
+    if (typeFilter === 'link') return !!hyperlinks(o.text).length
+    if (typeFilter === 'tabs') return !!o.tabs
+    return o.files.some((f) => f.type === typeFilter)
+  }
+  function applyType(type) {
+    closePopup(true)
+    typeFilter = type
+    active = activeAttachment = null
+    render(true)
+  }
+  const filterButton = $('filterPosts')
+  filterButton.onclick = () => {
+    if (inLibrary()) return showCalendar(filterButton)
+    if (popup.dataset.kind === 'filter') return closePopup(true)
+    const choices = Object.entries(filters).filter(
+      ([type]) =>
+        type === 'all' ||
+        (which !== 'media' && which !== 'files') ||
+        ['image', 'video'].includes(type) ||
+        (which === 'files' && ['audio', 'file'].includes(type)),
+    )
+    const options = choices
+      .map(
+        ([type, [label, glyph]]) =>
+          `<button data-post-type="${type}" role="menuitemradio" aria-checked="${type === typeFilter}">
+        ${icon(glyph)}${label}${type === typeFilter ? icon('Check') : ''}</button>`,
+      )
+      .join('')
+    pop(
+      'filter',
+      filterButton,
+      options + `<button data-act="date" role="menuitem">${icon('Calendar')}Date…</button>`,
+    )
+    popup.setAttribute('aria-label', 'Filter')
+    popup.style.right = 'auto'
+    popup.style.left =
+      clamp(
+        filterButton.offsetLeft + filterButton.offsetParent.offsetLeft,
+        6,
+        frame.clientWidth - popup.offsetWidth - 6,
+      ) + 'px'
+  }
   function dateMatches(o, filter) {
     const day = calendarKey(o.created)
     return (!filter.from || day >= filter.from) && (!filter.to || day <= filter.to)
@@ -1096,22 +1170,29 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     active = activeAttachment = null
     render(true)
   }
-  function showCalendar() {
+  function showCalendar(trigger) {
     if (popup.dataset.kind === 'date') return closePopup()
     const control =
-      bezel.clientWidth <= 452 ? $('moreMobile') : frame.querySelector('.app-rail [data-rail=date]')
+      trigger ||
+      (bezel.clientWidth <= 452 ? $('moreMobile') : frame.querySelector('.app-rail [data-rail=date]'))
     pop('date', control, '<div id="calendar"></div>', 'dialog')
     setupCalendar($('calendar'), entries(which), dayFilter, applyDate)
   }
   function renderScope() {
     const wrap = $('scopeBar')
     $('listMode').hidden = which !== 'files'
+    filterButton.setAttribute('aria-haspopup', inLibrary() ? 'dialog' : 'menu')
+    filterButton.title = inLibrary() ? 'Filter by date' : 'Filter'
+    filterButton.classList.toggle('active', typeFilter !== 'all' || !!dayFilter)
     const devices = which === 'devices'
     const device = devices
       ? `<select aria-label="From devices" id="devicesFilter"><option value="">All devices</option>${[...new Set(items.map((o) => o.device))].map((d) => `<option ${deviceFilter === d ? 'selected' : ''}>${safe(d)}</option>`).join('')}</select>`
       : ''
     wrap.innerHTML =
       device +
+      (typeFilter === 'all'
+        ? ''
+        : `<button data-post-type="all" aria-label="Clear type filter">${icon(filters[typeFilter][1])}${filters[typeFilter][0]}${icon('X')}</button>`) +
       (dayFilter
         ? `<button data-act="clearDate">${icon('Calendar')}${safe(dayFilter.label)}${icon('X')}</button>`
         : '')
@@ -1122,7 +1203,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
         deviceFilter = e.target.value
         render(true)
       }
-    $('layout-seg').hidden = ['audio', 'devices'].includes(which)
+    $('layout-seg').hidden = which === 'audio'
   }
   function galleryFor(o) {
     const group = visible()
@@ -1149,7 +1230,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
   }
   function showMatch() {
     const preview = $('quickPreview')
-    preview.innerHTML = searchPreview(found[focused], { photo, fileHTML, format })
+    preview.innerHTML = searchPreview(found[focused], { photo, fileHTML, format, symbols })
     preview.scrollTop = 0
     const thumb = preview.querySelector('[data-preview-index][aria-pressed=true]')
     if (thumb) thumb.parentElement.scrollLeft = thumb.offsetLeft - thumb.parentElement.offsetLeft - 4
@@ -1188,10 +1269,10 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     const fig =
       f?.preview || f?.type === 'image'
         ? `<img alt="" src="${f.preview || f.src}">`
-        : icon(
-            ch
-              ? 'Hash'
-              : o.tabs
+        : ch
+          ? symbols.icon(ch)
+          : icon(
+              o.tabs
                 ? 'PanelsTopLeft'
                 : f?.type === 'video'
                   ? 'Play'
@@ -1202,11 +1283,11 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
                       : hyperlinks(o.text).length
                         ? 'Link'
                         : 'StickyNote',
-          )
-    const label = ch ? channel(ch) : grid && f ? f.name : o.text || f?.name || 'Item'
+            )
+    const label = ch || (grid && f ? f.name : linkMetadata.get(o.text)?.title || o.text || f?.name || 'Item')
     const desc = ch
       ? 'Channel'
-      : [channel(o.channel), f?.name, ...o.files.filter((file) => file !== f).map((file) => file.name)]
+      : [o.channel, f?.name, ...o.files.filter((file) => file !== f).map((file) => file.name)]
           .filter(Boolean)
           .join(' / ')
     const fileInfo = f ? `data-id="${o.id}" data-file="${o.files.indexOf(f)}" draggable="true"` : ''
@@ -1327,14 +1408,14 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     const input = $('query')
     input.value = str
     input.oninput = find
-    input.placeholder = scope ? 'Find in #' + scope : 'Find anything'
+    input.placeholder = scope ? 'Find in ' + scope : 'Find anything'
     input.setAttribute('role', 'combobox')
     input.setAttribute('aria-expanded', 'true')
     input.setAttribute('aria-controls', 'matches')
     if (scope) {
       input.insertAdjacentHTML(
         'beforebegin',
-        `<button aria-label="Remove channel scope" id="removeScope"><span>In #${safe(scope)}</span>${icon('X')}</button>`,
+        `<button aria-label="Remove channel scope" id="removeScope"><span>In ${safe(scope)}</span>${icon('X')}</button>`,
       )
       $('removeScope').onclick = clearScope
     }
@@ -1397,7 +1478,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       kind === 'inspector'
         ? 'Item inspector'
         : kind === 'pinned'
-          ? 'Pinned items in ' + which
+          ? 'Pinned items in ' + which.slice(1)
           : 'Saved around this time',
     )
     drawer.innerHTML =
@@ -1611,6 +1692,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
           ['Quick Find', mod + ' + K'],
           ['Find in channel', mod + ' + F'],
           ['Inspector', 'I'],
+          ['Switch view', mod + ' + Shift + G'],
           ['Pinned', mod + ' + Shift + P'],
           ['Toggle sidebar', mod + ' + \\'],
           ['Quiet mode', mod + ' + Shift + .'],
@@ -1618,7 +1700,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
         ]),
       )
     },
-    date: () => showCalendar(),
+    date: () => showCalendar(popup.dataset.kind === 'filter' ? filterButton : null),
     ...selection.actions,
     shelf: () => {
       dump.back(false)
@@ -1742,6 +1824,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     else if (d.view) go(d.view)
     else if (d.go) go(d.go)
     else if (d.layout) switchLayout(d.layout)
+    else if (d.postType) applyType(d.postType)
     else if (d.jump) showEntry(lookup(d.jump))
     else if (d.tag || d.navTag) go('!' + (d.navTag || d.tag.slice(1)))
     else if (d.ext) search('ext:' + d.ext)
@@ -1800,19 +1883,15 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     clearSelection()
     render()
     if (added.some((o) => o.files[0].type === 'image')) sculpture?.setArt(pics())
-    say(
-      'Added ' + added.length + (added.length === 1 ? ' item to ' : ' items to ') + channel(ch),
-      'Undo',
-      () => {
-        for (const post of added)
-          if (items.includes(post)) {
-            if (pane?.id === post.id) closeDrawer()
-            forget(post)
-          }
-        render()
-        sculpture?.setArt(pics())
-      },
-    )
+    say('Added ' + added.length + (added.length === 1 ? ' item to ' : ' items to ') + ch, 'Undo', () => {
+      for (const post of added)
+        if (items.includes(post)) {
+          if (pane?.id === post.id) closeDrawer()
+          forget(post)
+        }
+      render()
+      sculpture?.setArt(pics())
+    })
   }
   let dragFiles = [],
     dropTarget
@@ -1925,7 +2004,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
           pinEnd()
         } else if (row) feed.scrollTop = 0
       } else {
-        say('Saved to ' + channel(ch), 'Jump', () => showEntry(item))
+        say('Saved to ' + ch, 'Jump', () => showEntry(item))
       }
     }
     const single = uploads.find((f) => f.type === 'audio')
@@ -1950,6 +2029,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       )
   }
   const library = createLibrary({
+    symbols,
     feed,
     on,
     photo,
@@ -1961,6 +2041,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     focusFile: (o, f) => select(o, f, true),
   })
   const capture = captureDraft({
+    symbols,
     composer,
     destination,
     on,
@@ -1972,6 +2053,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     send: (list, text, split, ch) => save(list, text, false, '', split, ch),
   })
   const tools = captureTools({
+    symbols,
     on,
     frame,
     popup,
@@ -2026,7 +2108,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       document.body.classList.add('loading-music')
       return
     }
-    $('dropLabel').textContent = 'Save to #' + destination.value
+    $('dropLabel').textContent = 'Save to ' + destination.value
     $('drop').hidden = false
   })
   on(document, 'dragover', (e) => {
@@ -2056,7 +2138,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     $('drop').hidden = true
     document.body.classList.remove('hungry', 'loading-music')
   }
-  on(document, 'dragleave', () => {
+  on(document, 'dragleave', (e) => {
     if ((!dragFiles.length && --dragLevel <= 0) || !e.relatedTarget) hideDrop()
   })
   function endFeed() {
@@ -2389,9 +2471,8 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
         ? {
             p: pinned,
             g: () => {
-              const modes = which === 'files' ? ['stream', 'grid', 'list'] : ['stream', 'grid']
-              if (!['audio', 'devices'].includes(which))
-                switchLayout(modes[(modes.indexOf(layout) + 1) % modes.length])
+              const available = viewModes()
+              switchLayout(available[(available.indexOf(layout) + 1) % available.length])
             },
             '.': toggleQuiet,
             '>': toggleQuiet,
@@ -2405,6 +2486,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
         return true
       }
     }
+    if (e.target === $('sidebarResize')) return true
     if (e.target.id === 'inspector-note-input') {
       if (e.key === 'Escape') {
         e.preventDefault()
@@ -2431,6 +2513,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       sidebar(false)
       return true
     }
+    if (layout === 'semantic' && !pane && semantic.keydown(e)) return true
     if (e.target.matches('input,textarea,select')) {
       if (e.key === 'Escape') e.target.blur()
       return true
@@ -2516,7 +2599,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     getMedia: media,
     channelOf(file) {
       const entry = entryFor(file)
-      return entry ? channel(entry.channel) : ''
+      return entry?.channel || ''
     },
     showFile(file) {
       const entry = entryFor(file)

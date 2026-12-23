@@ -18,7 +18,7 @@ function browserWindow({
     dragged = []
   const options = (selected) =>
     channels()
-      .map((ch) => `<option value="${safe(ch)}" ${ch === selected ? 'selected' : ''}>#${safe(ch)}</option>`)
+      .map((ch) => `<option value="${safe(ch)}" ${ch === selected ? 'selected' : ''}>${safe(ch)}</option>`)
       .join('')
   const mark = (t) => favicon(t, 'tab-icon')
   function fan(pages = TABS_24, previous) {

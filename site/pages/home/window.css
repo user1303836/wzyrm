@@ -56,8 +56,10 @@
   height: 20px;
   border-radius: 5px;
 }
-.sb-top .mini-ic {
+.sb-top #compactSidebar, #compactSidebar[hidden] + #sb-theme {
   margin-left: auto;
+}
+.sb-top .mini-ic {
   width: 24px;
   height: 24px;
   border-radius: 6px;
@@ -327,7 +329,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
+  height: 22px;
+  padding: 3px 7px;
   border-radius: 5px;
   font-size: 11.5px;
   color: var(--sec);
@@ -562,7 +565,7 @@
   color: var(--sec);
   border: 1px solid var(--stroke);
 }
-.comp-chan-wrap svg {
+.comp-chan-wrap > svg {
   position: absolute;
   right: 6px;
   width: 12px;

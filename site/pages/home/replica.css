@@ -721,9 +721,6 @@ select option {
   .l-tiles .lens-name {
     font-size: 11px;
   }
-  .mode-seg button span {
-    display: none;
-  }
   .mode-seg button {
     padding: 4px 6px;
   }
@@ -777,7 +774,6 @@ select option {
     grid-template-columns: 0 minmax(0, 1fr) 0 0;
   }
   .app-rail,
-  .chan-h small,
   .comp-chan-wrap {
     display: none;
   }
