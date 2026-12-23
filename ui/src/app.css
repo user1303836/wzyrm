@@ -528,6 +528,21 @@ body,
   overflow: hidden;
 }
 
+.app-viewport {
+  height: 100%;
+  height: 100dvh;
+}
+
+.app-viewport, [data-wzyrm-part="lightbox"], [data-wzyrm-part="rail"][role="dialog"] {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+[data-pair-landing] {
+  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+           max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+}
+[data-pair-landing] input { min-width: 0; }
+
 :where([data-wzyrm-part="header"] h1, [data-wzyrm-part="modal"] :is(h1, h2, h3), [data-wzyrm-part="reader"] :is(h1, h2, h3)) {
   font-family: var(--font-heading);
 }
@@ -800,6 +815,13 @@ kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
 }
 
 @media (pointer: coarse) {
+  /* Avoid focus zoom without disabling pinch zoom. */
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), textarea, select {
+    font-size: 16px !important;
+  }
+  [data-pair-landing] :is(input, button) { min-height: 44px; }
+  [data-staged-file] button { min-width: 24px; min-height: 24px; }
+
   :is([data-wzyrm-part="attachment-sheet"] .tiles, [data-wzyrm-part="recent"] .actions,
       [data-wzyrm-part="incoming"] .actions) button:not(.drag):enabled {
     transition: background-color 80ms ease-out;

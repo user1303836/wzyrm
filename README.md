@@ -50,7 +50,7 @@ No account, no telemetry. By default your files live in `~/.wzyrm/blobs/` and yo
 
 ## One library across devices
 
-Choose **Add a device** to pair [Android](./mobile/android/) or another computer. Use local Wi-Fi at home or Tailscale when you’re out. Keep the computer hosting your library awake.
+Choose **Add a device** to pair an iPhone, [Android](./mobile/android/) or another computer. Use local Wi-Fi at home or **Anywhere** over Tailscale. The built-in connection works without a separate Tailscale app on the host. Keep that computer awake. [Phone setup and troubleshooting](./docs/GETTING_STARTED.md#2-add-your-phone--other-computers-tailscale-local-wi-fi--6-digit-pairing)
 
 [Encrypted backups](./docs/GETTING_STARTED.md#encrypted-backups) can go to a drive, a NAS, Google Drive, Dropbox or OneDrive. Save the recovery key separately.
 

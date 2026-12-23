@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/user1303836/wzyrm/internal/config"
@@ -44,6 +45,15 @@ func TestFriendlyFileTypeMapping(t *testing.T) {
 	for _, tc := range cases {
 		if got := FriendlyFileType(tc.ext, tc.mime); got != tc.want {
 			t.Errorf("FriendlyFileType(%q, %q) = %q, want %q", tc.ext, tc.mime, got, tc.want)
+		}
+	}
+}
+
+func TestPhonePhotoMetadataWithoutDecoder(t *testing.T) {
+	for _, ext := range []string{"heic", "heif"} {
+		meta := buildImageMetadata(ext, "image/"+ext, "", nil)
+		if meta["format"] != strings.ToUpper(ext) || meta["friendly_type"] != strings.ToUpper(ext)+" Image" {
+			t.Fatalf("missing phone image information: %+v", meta)
 		}
 	}
 }

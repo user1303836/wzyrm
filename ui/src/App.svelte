@@ -2,7 +2,7 @@
   import { preserveSuffix } from './lib/filename';
   import { articleSource, copyableText } from './lib/article';
   import PairingCode from './components/PairingCode.svelte';
-  import { mergeDiscoveredHubs, pairingArrival } from './lib/pairing';
+  import { isPairingRoute, mergeDiscoveredHubs, pairingArrival } from './lib/pairing';
   import { onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { autofocus, escape, focusNearest, focusPanel, gridNeighbor, navigationKey, overlayDrag, restoreFocus, showDialog } from './lib/focus';
@@ -308,9 +308,7 @@
   const windowMode =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('mode') : null;
   const auxiliaryWindow = ['quick-capture', 'quick-find', 'float', 'shelf'].includes(windowMode ?? '');
-  const isPairRoute =
-    typeof window !== 'undefined' &&
-    (window.location.pathname === '/pair' || window.location.pathname === '/pair/');
+  const isPairRoute = typeof window !== 'undefined' && isPairingRoute(window.location);
 
   const inTauri = isTauri();
   const tauriMac = isTauriMacOS();
@@ -746,9 +744,7 @@
   let panels = $state.raw<typeof import('./components/panels')>();
   let loadingPanels = false;
   const panelRequested = $derived(
-    isPairRoute ||
-      browserNeedsPairing ||
-      trashOpen ||
+    trashOpen ||
       !!pendingMergeChannels ||
       settingsOpen ||
       addDeviceOpen ||
@@ -3439,7 +3435,18 @@
       if (typeof statusInfo.hub?.auto_tag_vocabulary_only === 'boolean') {
         autoTagVocabularyOnly = statusInfo.hub.auto_tag_vocabulary_only;
       }
-    } catch {}
+    } catch (error) {
+      if (revision === connectionRevision && hub === getEffectiveHubUrl()) checkBrowserSession(error, hub);
+    }
+  }
+
+  function checkBrowserSession(error: unknown, hub: string) {
+    if (inTauri || isPairRoute || !(error instanceof HttpError) || error.status !== 401) return;
+    if (isLoopbackHub(hub) && error.data?.error !== 'pairing_required' && error.data?.error !== 'invalid_device_session') return;
+    disconnectWS?.();
+    disconnectWS = null;
+    wsConnected = false;
+    browserNeedsPairing = true;
   }
 
   async function saveDeviceLabel(name: string) {
@@ -3532,15 +3539,7 @@
     } catch (err) {
       if (current()) {
         isOffline = true;
-        const isPairing401 =
-          err instanceof HttpError &&
-          err.status === 401 &&
-          (!isLoopbackHub(hub) ||
-            err.data?.error === 'pairing_required' ||
-            err.data?.error === 'invalid_device_session');
-        if (!inTauri && !isPairRoute && isPairing401) {
-          browserNeedsPairing = true;
-        }
+        checkBrowserSession(err, hub);
       }
       return null;
     }
@@ -6651,18 +6650,23 @@
 {/snippet}
 
 {#if isPairRoute || browserNeedsPairing}
-  {#if panels}
-    <panels.PairLandingView
+  {#await import('./components/PairLandingView.svelte')}
+    <div class="app-viewport w-screen bg-[var(--bg-frame)] flex items-center justify-center text-xs text-[var(--ink-muted)]">
+      Loading…
+    </div>
+  {:then Pairing}
+    <Pairing.default
       onAuthenticated={() => {
         browserNeedsPairing = false;
         void handleHubReconnected();
       }}
     />
-  {:else}
-    <div class="min-h-screen w-screen bg-[var(--bg-frame)] flex items-center justify-center text-xs text-[var(--ink-muted)]">
-      Loading…
+  {:catch}
+    <div class="app-viewport flex flex-col items-center justify-center gap-3 text-sm text-[var(--ink-secondary)]">
+      Couldn’t load the pairing screen.
+      <button type="button" class="rounded-md px-4 h-11 bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)]" onclick={() => window.location.reload()}>Try again</button>
     </div>
-  {/if}
+  {/await}
 {:else if windowMode === 'quick-capture'}
   {#await import('./components/QuickCaptureView.svelte') then Capture}
     <Capture.default />
@@ -6680,7 +6684,7 @@
     <Board.default />
   {/await}
 {:else}
-  <div class="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
+  <div class="app-viewport w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
     class:mac={tauriMac} class:quiet-mode={quietMode} class:quiet-drawer={hiddenDrawer} data-inactive={inactive || undefined} style:--window-zoom={uiZoom}>
     {#if safeThemeActive}
       <div

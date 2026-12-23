@@ -82,6 +82,7 @@ var friendlyFileTypes = map[string]string{
 	"gif":       "GIF Image",
 	"svg":       "SVG Vector Image",
 	"heic":      "HEIC Image",
+	"heif":      "HEIF Image",
 	"avif":      "AVIF Image",
 	"md":        "Markdown Document",
 	"markdown":  "Markdown Document",

@@ -56,6 +56,8 @@ func friendlyImageFormat(format, ext, mimeType string) string {
 		return "SVG"
 	case "heic":
 		return "HEIC"
+	case "heif":
+		return "HEIF"
 	case "avif":
 		return "AVIF"
 	}

@@ -1,5 +1,14 @@
 const MEDIA_PLAY_EVENT = 'wzyrm-audio-play';
 
+export function videoFullscreen(player: HTMLElement, video: HTMLVideoElement & { webkitEnterFullscreen?: () => void }) {
+  const doc = player.ownerDocument;
+  if (doc.fullscreenEnabled && typeof player.requestFullscreen === 'function') {
+    return () => doc.fullscreenElement === player ? doc.exitFullscreen() : player.requestFullscreen();
+  }
+  // Some iPhones support fullscreen only through the native video controls.
+  return video.webkitEnterFullscreen?.bind(video);
+}
+
 export function pauseActiveMedia(except?: HTMLMediaElement | null) {
   if (typeof document !== 'undefined') {
     for (const video of document.querySelectorAll('video')) {

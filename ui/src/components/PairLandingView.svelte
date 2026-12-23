@@ -8,7 +8,7 @@
     normalizePairingCode,
     parsePairingLink
   } from '../lib/pairing';
-  import { joinPairing, PairingError, type PairingTarget } from '../lib/pairingClient';
+  import { canRetryPairingLink, joinPairing, PairingError, type PairingTarget } from '../lib/pairingClient';
   import { setStoredLibraryId } from '../lib/offline';
   import Icon from './Icon.svelte';
 
@@ -29,11 +29,12 @@
 
   const defaults = detectDeviceDefaults();
   const isMobile = defaults.kind === 'ios' || defaults.kind === 'android';
-  const link = parsePairingLink(window.location.href);
+  const initialLink = parsePairingLink(window.location.href);
+  let link = $state(initialLink);
   const shortHost = formatShortHubAddress(window.location.origin);
 
   let deviceName = $state(defaults.name);
-  let phase = $state<PairPhase>(link ? 'submitting' : 'ready');
+  let phase = $state<PairPhase>(initialLink ? 'submitting' : 'ready');
   let verifyCode = $state('');
   let hubName = $state('');
   let pairingCode = $state('');
@@ -56,6 +57,12 @@
   async function submitPairingRequest(target?: PairingTarget) {
     const effective = target ?? link;
     if (!effective) return;
+    if (navigator.cookieEnabled === false) {
+      link = null;
+      phase = 'ready';
+      errorMsg = 'Allow cookies for this site to stay paired, then open your link or enter the code.';
+      return;
+    }
     controller?.abort();
     controller = new AbortController();
     const { signal } = controller;
@@ -88,9 +95,10 @@
       if (signal.aborted) return;
       const msg = err instanceof Error ? err.message : 'Could not finish pairing.';
       errorMsg = msg;
-      if (link) {
+      if (link && canRetryPairingLink(err)) {
         phase = 'error';
       } else {
+        link = null;
         phase = 'ready';
         if (err instanceof PairingError && err.status === 403) {
           await tick();
@@ -148,15 +156,18 @@
 
   onMount(() => {
     if (link) {
+      window.history.replaceState(null, '', '/pair');
       void submitPairingRequest(link);
       return;
     }
-    fetch('/api/v1/health', { cache: 'no-store' })
+    const health = new AbortController();
+    fetch('/api/v1/health', { cache: 'no-store', signal: health.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { hub_name?: string } | null) => {
         if (data?.hub_name && !hubName) hubName = data.hub_name;
       })
       .catch(() => {});
+    return () => health.abort();
   });
 
   onDestroy(() => controller?.abort());
@@ -367,7 +378,7 @@
         {#if link}
           <button
             type="button"
-            onclick={() => void submitPairingRequest(link)}
+            onclick={() => void submitPairingRequest()}
             class="h-7 px-3 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs font-medium cursor-pointer"
           >
             Try again

@@ -959,7 +959,7 @@ footer{margin-top:28px;text-align:center;font-size:12px;color:#666670}
     {{range .Attachments}}
     <div class="att">
       {{if eq .Kind "image"}}<a href="{{.ViewURL}}" target="_blank" rel="noopener"><img src="{{.ViewURL}}" alt="{{.Filename}}"></a>
-      {{else if eq .Kind "video"}}<video controls preload="metadata" src="{{.ViewURL}}"></video>
+      {{else if eq .Kind "video"}}<video controls playsinline preload="metadata" src="{{.ViewURL}}"></video>
       {{else if eq .Kind "audio"}}<audio controls preload="metadata" aria-label="{{.Filename}}" src="{{.ViewURL}}"></audio>
       {{end}}
       <div class="att-foot"><span class="att-name" title="{{.Filename}}">{{.Filename}} · {{.SizeLabel}}</span><a class="att-dl" aria-label="Download {{.Filename}}" href="{{.DownloadURL}}">Download</a></div>

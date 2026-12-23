@@ -80,6 +80,7 @@
     flex-direction: column;
     height: 100%;
     padding: 9px 16px max(16px, env(safe-area-inset-bottom));
+    padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
   }
   .grip { margin: 0 auto; width: 36px; height: 4px; border-radius: 4px; background: var(--border-strong); flex: none; }
   header { display: flex; align-items: center; justify-content: space-between; margin-block: 4px 10px; }

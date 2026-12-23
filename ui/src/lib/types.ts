@@ -346,6 +346,7 @@ export interface TailscaleStatus {
   share_url?: string;
   auth_url?: string;
   embedded_active?: boolean;
+  issue?: 'https_disabled' | 'starting' | 'network' | 'listener_failed' | 'cert_pending' | 'cert_failed';
 }
 
 export interface StorageStatus {

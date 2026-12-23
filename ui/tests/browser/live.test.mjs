@@ -83,6 +83,77 @@ test('Add a device keeps keyboard focus when a pairing retry replaces the focuse
   assert.ok(await opener.evaluate(el => el === document.activeElement));
 });
 
+test('Add a device shows DNS settings then retries provisioning until the hub returns an Anywhere QR', async t => {
+  const page = await openPage(t);
+  const panel = page.locator('[data-add-device-modal]');
+  const attempts = [];
+  await page.route('**/api/v1/pairing', route => {
+    attempts.push(route.request().postDataJSON().method);
+    if (attempts.length === 1) return route.fulfill({ status: 409, json: {
+      action: 'enable_https', error: 'tailscale_https_disabled', message: 'Turn on MagicDNS and HTTPS Certificates.'
+    } });
+    if (attempts.length === 2) return route.fulfill({ status: 409, json: {
+      action: 'wait', error: 'tailscale_cert_pending', message: 'Tailscale is getting a certificate.'
+    } });
+    return route.fulfill({ status: 201, json: {
+      method: 'tailscale', id: 'ready', verify_code: '123456', expires_at: new Date(Date.now() + 60_000).toISOString(),
+      pair_url: 'https://studio.example.ts.net/pair?p=fresh'
+    } });
+  });
+  await page.locator('[data-sidebar-add-device]').click();
+  await panel.locator('[data-pair-mode-tailscale]').click();
+  const link = panel.getByRole('link', { name: /Tailscale DNS/ });
+  assert.equal(await link.getAttribute('href'), 'https://login.tailscale.com/admin/dns');
+  assert.equal(await panel.locator('[data-pair-qr]').count(), 0);
+  await panel.getByRole('button', { name: 'Try again' }).click();
+  await panel.getByText(/getting a certificate/).waitFor();
+  await panel.locator('[data-pair-qr]').waitFor({ timeout: 7000 });
+  await panel.locator('[data-copy-pair-link]').waitFor();
+  assert.deepEqual(attempts, ['tailscale', 'tailscale', 'tailscale']);
+});
+
+test('Add a device accepts a working Serve route even when the setup command failed', async t => {
+  const page = await openPage(t);
+  const panel = page.locator('[data-add-device-modal]');
+  let enabled = false;
+  await page.route('**/api/v1/tailscale/enable-serve', route => {
+    enabled = true;
+    return route.fulfill({ json: { ok: false, status: { connected: true, serve_active: true } } });
+  });
+  await page.route('**/api/v1/pairing', route => enabled
+    ? route.fulfill({ status: 201, json: {
+      method: 'tailscale', id: 'ready', verify_code: '123456', expires_at: new Date(Date.now() + 60_000).toISOString(),
+      pair_url: 'https://studio.example.ts.net/pair?p=fresh'
+    } })
+    : route.fulfill({ status: 409, json: { action: 'enable_serve', message: 'Enable private access.' } }));
+  await page.locator('[data-sidebar-add-device]').click();
+  await panel.locator('[data-pair-mode-tailscale]').click();
+  await panel.locator('[data-enable-private-access]').click();
+  await panel.locator('[data-pair-qr]').waitFor();
+  assert.equal(await panel.getByRole('alert').count(), 0);
+});
+
+test('Add a device shows a direct request while an Anywhere check has failed', { timeout: 12000 }, async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const socket = Promise.withResolvers();
+  await context.routeWebSocket(/.*/, ws => socket.resolve(ws));
+  const page = await openPage(t, context);
+  const panel = page.locator('[data-add-device-modal]');
+  await page.route('**/api/v1/pairing', route => route.fulfill({ status: 409, json: {
+    error: 'tailscale_network', action: 'retry', message: 'Check your network or VPN.'
+  } }));
+  await page.locator('[data-sidebar-add-device]').click();
+  await panel.locator('[data-pair-mode-tailscale]').click();
+  await panel.getByText(/network or VPN/).waitFor();
+  (await socket.promise).send(JSON.stringify({ type: 'pairing.requested', payload: {
+    id: 'direct', transport: 'tailscale', device_name: 'iPhone', verify_code: '123456'
+  } }));
+  await panel.getByText('Allow iPhone to open your library?').waitFor();
+  await panel.locator('[data-pairing-allow]').waitFor();
+  assert.equal(await panel.getByRole('alert').count(), 0);
+});
+
 test('a rename between the first empty bootstrap and socket connection is replayed', async t => {
   const general = await renameableGeneral(t);
   const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
@@ -167,6 +238,36 @@ test('crossing the sidebar breakpoint never slides desktop channels into place',
   await page.getByRole('button', { name: 'Open channels' }).press('Enter');
   await rail.locator('button:focus').waitFor();
   assert.deepEqual(await rail.evaluate(el => [el.getBoundingClientRect().left, el.getAnimations().length]), [0, 0]);
+});
+
+test('phone pairing fits narrow screens and keeps the composer above the home indicator', async t => {
+  const context = await browser.newContext({
+    baseURL, serviceWorkers: 'block', isMobile: true, hasTouch: true, viewport: { width: 320, height: 568 }
+  });
+  t.after(() => context.close());
+  const page = await openPage(t, context);
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 44, bottom: 34 } });
+  const status = page.locator('[data-wzyrm-part="status-strip"]');
+  assert.ok(await status.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight - 34));
+  await page.getByRole('button', { name: 'Attach files' }).tap();
+  const choosing = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Videos', exact: true }).tap();
+  const picker = await choosing;
+  assert.ok(picker.isMultiple());
+  assert.equal(await picker.element().getAttribute('accept'), 'video/*');
+  await picker.setFiles({ name: 'IMG_0042.MOV', mimeType: 'video/quicktime', buffer: Buffer.from('test') });
+  const remove = page.getByRole('button', { name: 'Remove IMG_0042.MOV' });
+  assert.ok(await remove.evaluate(el => el.offsetWidth >= 24 && el.offsetHeight >= 24));
+  await remove.tap();
+
+  await page.goto('/pair');
+  await page.locator('[data-pair-token-toggle]').tap();
+  await page.locator('[data-pair-token-input]').waitFor();
+  const landing = page.locator('[data-pair-landing]');
+  assert.ok(await landing.evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.ok(await landing.locator('input').evaluateAll(els => els.every(el => parseFloat(getComputedStyle(el).fontSize) >= 16)));
+  assert.ok(await landing.locator('button').evaluateAll(els => els.every(el => el.getBoundingClientRect().height >= 44)));
 });
 
 test('mobile channel sidebar shields composer shortcuts and paste at touch and desktop widths', async t => {
@@ -2105,6 +2206,7 @@ test('Lightbox drags both cuts, previews the clip and restores the saved millise
   });
   assert.equal(upload.status(), 201);
   const source = (await upload.json()).attachments[0];
+  assert.ok(await page.locator(`video[data-preview-id="${source.id}"]`).evaluate(el => el.playsInline));
   await page.getByRole('button', { name: 'Preview timeline.mp4' }).click();
   const dialog = page.getByRole('dialog', { name: 'timeline.mp4' });
   const video = dialog.locator('video');

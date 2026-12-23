@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createDrafts, draftLimit, draftTextLimit } from '../src/lib/drafts.ts';
 import { filterChannels, paletteChannels, palettePosition, rememberChannel } from '../src/lib/destinations.ts';
-import { clipboardFiles, insertFile, keyboardMove, nameClipboardImages, planPosts } from '../src/lib/stagedFiles.ts';
+import { clipboardFiles, insertFile, isStagedImage, keyboardMove, nameClipboardImages, planPosts } from '../src/lib/stagedFiles.ts';
 
 function storage(t) {
   const values = new Map();
@@ -319,6 +319,13 @@ test('clipboard file items take precedence over duplicate files, with a files-on
   assert.deepEqual(clipboardFiles({ items: [{ kind: 'file', getAsFile: () => null }], files: [file] }), [file]);
   assert.deepEqual(clipboardFiles({ files: [file] }), [file]);
   assert.deepEqual(clipboardFiles({ items: [{ kind: 'string' }] }), []);
+});
+
+test('iPhone photos can be staged from Files even without a media type', () => {
+  for (const ext of ['HEIC', 'heif']) {
+    assert.ok(isStagedImage(new File([], 'IMG_0042.' + ext)));
+  }
+  assert.equal(isStagedImage(new File([], 'IMG_0042.MOV')), false);
 });
 
 test('three image.png pastes retain distinct data, timestamps and names in the order received', async () => {

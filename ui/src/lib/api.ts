@@ -423,8 +423,27 @@ export async function reconnectStorage(): Promise<StorageReconnectResponse> {
   });
 }
 
+async function deviceRequest<T>(path: string, init: RequestInit, timeoutMs = 15_000): Promise<T> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, timeoutMs);
+  init.signal?.addEventListener('abort', abort);
+  try {
+    init.signal?.throwIfAborted();
+    return await reqJSON<T>(path, { ...init, cache: 'no-store', signal: controller.signal });
+  } catch (err) {
+    if (controller.signal.aborted && !init.signal?.aborted) {
+      throw new Error('The library took too long to respond. Check your connection and try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener('abort', abort);
+  }
+}
+
 export async function createPairingSession(method: PairingMethod): Promise<PairingSessionCreated> {
-  return reqJSON<PairingSessionCreated>('/api/v1/pairing', {
+  return deviceRequest<PairingSessionCreated>('/api/v1/pairing', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ method })
@@ -432,17 +451,17 @@ export async function createPairingSession(method: PairingMethod): Promise<Pairi
 }
 
 export async function getPairingSession(id: string, signal?: AbortSignal): Promise<PairingPollResponse> {
-  return reqJSON<PairingPollResponse>(`/api/v1/pairing/${encodeURIComponent(id)}`, { signal });
+  return deviceRequest<PairingPollResponse>(`/api/v1/pairing/${encodeURIComponent(id)}`, { signal });
 }
 
 export async function approvePairingSession(id: string): Promise<PairingApproveResponse> {
-  return reqJSON<PairingApproveResponse>(`/api/v1/pairing/${encodeURIComponent(id)}/approve`, {
+  return deviceRequest<PairingApproveResponse>(`/api/v1/pairing/${encodeURIComponent(id)}/approve`, {
     method: 'POST'
   });
 }
 
 export async function denyPairingSession(id: string): Promise<void> {
-  await reqJSON(`/api/v1/pairing/${encodeURIComponent(id)}/deny`, {
+  await deviceRequest(`/api/v1/pairing/${encodeURIComponent(id)}/deny`, {
     method: 'POST'
   });
 }
@@ -466,9 +485,8 @@ export async function revokeDevice(id: string): Promise<void> {
 }
 
 export async function enableTailscaleServe(): Promise<TailscaleActionResponse> {
-  return reqJSON<TailscaleActionResponse>('/api/v1/tailscale/enable-serve', {
-    method: 'POST'
-  });
+  // The CLI can wait 15 seconds for consent before the hub probes status.
+  return deviceRequest<TailscaleActionResponse>('/api/v1/tailscale/enable-serve', { method: 'POST' }, 25_000);
 }
 
 export async function disableTailscaleServe(): Promise<TailscaleActionResponse> {
@@ -478,7 +496,7 @@ export async function disableTailscaleServe(): Promise<TailscaleActionResponse> 
 }
 
 export async function startEmbeddedTailscale(): Promise<TailscaleActionResponse> {
-  return reqJSON<TailscaleActionResponse>('/api/v1/tailscale/tsnet/start', {
+  return deviceRequest<TailscaleActionResponse>('/api/v1/tailscale/tsnet/start', {
     method: 'POST'
   });
 }
@@ -631,13 +649,13 @@ export async function discoverNearbyHubs(): Promise<NearbyDiscoveryResponse> {
 }
 
 export async function getDiscoveryConfig(signal?: AbortSignal): Promise<DiscoveryConfigResponse> {
-  return reqJSON<DiscoveryConfigResponse>('/api/v1/discovery/config', { signal });
+  return deviceRequest<DiscoveryConfigResponse>('/api/v1/discovery/config', { signal });
 }
 
 export async function updateDiscoveryConfig(
   lanDiscoveryEnabled: boolean
 ): Promise<DiscoveryConfigResponse> {
-  return reqJSON<DiscoveryConfigResponse>('/api/v1/discovery/config', {
+  return deviceRequest<DiscoveryConfigResponse>('/api/v1/discovery/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ enabled: lanDiscoveryEnabled })
@@ -1789,9 +1807,11 @@ export function connectEventSocket(opts: {
   let closed = false;
   let retryMs = 800;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let hiddenAt: number | undefined;
 
   function connect() {
     if (closed) return;
+    timer = null;
     const qs = new URLSearchParams();
     const seq = opts.getSinceSeq();
     if (seq !== undefined && seq >= 0) qs.set('since_seq', String(seq));
@@ -1807,37 +1827,60 @@ export function connectEventSocket(opts: {
       return;
     }
 
-    ws.onopen = () => {
-      if (closed) return;
+    const socket = ws;
+    socket.onopen = () => {
+      if (closed || ws !== socket) return;
       retryMs = 800;
       opts.onStatusChange(true);
     };
 
-    ws.onmessage = (msg) => {
-      if (closed) return;
+    socket.onmessage = (msg) => {
+      if (closed || ws !== socket) return;
       try {
         const ev = JSON.parse(msg.data) as WSEvent;
         opts.onEvent(ev);
       } catch {}
     };
 
-    ws.onclose = () => {
-      if (closed) return;
+    socket.onclose = () => {
+      if (closed || ws !== socket) return;
+      ws = null;
       opts.onStatusChange(false);
       timer = setTimeout(connect, retryMs);
       retryMs = Math.min(retryMs * 1.8, 12000);
     };
 
-    ws.onerror = () => {
-      ws?.close();
+    socket.onerror = () => {
+      socket.close();
     };
   }
 
+  function visibilityChanged() {
+    if (document.hidden) {
+      hiddenAt = Date.now();
+      return;
+    }
+    // A suspended browser can miss the hub's 30s ping and 5s timeout without a close event.
+    const suspended = hiddenAt !== undefined && Date.now() - hiddenAt >= 35000;
+    hiddenAt = undefined;
+    if (!suspended && timer === null) return;
+    if (timer !== null) clearTimeout(timer);
+    const stale = ws;
+    ws = null;
+    stale?.close();
+    if (stale) opts.onStatusChange(false);
+    connect();
+  }
+
+  const resumeDocument = typeof document !== 'undefined' && !isTauriOrigin() ? document : null;
+  if (resumeDocument?.hidden) hiddenAt = Date.now();
+  resumeDocument?.addEventListener('visibilitychange', visibilityChanged);
   connect();
 
   return () => {
     closed = true;
-    if (timer) clearTimeout(timer);
+    resumeDocument?.removeEventListener('visibilitychange', visibilityChanged);
+    if (timer !== null) clearTimeout(timer);
     ws?.close();
   };
 }

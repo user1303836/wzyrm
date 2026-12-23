@@ -32,6 +32,10 @@ class PairingUnavailable extends PairingError {
   }
 }
 
+export function canRetryPairingLink(error: unknown): boolean {
+  return error instanceof PairingUnavailable || (error instanceof PairingError && error.status === 429);
+}
+
 async function pairingRequest<T>(url: string, signal: AbortSignal, body?: object): Promise<T> {
   const ctrl = new AbortController();
   const abort = () => ctrl.abort();
@@ -69,7 +73,9 @@ async function pairingRequest<T>(url: string, signal: AbortSignal, body?: object
       }
       if (response.status === 403) {
         throw new PairingError(
-          'Direct requests aren’t available on this connection. Enter the 6-digit code from Add a device instead.',
+          apiCode === 'origin not allowed'
+            ? 'Open the pairing link directly in your browser and try again.'
+            : 'Direct requests aren’t available on this connection. Enter the 6-digit code from Add a device instead.',
           { status: 403, code: apiCode || 'direct_pairing_unavailable' }
         );
       }

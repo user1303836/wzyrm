@@ -1,4 +1,4 @@
-import type { Item, NearbyHub, PairingMethod, PairingSessionCreated, PairingState, PairingStatus, WSEvent } from './types';
+import type { Item, NearbyHub, PairingMethod, PairingSessionCreated, PairingState, PairingStatus, TailscaleStatus, WSEvent } from './types';
 
 export interface PairingLink {
   hubUrl: string;
@@ -124,6 +124,10 @@ export function mergeDiscoveredHubs(
   });
 }
 
+export function isPairingRoute(location: Pick<Location, 'pathname' | 'href'>): boolean {
+  return /^\/pair\/?$/.test(location.pathname) || (location.pathname === '/' && !!parsePairingLink(location.href));
+}
+
 export function parsePairingLink(input: string): PairingLink | null {
   const raw = input.trim();
   if (!/^https?:\/\/[^/]/i.test(raw) || /[\s\\]/.test(raw)) return null;
@@ -162,6 +166,22 @@ export function pairingState(status: PairingStatus): PairingState {
   if (status === 'requested') return 'waiting';
   if (status === 'claimed') return 'connected';
   return status;
+}
+
+export function privateAccessUrl(ts?: TailscaleStatus) {
+  if (!ts?.connected || !ts.serve_active || ts.serve_verified === false || (ts.issue && ts.issue !== 'network') ||
+      !ts.serve_url?.startsWith('https://')) return null;
+  try {
+    const url = new URL(ts.serve_url);
+    if (url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
+        url.hostname !== ts.dns_name?.toLowerCase().replace(/\.$/, '')) return null;
+    return url.origin;
+  } catch { return null; }
+}
+
+export function retryTailscalePairing(action: string, setup: string, elapsedMs: number) {
+  const awaitingConsent = action === setup && (action === 'connect_tailscale' || action === 'enable_serve');
+  return (action === 'wait' || awaitingConsent) && elapsedMs < (setup ? 120_000 : 60_000);
 }
 
 export function pairingArrival(event: WSEvent, deviceId: string | undefined, clientId: string): Item | null {

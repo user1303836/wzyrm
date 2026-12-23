@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPairingSession, denyPairingSession, isLoopbackHub, normalizeHubUrl, testHubConnection } from '../src/lib/api.ts';
+import {
+  createPairingSession, denyPairingSession, enableTailscaleServe, getPairingSession, HttpError,
+  isLoopbackHub, normalizeHubUrl, startEmbeddedTailscale, testHubConnection
+} from '../src/lib/api.ts';
 import {
   formatPairingCodeInput,
   formatShortHubAddress,
@@ -10,7 +13,9 @@ import {
   parsePairingLink,
   pairingState,
   pairingArrival,
-  pairingCodes
+  pairingCodes,
+  privateAccessUrl,
+  retryTailscalePairing
 } from '../src/lib/pairing.ts';
 import { joinPairing, probeTailscaleUpgrade } from '../src/lib/pairingClient.ts';
 import { generateQrCode } from '../src/lib/qr.ts';
@@ -78,6 +83,74 @@ test('the first live item belongs to the claimed device even with duplicate devi
     { replayed: true }, { restored: true }, { client_id: 'self' }, { item_id: 'different' }, { payload: null }
   ]) assert.equal(pairingArrival({ ...arrival, ...changes }, 'one', 'self'), null);
   assert.equal(pairingArrival(arrival, undefined, 'self'), null);
+});
+
+test('a ready embedded hub returns a link through loopback without a WebView DNS or HTTPS probe', async t => {
+  const local = 'http://127.0.0.1:7433';
+  mockStorage(t, key => key === 'wzyrm_hub_url' ? local : null);
+  const link = { id: 's1', method: 'tailscale', pair_url: origin + '/pair?p=fresh' };
+  const problem = { error: 'tailscale_https_disabled', action: 'enable_https', message: 'Turn on HTTPS Certificates.' };
+  let count = 0;
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(url, local + '/api/v1/pairing');
+    assert.equal(opts.method, 'POST');
+    assert.deepEqual(JSON.parse(opts.body), { method: 'tailscale' });
+    return ++count === 1 ? Response.json(problem, { status: 409 }) : Response.json(link, { status: 201 });
+  });
+  const links = pairingCodes(createPairingSession, denyPairingSession);
+  await assert.rejects(links.next('tailscale'), err => err instanceof HttpError && err.data.action === 'enable_https');
+  assert.deepEqual(await links.next('tailscale'), link);
+  assert.equal(count, 2);
+});
+
+test('Anywhere retries only provisioning and initiated setup, with a finite deadline', () => {
+  assert.equal(retryTailscalePairing('wait', '', 59_999), true);
+  assert.equal(retryTailscalePairing('wait', '', 60_000), false);
+  for (const setup of ['connect_tailscale', 'enable_serve']) {
+    assert.equal(retryTailscalePairing(setup, '', 0), false);
+    assert.equal(retryTailscalePairing(setup, setup, 119_999), true);
+    assert.equal(retryTailscalePairing(setup, setup, 120_000), false);
+    assert.equal(retryTailscalePairing('wait', setup, 75_000), true);
+    for (const action of ['retry', 'enable_https', 'unexpected']) {
+      assert.equal(retryTailscalePairing(action, setup, 0), false);
+    }
+  }
+  assert.equal(retryTailscalePairing('enable_serve', 'connect_tailscale', 0), false);
+});
+
+test('host pairing requests bound a stalled hub, bypass cached polls and respect cancellation', async t => {
+  mockStorage(t, () => null);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(globalThis, 'fetch', async (_, { signal, cache }) => {
+    assert.equal(cache, 'no-store');
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  });
+  const ctrl = new AbortController();
+  const poll = getPairingSession('id', ctrl.signal);
+  ctrl.abort();
+  await assert.rejects(poll, { name: 'AbortError' });
+  for (const request of [() => createPairingSession('tailscale'), startEmbeddedTailscale, enableTailscaleServe]) {
+    const pending = request();
+    t.mock.timers.tick(25_000);
+    await assert.rejects(pending, /took too long/);
+  }
+});
+
+test('private access requires HTTPS, including when embedded Tailscale is signed in', () => {
+  const ready = { connected: true, serve_active: true, serve_verified: true, serve_url: origin, dns_name: 'Studio.example.ts.net.' };
+  for (const embedded_active of [true, false]) {
+    const ts = { ...ready, embedded_active };
+    assert.equal(privateAccessUrl(ts), origin);
+    assert.equal(privateAccessUrl({ ...ts, issue: 'network' }), origin);
+    assert.equal(privateAccessUrl({ ...ts, dns_name: 'other.example.ts.net' }), null);
+    assert.equal(privateAccessUrl({ ...ts, serve_url: origin + '/other' }), null);
+    for (const issue of ['starting', 'https_disabled', 'listener_failed', 'cert_failed', 'cert_pending']) {
+      assert.equal(privateAccessUrl({ ...ts, issue }), null);
+    }
+    for (const patch of [{ connected: false }, { serve_active: false }, { serve_verified: false }, { serve_url: 'http://studio.ts.net' }]) {
+      assert.equal(privateAccessUrl({ ...ts, ...patch }), null);
+    }
+  }
 });
 
 test('switching methods explicitly requests a new link and retires each previous code', async t => {

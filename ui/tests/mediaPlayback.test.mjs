@@ -1,6 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { exclusiveVideo, pauseActiveMedia } from '../src/lib/mediaPlayback.ts';
+import { exclusiveVideo, pauseActiveMedia, videoFullscreen } from '../src/lib/mediaPlayback.ts';
+
+test('video-only fullscreen on iPhone keeps the native receiver and hides unsupported actions', () => {
+  const player = { ownerDocument: { fullscreenEnabled: false } };
+  const video = { webkitEnterFullscreen() { this.entered = true; } };
+  videoFullscreen(player, video)();
+  assert.equal(video.entered, true);
+  assert.equal(videoFullscreen(player, {}), undefined);
+});
+
+test('standard fullscreen retains the custom player and can exit', async () => {
+  const ownerDocument = {
+    fullscreenEnabled: true,
+    exitFullscreen() { this.fullscreenElement = null; }
+  };
+  const player = { ownerDocument, requestFullscreen() { ownerDocument.fullscreenElement = this; } };
+  const toggle = videoFullscreen(player, { webkitEnterFullscreen() { assert.fail('unexpected fallback'); } });
+  await toggle();
+  assert.equal(ownerDocument.fullscreenElement, player);
+  await toggle();
+  assert.equal(ownerDocument.fullscreenElement, null);
+});
 
 class FakeVideo extends EventTarget {
   paused = true;

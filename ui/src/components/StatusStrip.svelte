@@ -5,6 +5,7 @@
   import type { Channel, QueuedDrop, ServerInfo, StatusResponse, StorageMigrationState } from '../lib/types';
   import { formatBytes } from '../lib/format';
   import { getHubBaseUrl } from '../lib/api';
+  import { privateAccessUrl } from '../lib/pairing';
   import Icon from './Icon.svelte';
 
   let {
@@ -78,12 +79,15 @@
     }
 
     const ts = status?.tailscale;
-    if (ts?.serve_active) {
+    if (ts && privateAccessUrl(ts)) {
       const host = ts.dns_name?.replace(/\.$/, '') || ts.tailnet_name || 'Connected';
       return {
         dot: wsConnected ? ('ok' as const) : ('warn' as const),
         label: `Tailscale · ${host}`
       };
+    }
+    if (ts?.issue || (ts?.connected && ts.embedded_active)) {
+      return { dot: 'warn' as const, label: 'Local · Check Tailscale' };
     }
     if (ts?.connected) {
       return {

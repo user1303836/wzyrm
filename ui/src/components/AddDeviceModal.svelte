@@ -9,7 +9,7 @@
     getDiscoveryConfig, getHubBaseUrl, getPairingSession, isLoopbackHub, startEmbeddedTailscale, updateDiscoveryConfig
   } from '../lib/api';
   import { getHostSettings, isTauri, openExternalUrl, setHostSettings } from '../lib/native';
-  import { formatShortHubAddress, pairingCodes, pairingState } from '../lib/pairing';
+  import { formatShortHubAddress, pairingCodes, pairingState, retryTailscalePairing } from '../lib/pairing';
   import { generateQrCode } from '../lib/qr';
   import PairingCode from './PairingCode.svelte';
   import PairingReady from './PairingReady.svelte';
@@ -52,18 +52,20 @@
   let remaining = $state(0);
   let lanEnabled = $state(false);
   let updatingLan = $state(false);
-  let watchingTailscale = $state(false);
+  let progress = $state('');
   let consent = $state('');
   let offerBackground = $state(false);
   let savingBackground = $state(false);
   let revision = 0;
   let lanRevision = 0;
   let copyTimer: ReturnType<typeof setTimeout>;
+  let retryTimer: ReturnType<typeof setTimeout>;
 
   const phase = $derived(connected ? 'connected' : session && pairingState(session.status));
   const watchingId = $derived(open && (phase === 'waiting' || phase === 'approved') ? session?.id : null);
   const deadline = $derived(watchingId && session?.expires_at ? Date.parse(session.expires_at) : 0);
-  const browserUrl = $derived(consent || status?.tailscale?.auth_url);
+  const browserUrl = $derived(action === 'connect_tailscale' ? consent || status?.tailscale?.auth_url :
+    action === 'enable_serve' ? consent : '');
   const computer = $derived(session?.device_kind === 'desktop');
   const choosing = $derived(!connected && (!session || session.status === 'waiting'));
   const shortAddress = $derived(link ? formatShortHubAddress(link.pair_url) : '');
@@ -96,9 +98,10 @@
     revision++;
     codes.clear(revoke);
     clearTimeout(copyTimer);
+    clearTimeout(retryTimer);
     copiedField = null;
-    manualCopy = loading = deciding = watchingTailscale = false;
-    action = error = consent = '';
+    manualCopy = loading = deciding = false;
+    action = error = consent = progress = '';
     link = session = connected = method = null;
   }
 
@@ -140,25 +143,39 @@
     }
   }
 
-  async function choose(next: PairingMethod) {
+  function choose(next: PairingMethod) {
     reset(true);
-    const run = revision;
     method = next;
     loading = true;
+    return prepare(next);
+  }
+
+  async function prepare(next: PairingMethod, setup = '', started = Date.now()) {
+    const run = revision;
     try {
       if (next === 'lan' && !lanEnabled) await setLAN(true);
       if (revision !== run) return;
       const created = await codes.next(next);
       if (!created || revision !== run) return;
+      progress = '';
       link = created;
       session = { id: created.id, status: 'waiting', expires_at: created.expires_at, verify_code: created.verify_code };
+      if (next === 'tailscale') void onRefreshStatus(true);
     } catch (err) {
       if (revision !== run) return;
       const problem = err instanceof HttpError ? err.data : null;
       action = String(problem?.action ?? 'retry');
       if (action === 'enable_lan') lanEnabled = false;
+      if (next === 'tailscale' && retryTailscalePairing(action, setup, Date.now() - started)) {
+        if (action === 'connect_tailscale' && !browserUrl) void onRefreshStatus(true);
+        progress = typeof problem?.message === 'string' ? problem.message : 'Checking Tailscale…';
+        retryTimer = setTimeout(() => void prepare(next, setup, started), 3000);
+        return;
+      }
+      progress = '';
       if (typeof problem?.message === 'string') error = problem.message;
-      else if (err instanceof Error && !(err instanceof HttpError || err instanceof TypeError)) error = err.message;
+      else if (err instanceof HttpError && err.status === 403) error = 'Open Add a device on the computer with your library.';
+      else if (err instanceof Error && err.name === 'Error') error = err.message;
       else error = 'Couldn’t prepare a pairing link. Check the connection and try again.';
     } finally {
       if (revision === run) loading = false;
@@ -167,48 +184,34 @@
 
   async function enableTailscale() {
     const run = revision;
+    const setup = action;
+    clearTimeout(retryTimer);
     loading = true;
-    error = '';
+    error = progress = '';
     try {
-      const result = action === 'enable_serve' ? await enableTailscaleServe() : await startEmbeddedTailscale();
+      const result = setup === 'enable_serve' ? await enableTailscaleServe() : await startEmbeddedTailscale();
       if (revision !== run) return;
       const info = result.status && 'tailscale' in result.status ? result.status.tailscale : result.status;
       consent = result.consent_url || result.auth_url || result.tailscale?.auth_url || info?.auth_url || '';
       if (consent) void openExternalUrl(consent).catch(() => {});
-      if (!result.ok && !consent) {
-        error = 'Couldn’t start private access. Check that Tailscale is connected and try again.';
-        return;
+      // Only the pairing endpoint checks the selected route to this library.
+      await prepare('tailscale', result.ok || consent ? setup : '');
+    } catch (err) {
+      if (revision === run) {
+        error = err instanceof HttpError && err.status === 403
+          ? 'Start private access on the computer with your library.'
+          : 'Couldn’t start Tailscale. Check your connection and try again.';
       }
-      watchingTailscale = true;
-      await onRefreshStatus(true);
-    } catch {
-      if (revision === run) error = 'Couldn’t start Tailscale. Check your connection and try again.';
     } finally {
       if (revision === run) loading = false;
     }
   }
 
-  $effect(() => {
-    if (!open || !watchingTailscale || method !== 'tailscale') return;
-    if (status?.tailscale?.serve_active && status.tailscale.serve_url) {
-      untrack(() => void choose('tailscale'));
-      return;
-    }
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function check() {
-      await onRefreshStatus(true);
-      if (!stopped) timer = setTimeout(check, 3000);
-    }
-    timer = setTimeout(check, 3000);
-    return () => { stopped = true; clearTimeout(timer); };
-  });
-
   function acceptRequest(request: PairingRequestedEvent) {
     if (connected || deciding || phase === 'approved') return;
     if (session?.id !== request.id) {
       // Allow incoming 1-click Tailscale or LAN pairing requests whenever we are waiting for a device.
-      if (method && session?.status !== 'waiting') return;
+      if (session && session.status !== 'waiting') return;
       reset(true);
     }
     session = {
@@ -415,13 +418,12 @@
         </div>
         {#if loading}
           <p class="progress" role="status">{method === 'lan' ? 'Checking Local Wi-Fi…' : 'Checking Tailscale…'}</p>
-        {:else if watchingTailscale}
+        {:else if progress}
           <section role="status">
-            <h3>Finish setup in Tailscale</h3>
-            <p>Sign in on both devices with the same account. We’ll check the connection here.</p>
+            <p>{action === 'enable_serve' ? 'Approve private access in Tailscale.' : progress} We’ll check again automatically.</p>
             <div class="actions">
               {#if browserUrl}
-                <button type="button" class="primary" onclick={() => openExternalUrl(browserUrl!)}>
+                <button type="button" class="primary" onclick={() => openExternalUrl(browserUrl!).catch(() => onToast('Couldn’t open Tailscale.'))}>
                   Open Tailscale <Icon name="external-link" size={14} />
                 </button>
               {/if}
@@ -446,6 +448,9 @@
               </div>
               <p>{qr ? 'Scan with your phone camera.' : 'Open the link on your phone.'}
                 {method === 'lan' ? 'Use the same Wi-Fi.' : 'Keep Tailscale on.'}</p>
+              {#if method === 'tailscale' && status?.tailscale?.issue === 'network'}
+                <p>Tailscale reports connection trouble. If the link won’t open, check your internet connection and any other VPN.</p>
+              {/if}
               <div class="actions">
                 <button type="button" class="secondary" data-copy-pair-link="true" onclick={() => link && copyText('link', link.pair_url)}>
                   <Icon name={copiedField === 'link' ? 'check' : 'copy'} size={13} />
@@ -506,7 +511,11 @@
           <p role="alert">{error}</p>
           {#if choosing && method}
             <div class="actions">
-              {#if action === 'enable_serve'}
+              {#if action === 'enable_https'}
+                <a href="https://login.tailscale.com/admin/dns" target="_blank" rel="noopener noreferrer">
+                  Open Tailscale DNS settings <Icon name="external-link" size={14} />
+                </a>
+              {:else if action === 'enable_serve'}
                 <button type="button" class="primary" data-enable-private-access="true" onclick={enableTailscale}>Turn on private access</button>
               {:else if action === 'connect_tailscale'}
                 <button type="button" class="primary" data-start-builtin-tailscale="true" onclick={enableTailscale}>Sign in to Tailscale</button>
@@ -558,6 +567,8 @@
   section { margin-top: 12px; }
   .progress, .background, section > button, .actions { margin-top: 10px; }
   .actions { flex-wrap: wrap; gap: 6px; }
+  .actions a { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); padding: 7px 6px 7px 0; }
+  .actions a:hover { text-decoration: underline; }
   .end { justify-content: flex-end; margin-top: 18px; }
   .panel button {
     display: inline-flex;

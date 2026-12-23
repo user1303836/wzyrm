@@ -987,6 +987,7 @@
               src={mediaUrlFor(vid.content_url, vid.id)}
               poster={vid.thumb_url ? mediaUrlFor(vid.thumb_url, vid.id) : undefined}
               controls
+              playsinline
               preload="metadata"
               onerror={() => {
                 if (!storageAvailable && !vid.source_offline) {

@@ -105,6 +105,32 @@ func TestShareSnapshotAndLive(t *testing.T) {
 	}
 }
 
+func TestPhoneMediaUploadAndInlineShare(t *testing.T) {
+	s, _ := newTestServer(t)
+	h := s.Handler()
+	item := selectionFixture(t, h, "", "IMG_1.HEIC", "IMG_2.HEIF", "IMG_3.MOV")
+	for i, want := range []string{"image/heic", "image/heif", "video/quicktime"} {
+		att := item.Attachments[i]
+		kind, _, _ := strings.Cut(want, "/")
+		if att.MimeType != want || att.Kind != kind {
+			t.Fatalf("%s: got %s (%s), want %s", att.Filename, att.MimeType, att.Kind, want)
+		}
+	}
+	share := createTestShare(t, h, map[string]any{"item_ids": []string{item.ID}})
+	page := doReq(h, "GET", share.URL, nil, nil)
+	if page.Code != 200 || !strings.Contains(page.Body.String(), "<video controls playsinline") {
+		t.Fatalf("missing inline video: %d %s", page.Code, page.Body)
+	}
+	video := item.Attachments[2]
+	for _, path := range []string{video.ContentURL, share.URL + "/a/" + video.ID} {
+		got := doReq(h, "GET", path, nil, map[string]string{"Range": "bytes=0-1"})
+		if got.Code != 206 || got.Header().Get("Accept-Ranges") != "bytes" || got.Header().Get("Content-Range") != "bytes 0-1/9" ||
+			got.Header().Get("Content-Type") != "video/quicktime" || got.Body.String() != "IM" {
+			t.Errorf("video range: %d %v %q", got.Code, got.Header(), got.Body)
+		}
+	}
+}
+
 func TestShareShowsEscapedMarkdownSource(t *testing.T) {
 	s, _ := newTestServer(t)
 	h := s.Handler()

@@ -4,6 +4,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { unchangedForm } from '../lib/nameForm';
   import { parseTags } from '../lib/tags';
+  import { privateAccessUrl } from '../lib/pairing';
   import { formatShareExpiry, shareLinkUrl, shareReachability } from '../lib/shareReachability';
   import type {
     APIToken,
@@ -395,12 +396,7 @@
     status?.media?.max_download_mb ?? status?.hub?.max_download_mb ?? 500
   );
 
-  const remoteShareUrl = $derived.by(() => {
-    if (status?.tailscale?.serve_active && status?.tailscale?.serve_url) {
-      return status.tailscale.serve_url;
-    }
-    return null;
-  });
+  const remoteShareUrl = $derived(privateAccessUrl(status?.tailscale));
 
   onMount(() => {
     if (!inTauri) return;
@@ -548,7 +544,7 @@
     tailscaleActionError = null;
     try {
       const res = await enableTailscaleServe();
-      await onRefreshStatus?.(true);
+      void onRefreshStatus?.(true);
       const url = res.consent_url || res.auth_url;
       if (url) {
         tailscaleAuthUrl = url;
@@ -589,7 +585,7 @@
     tailscaleActionError = null;
     try {
       const res = await startEmbeddedTailscale();
-      await onRefreshStatus?.(true);
+      void onRefreshStatus?.(true);
       const ts =
         res.tailscale ??
         (res.status && 'tailscale' in res.status ? res.status.tailscale : res.status);
@@ -1934,13 +1930,15 @@
                     remoteShareUrl ? 'bg-[var(--status-ok)]' : 'bg-[var(--ink-faint)]'
                   }`}
                 ></span>
-                <span>{remoteShareUrl ? 'Private HTTPS active' : 'Local only'}</span>
+                <span>{remoteShareUrl ? 'Private HTTPS address' : 'Local only'}</span>
               </span>
             </div>
 
             {#if remoteShareUrl}
               <p class="text-[11.5px] text-[var(--ink-muted)]">
-                Available on your Tailscale network.
+                {status?.tailscale?.issue === 'network'
+                  ? 'Tailscale reports connection trouble. Check your internet connection and any other VPN.'
+                  : 'Open this address on a device connected to your Tailscale network.'}
               </p>
               <div class="flex items-center gap-2">
                 <code class="flex-1 px-2.5 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[11.5px] text-[var(--ink-primary)] truncate select-all">
@@ -1962,6 +1960,26 @@
                 >
                   Turn off
                 </button>
+              </div>
+            {:else if status?.tailscale?.issue || (status?.tailscale?.embedded_active && status.tailscale.connected)}
+              <p class="text-[11.5px] text-[var(--ink-secondary)] leading-relaxed">
+                {#if status.tailscale.issue === 'https_disabled'}
+                  Turn on MagicDNS and HTTPS Certificates in
+                  <a href="https://login.tailscale.com/admin/dns" target="_blank" rel="noopener noreferrer"
+                    class="text-[var(--accent)] hover:underline">Tailscale DNS settings</a>.
+                {:else if status.tailscale.issue === 'cert_pending' || status.tailscale.issue === 'starting'}
+                  Tailscale is preparing private access. Check again in a moment.
+                {:else}
+                  Private access isn’t ready. Choose Add a device, then Anywhere to check the connection.
+                {/if}
+              </p>
+              <div class="flex gap-2">
+                <button type="button" onclick={() => onRefreshStatus?.(true)}
+                  class="px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] text-xs cursor-pointer">Check again</button>
+                {#if status.tailscale.embedded_active || status.tailscale.serve_active}
+                  <button type="button" disabled={tailscaleActionBusy} onclick={handleDisableServe}
+                    class="px-2.5 py-1.5 rounded-md text-xs text-[var(--ink-muted)] hover:text-[var(--status-danger-ink)] cursor-pointer">Turn off</button>
+                {/if}
               </div>
             {:else if status?.tailscale?.connected}
               <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">

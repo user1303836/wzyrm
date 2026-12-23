@@ -19,7 +19,7 @@ export function clipboardFiles(data: DataTransfer): File[] {
 }
 
 export function isStagedImage(file: File) {
-  return file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|avif|svg|bmp|heic)$/i.test(file.name);
+  return file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|avif|svg|bmp|heic|heif)$/i.test(file.name);
 }
 
 export function nameClipboardImages(staged: File[], incoming: File[]): File[] {

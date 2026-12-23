@@ -1318,6 +1318,8 @@ func ClassifyAttachment(filename, mimeType string) (kind string, normalizedMime 
 		mt = "image/avif"
 	case ".heic":
 		mt = "image/heic"
+	case ".heif":
+		mt = "image/heif"
 	case ".svg":
 		mt = "image/svg+xml"
 	case ".pdf":

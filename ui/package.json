@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --port 5173",
     "build": "vite build",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "theme:contract": "node scripts/theme-contract.mjs",
     "theme:contract:check": "node scripts/theme-contract.mjs --check",

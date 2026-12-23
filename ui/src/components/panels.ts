@@ -4,7 +4,6 @@ export { default as DateFilterPopover } from './DateFilterPopover.svelte';
 export { default as InspectorDrawer } from './InspectorDrawer.svelte';
 export { default as MergeChannelsModal } from './MergeChannelsModal.svelte';
 export { default as OnboardingModal } from './OnboardingModal.svelte';
-export { default as PairLandingView } from './PairLandingView.svelte';
 export { default as ReaderModal } from './ReaderModal.svelte';
 export { default as SettingsModal } from './SettingsModal.svelte';
 export { default as TabDumpModal } from './TabDumpModal.svelte';

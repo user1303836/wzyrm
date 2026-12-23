@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack, type Snippet } from 'svelte';
   import { resolveAssetUrl } from '../lib/api';
-  import { exclusiveVideo, pauseActiveMedia } from '../lib/mediaPlayback';
+  import { exclusiveVideo, pauseActiveMedia, videoFullscreen } from '../lib/mediaPlayback';
   import { formatDurationPrecise as time } from '../lib/format';
   import { regionAttachment, type MediaPiece, type Region } from '../lib/pieces';
   import type { Attachment } from '../lib/types';
@@ -41,6 +41,7 @@
   let muted = $state(false);
   let volume = $state(1);
   let fullscreen = $state(false);
+  let fullscreenAction = $state<ReturnType<typeof videoFullscreen>>();
   let selection = $state.raw<Region | null>(untrack(() => initial?.derived_kind === 'video_clip' ? initial : null));
   let hover = $state<number | null>(null);
   let spriteFailed = $state(false);
@@ -60,6 +61,7 @@
 
   onMount(() => {
     const node = video;
+    fullscreenAction = videoFullscreen(player, node);
     pauseActiveMedia(node);
     return () => node.pause();
   });
@@ -127,8 +129,7 @@
 
   export async function toggleFullscreen() {
     try {
-      if (document.fullscreenElement === player) await document.exitFullscreen();
-      else await player.requestFullscreen();
+      await fullscreenAction?.();
     } catch {
       onNotice('Fullscreen is unavailable.');
     }
@@ -313,7 +314,7 @@
         title={trimming ? 'Trim preview loops automatically' : 'Loop'} onclick={() => loop = !loop}>
         <Icon name="repeat" />
       </button>
-      {#if document.fullscreenEnabled}
+      {#if fullscreenAction}
         <button type="button" aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
           title={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} onclick={toggleFullscreen}>
           <Icon name={fullscreen ? 'exit-fullscreen' : 'fullscreen'} />
