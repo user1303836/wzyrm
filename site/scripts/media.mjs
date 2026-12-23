@@ -1,3 +1,5 @@
+import { reading } from './readings.mjs';
+
 // Workers Static Assets may return a complete file for a media player's Range request.
 export function byteRange(value, size) {
   const match = /^bytes=(\d*)-(\d*)$/i.exec(value ?? '');
@@ -24,8 +26,10 @@ function slice(body, start, end) {
 
 export default {
   async fetch(request, env) {
+    const path = new URL(request.url).pathname;
+    if (path.startsWith('/readings/')) return reading(path, request.method);
     const asset = await env.ASSETS.fetch(request);
-    if (asset.status !== 200 || !/\.(mp3|mp4)$/.test(new URL(request.url).pathname)) return asset;
+    if (asset.status !== 200 || !/\.(mp3|mp4)$/.test(path)) return asset;
     const size = Number(asset.headers.get('Content-Length') ?? asset.headers.get('X-Asset-Size'));
     if (!size) return asset;
 

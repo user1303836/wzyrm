@@ -39,6 +39,44 @@
 .attachment .photo:focus-visible {
   outline-offset: -3px !important;
 }
+#app-win .inline-film {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 7px;
+  background: var(--black);
+  object-fit: contain;
+  cursor: auto;
+}
+#app-win .attachment .inline-film {
+  height: 100%;
+  max-height: none;
+}
+#app-win .film {
+  cursor: pointer;
+}
+#app-win .inline-preview .inline-film {
+  max-height: 30cqh;
+}
+#app-win .sg-media .inline-film {
+  max-height: 210px;
+}
+#app-win .inline-film ~ :is(.file-label, .file-tags),
+.insp-preview:has(.inline-film) small {
+  display: none;
+}
+.sg-body .video-link {
+  margin-bottom: 12px;
+}
+.video-player:has(iframe) {
+  min-height: 200px;
+}
+.video-player iframe {
+  position: absolute;
+  inset: 0;
+}
 .entries:not(.grid-list) .pictures {
   max-width: min(100%, 540px);
   gap: 4px;

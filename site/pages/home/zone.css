@@ -162,6 +162,9 @@ body.loading-music #zone #passage {
   color: var(--white);
   padding: 3px 6px;
 }
+.zone-top [data-motion] {
+  margin-left: auto;
+}
 #zoneName {
   font-size: 13px;
   font-weight: 400;
@@ -403,6 +406,11 @@ body:not(.flat-art) #lenses .relic :is(img, span) {
     max-width: 43vw;
   }
 }
+@media (max-width: 900px) and (max-height: 480px) {
+  .zone-top:has([data-motion]:not([hidden])) ~ #filmIndex {
+    top: calc(var(--space) + 40px);
+  }
+}
 @media (max-width: 530px) {
   #zone .zone-paths {
     gap: 2px;
@@ -422,6 +430,13 @@ body:not(.flat-art) #lenses .relic :is(img, span) {
   }
 }
 @media (max-width: 375px) {
+  #zone .zone-top:has([data-motion]:not([hidden])) {
+    gap: 4px;
+  }
+  .zone-top:has([data-motion]:not([hidden])) .bracket {
+    font-size: 11px;
+    padding-inline: 3px;
+  }
   #zone .zone-paths {
     align-items: flex-end;
     flex-direction: column-reverse;

@@ -1195,6 +1195,7 @@ function createSculpture() {
   window.addEventListener('pointermove', sense)
   $('wyrm').addEventListener('pointerleave', dismiss)
   window.addEventListener('scroll', bounds, { passive: true })
+  reduceMotion.addEventListener('change', request)
   window.addEventListener('resize', bounds)
   document.addEventListener('visibilitychange', request)
   const observer = new ResizeObserver(bounds)
@@ -1258,6 +1259,7 @@ function createSculpture() {
       $('wyrm').removeEventListener('pointerleave', dismiss)
       window.removeEventListener('resize', bounds)
       window.removeEventListener('scroll', bounds)
+      reduceMotion.removeEventListener('change', request)
       document.removeEventListener('visibilitychange', request)
     },
   }

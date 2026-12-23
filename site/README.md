@@ -20,7 +20,11 @@ Home, info and docs share the navigation in `site/pages/layout.mjs` and the styl
 
 Edit the homepage in `site/pages/home.html` and `site/pages/home/`. Use `/#info`, `/#zone`, `/#download` or `/?channel=sound` to preview a specific view. The build gives scripts and media content-based URLs so they can be cached independently. Visitors’ changes to the demo stay in the current tab.
 
-Open `/?view=everything&layout=semantic` to try the Semantic grid across the sample library. The demo groups posts by keywords and samples colors from thumbnails locally. It runs without a hub or an embedding model. Link cards use saved metadata in `site/pages/home/links.js` and local images, so opening the demo makes no requests to those sites.
+Open `/?view=everything&layout=semantic` to try the Semantic grid across the sample library. The demo groups posts by keywords and samples colors from thumbnails locally. It runs without a hub or an embedding model.
+
+Try `/?view=links` for expandable posts. The initial cards use local metadata and thumbnails. Expanding a saved link fetches its text through the same-origin reader. The preview plays uploaded clips in place. The Flip video and YouTube player load from their hosts on play.
+
+When the system requests reduced motion, Info shows one pose per section and the Zone waits for input. Both offer `[ play motion ]` to restore animation for the current tab.
 
 To update the sample library, add originals to `site/pages/home/media/` or `chamber/`, reference them in the demo and run `npm --prefix site run previews` with ffmpeg and ffprobe installed. Commit the originals and generated previews together. The normal build uses the committed previews.
 
@@ -30,7 +34,9 @@ The Mac command uses the [latest GitHub Release installer](https://github.com/us
 
 ## Cloudflare Workers
 
-Only MP3 and MP4 files under `/media/` go through `scripts/media.mjs` for byte-range playback. The build writes file sizes to `dist/_headers` so the Worker can stream a slice without buffering the whole file. The homepage, docs, scripts and artwork stay on static asset hosting.
+The Worker handles MP3 and MP4 byte ranges under `/media/`. The build writes file sizes to `dist/_headers` so the Worker can stream a slice without buffering the whole file. The homepage, docs, scripts and artwork stay on static asset hosting.
+
+The Worker and local server share `scripts/readings.mjs`. It maps five fixed `/readings/` paths to public sources (including FxTwitter for X posts). Only the sample cards in `pages/home/links.js` use those paths. Pasting a URL never sends it to the Worker.
 
 Connect `user1303836/wzyrm` in Cloudflare Workers & Pages with:
 

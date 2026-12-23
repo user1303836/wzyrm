@@ -5,6 +5,7 @@ import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { byteRange } from './media.mjs';
+import { reading } from './readings.mjs';
 
 const dir = fileURLToPath(new URL('../dist/', import.meta.url));
 const build = () => execFileSync(process.execPath, [fileURLToPath(new URL('build.mjs', import.meta.url))]);
@@ -29,11 +30,17 @@ const types = {
 
 export function preview({ dev = false } = {}) {
   if (!existsSync(join(dir, 'index.html')) || dev) build();
-  return createServer((req, res) => {
-    if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405).end();
+  return createServer(async (req, res) => {
     let path;
     try {
-      path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+      path = new URL(req.url, 'http://localhost').pathname;
+      if (path.startsWith('/readings/')) {
+        const result = await reading(path, req.method);
+        const bytes = await result.arrayBuffer();
+        return res.writeHead(result.status, Object.fromEntries(result.headers)).end(new Uint8Array(bytes));
+      }
+      if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405).end();
+      path = decodeURIComponent(path);
     } catch {
       return res.writeHead(400).end();
     }

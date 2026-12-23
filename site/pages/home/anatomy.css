@@ -157,11 +157,32 @@ body.flat-art #sample {
   transform: rotate(90deg);
 }
 #specimen figcaption {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   font-size: 12px;
   color: var(--white);
+}
+#specimen [data-motion] {
+  min-height: 34px;
+}
+#figureLabel {
+  flex: none;
+}
+#needle {
+  min-width: 0;
+}
+@container (max-width: 350px) {
+  #figureLabel:has(+ [data-motion]:not([hidden])) .fig-index {
+    display: none;
+  }
+}
+@container (max-width: 245px) {
+  #figureLabel:has(+ [data-motion]:not([hidden])) {
+    display: none;
+  }
 }
 #figureLabel,
 #needle {

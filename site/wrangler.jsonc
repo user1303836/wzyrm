@@ -4,7 +4,7 @@
   "main": "./scripts/media.mjs",
   "assets": {
     "binding": "ASSETS",
-    "run_worker_first": ["/media/*.mp3", "/media/*.mp4"],
+    "run_worker_first": ["/media/*.mp3", "/media/*.mp4", "/readings/*"],
     "directory": "./dist",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none"

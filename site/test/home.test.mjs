@@ -38,6 +38,8 @@ test('the site builds a complete homepage from the tracked sources', t => {
   assert.ok(html.includes(siteHeader('info')));
   assert.doesNotMatch(html, /<a\b(?=[^>]*href="\/docs\/)[^>]*target="_blank"/);
   assert.doesNotMatch(html, /class="callout"/);
+  assert.doesNotMatch(html, /id="clipViewer"/);
+  assert.equal(html.match(/\bdata-motion\b hidden/g)?.length, 2);
   assert.match(html, /<button[^>]*data-act="tabdump"[^>]*aria-haspopup="dialog"/);
   assert.match(html, /<a data-download href="\/docs\/#install"/);
   const downloads = html.match(/<dialog id="downloads"[\s\S]*?<\/dialog>/)[0];
@@ -125,9 +127,13 @@ test('saved links render offline, expose searchable text and only match exact UR
     source + '\n;({previewLinks, linkPreview, linkSearch})',
     { URL, icon: () => '', safe: String, book: { linkImages: {} } }
   );
-  for (const url of Object.values(previewLinks)) {
+  for (const [key, url] of Object.entries(previewLinks)) {
     const card = linkPreview(url);
     assert.ok(card.includes(`href="${url}"`));
+    assert.ok(card.includes(`data-link-embed="${key}"`));
+    assert.match(card, /data-read="toggle" aria-expanded="false"/);
+    assert.match(card, /class="embed-body" hidden/);
+    assert.ok(card.includes(url.startsWith('https://x.com/') ? 'Show full post' : 'Expand'));
     assert.doesNotMatch(card, /src="https?:/);
     assert.ok(linkSearch(url).length);
     assert.equal(linkPreview(url + '?extra'), '');

@@ -29,7 +29,42 @@ function pixelBudget(quality, minimum) {
     return budget
   }
 }
-const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)')
+const reduceMotion = (() => {
+  const system = matchMedia('(prefers-reduced-motion: reduce)')
+  const motion = new EventTarget()
+  const buttons = all('[data-motion]')
+  const key = 'wzyrm-full-motion'
+  let enabled = false
+  try {
+    enabled = system.matches && sessionStorage.getItem(key) === 'yes'
+  } catch {}
+  function sync() {
+    const reduced = system.matches && !enabled
+    for (const button of buttons) {
+      button.hidden = !system.matches
+      button.textContent = reduced ? 'play motion' : 'reduce motion'
+    }
+    if (motion.matches === reduced) return
+    motion.matches = reduced
+    motion.dispatchEvent(new Event('change'))
+  }
+  function override(value) {
+    enabled = value
+    try {
+      if (enabled) sessionStorage.setItem(key, 'yes')
+      else sessionStorage.removeItem(key)
+    } catch {}
+    sync()
+  }
+  const reset = () => override(false)
+  for (const button of buttons) button.onclick = () => override(!enabled)
+  system.addEventListener('change', reset)
+  window.addEventListener('pagehide', (e) => {
+    if (!e.persisted) system.removeEventListener('change', reset)
+  })
+  sync()
+  return motion
+})()
 const fileURLs = new Set()
 const book = JSON.parse($('payload').textContent)
 $('payload').remove()

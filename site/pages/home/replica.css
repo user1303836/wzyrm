@@ -295,7 +295,7 @@
   max-width: 100%;
   justify-self: start;
 }
-.entries:not(.grid-list) .pictures.solo :is(img, video) {
+.entries:not(.grid-list) .pictures.solo .photo :is(img, video) {
   display: block;
   max-width: 100%;
   height: auto;

@@ -1,4 +1,16 @@
-function createSemanticGrid({ feed, on, select, showEntry, info, selection, format, fileHTML }) {
+function createSemanticGrid({
+  feed,
+  on,
+  select,
+  showEntry,
+  info,
+  selection,
+  format,
+  fileHTML,
+  photo,
+  playInline,
+  videoLink,
+}) {
   const map = semanticGrid
   const palettes = new WeakMap()
   const pointers = new Map()
@@ -463,24 +475,25 @@ function createSemanticGrid({ feed, on, select, showEntry, info, selection, form
     const open = visual(f)
     const media = o.files
       .map((file, i) =>
-        visual(file)
-          ? `
+        file.type === 'video'
+          ? photo(file, i)
+          : visual(file)
+            ? `
       <button data-file="${i}" data-sg="preview" draggable="true" aria-label="Open ${safe(file.name)}">
         ${visualSrc(file) ? `<img draggable="false" src="${safe(visualSrc(file))}" alt="${safe(file.name)}">` : icon('Video')}
-        ${file.type === 'video' ? icon('Play') : ''}
       </button>`
-          : fileHTML(file, i),
+            : fileHTML(file, i),
       )
       .join('')
     const related = neighbors(c)
-    const card = url && linkPreview(url)
+    const card = url === book.clip.url ? videoLink() : url && linkPreview(url)
     const body = (card ? o.text.replace(url, '') : o.text).trim()
     detail.dataset.id = o.id
     detail.innerHTML = `<div class="sg-head"><button data-sg="topic" style="${tint(c.topic.slot)}">${dot}${c.topic_id}</button>
       ${control('close', 'X', 'Close detail card')}</div>
       <div class="sg-tools">
         <button data-sg="jump" data-semantic-jump>${icon('ArrowRight')}Jump to post <span>${safe(o.channel)}</span></button>
-        ${control('open', open ? 'Images' : 'Info', open ? 'Open in Lightbox' : 'Open Inspector', open ? 'Lightbox' : 'Inspect')}
+        ${f?.type === 'video' ? control('open', 'Play', 'Play or pause video', 'Play') : control('open', open ? 'Images' : 'Info', open ? 'Open in Lightbox' : 'Open Inspector', open ? 'Lightbox' : 'Inspect')}
         ${control('keep', 'Bookmark', 'Keep on Shelf', 'Shelf')}
         ${f ? `<a href="${safe(f.src)}" title="Download" aria-label="Download" download="${safe(f.name)}">${icon('Download')}</a>` : ''}
       </div>
@@ -522,12 +535,16 @@ function createSemanticGrid({ feed, on, select, showEntry, info, selection, form
 
   function preview(file) {
     if (!visual(file)) return info(current().o, file)
+    if (file.type === 'video') {
+      const index = current().o.files.indexOf(file)
+      return playInline(detail.querySelector('.photo[data-file="' + index + '"]'), file)
+    }
     seeFile(
       file,
       cells
         .filter((c) => matching.has(c.item_id))
         .flatMap((c) => c.o.files)
-        .filter(visual),
+        .filter((f) => f.type === 'image'),
     )
   }
 
@@ -557,6 +574,7 @@ function createSemanticGrid({ feed, on, select, showEntry, info, selection, form
     selected = null
     select(null)
     detail.hidden = true
+    detail.replaceChildren()
     if (mode === 'color') {
       const mounted = root
       await readColors()

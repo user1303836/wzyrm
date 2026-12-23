@@ -46,7 +46,7 @@ function mountNotes() {
       guides[j].group.classList.toggle('lit', i === j)
     }
   }
-  function track() {
+  function track(event) {
     if (!panel.open || !stops.length) return
     const y = Math.max(0, reader.scrollTop)
     let key = 0
@@ -56,8 +56,8 @@ function mountNotes() {
     if (state.index !== Math.round(value)) {
       state.index = Math.round(value)
       sync()
-    }
-    state.value = reduceMotion.matches ? 0 : value
+    } else if (reduceMotion.matches && event?.type === 'scroll') return
+    state.value = reduceMotion.matches ? state.index : value
     sculpture.repaint()
   }
   function measure() {

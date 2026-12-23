@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self' https://api.github.com/repos/user1303836/wzyrm/releases/latest; img-src 'self' blob: data:; media-src 'self' blob: data:; worker-src blob:; frame-src https://www.youtube-nocookie.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self' https://api.github.com/repos/user1303836/wzyrm/releases/latest; img-src 'self' blob: data:; media-src 'self' blob: data: https://video.twimg.com/amplify_video/2135377823842140160/; worker-src blob:; frame-src https://www.youtube-nocookie.com; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#000000">
 <meta name="description" content="A local private stash and media locker on your own computer. Chronological channels for notes, links, browser tab dumps, photos, and raw audio in ~/.wzyrm. Zero telemetry, open source, paired over Tailscale with optional encrypted backups.">
 <link rel="canonical" href="https://wzyrm.com/">
@@ -198,7 +198,6 @@
 </footer>
 <!--anatomy-->
 <!--zone-->
-<dialog id="clipViewer" aria-labelledby="watchTitle"><header><a id="watchTitle" target="_blank" rel="noopener noreferrer"></a><button class="bracket" id="watchClose">Close</button></header></dialog>
 <dialog id="frame" aria-labelledby="frameLabel"><header><span id="frameLabel"></span><button id="frameChannel" hidden></button><button class="bracket" id="frameClose">Close</button></header><img id="frameContent" draggable="true" alt=""><video hidden id="frameVideo" playsinline loop controls></video><div><button id="framePrev">Previous</button><button hidden id="frameDoor" data-zone>z o n e</button><button id="frameUse">Use as cover</button><a id="frameSave" download>Save image</a><button id="frameNext">Next</button></div></dialog>
 <dialog id="downloads" aria-labelledby="dlHeading">
   <header><h2 id="dlHeading">wzyrm <span data-release><!--download-version--></span></h2><button class="bracket" id="closeDl">close</button></header>

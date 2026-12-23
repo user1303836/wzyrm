@@ -53,7 +53,13 @@ replica = (() => {
       render()
       if (pane?.kind === 'inspector') drawPane(true)
     },
-    openFile: (o, f) => (visual(f) ? seeFile(f, media()) : info(o, f)),
+    openFile(o, f) {
+      if (f.type === 'video') {
+        showEntry(o, f)
+        playInline(rowFor(o.id).querySelector('.photo[data-file="' + o.files.indexOf(f) + '"]'), f)
+      } else if (visual(f)) seeFile(f, galleryFor(o))
+      else info(o, f)
+    },
     copyText,
     change: () => {
       $('clearDemo').hidden = false
@@ -209,7 +215,19 @@ replica = (() => {
     pinnedTop = feed.scrollTop
   }
   const sheet = createSheet({ feed, on, fileAt, lookup: (id) => lookup(id) })
-  const semantic = createSemanticGrid({ feed, on, select, showEntry, info, selection, format, fileHTML })
+  const semantic = createSemanticGrid({
+    feed,
+    on,
+    select,
+    showEntry,
+    info,
+    selection,
+    format,
+    fileHTML,
+    photo,
+    playInline,
+    videoLink,
+  })
   const keepEnd = new ResizeObserver(() => {
     sheet.resize()
     semantic.resize()
@@ -220,7 +238,7 @@ replica = (() => {
     'scroll',
     () => {
       if (atEnd()) {
-        followEnd = true
+        followEnd = !feed.querySelector('.embed-body[aria-busy]')
         pinnedTop = feed.scrollTop
       } else if (Math.abs(feed.scrollTop - pinnedTop) > 1) followEnd = false
     },
@@ -488,7 +506,7 @@ Jev makes the decisions, an LLM does the writing, and a little program ties it t
         'Monday',
         '6:31 PM',
         'Phone',
-        `https://x.com/zoomerfied/status/2132854258035032411
+        `${previewLinks.zoomer}
 
 Initial reports of a collision between two passenger aircraft, a Delta Airlines CRJ-900 operated by Endeavor Air and an American Airlines A321, on a taxiway at John F. Kennedy International Airport in Queens, New York.`,
       ),
@@ -696,8 +714,9 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     if (!o.files.length && o.text === book.clip.url)
       return `<article class="msg grid-cell grid-clip ${o.id === active ? 'selected' : ''}" tabindex="-1" data-id="${o.id}">${videoLink()}
       <button class="quick-info" data-act="info" title="Inspector" aria-label="Inspect ${safe(book.clip.title)}">${icon('Info')}</button></article>`
-    if (!o.files.length && linkMetadata.has(o.text))
-      return `<article class="msg grid-cell grid-link" tabindex="-1" data-id="${o.id}">${linkPreview(o.text)}
+    const url = !o.files.length && hyperlinks(o.text).find((url) => linkMetadata.has(url))
+    if (url)
+      return `<article class="msg grid-cell grid-link" tabindex="-1" data-id="${o.id}">${linkPreview(url)}
         <button class="quick-info" data-act="info" aria-label="Inspect link" title="Inspector">${icon('Info')}</button></article>`
     if (!o.files.length) return message(o)
     return o.files
@@ -736,42 +755,117 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       </a>
     </div>`
   }
-  const viewer = $('clipViewer')
-  $('watchTitle').textContent = book.clip.title
-  $('watchTitle').href = book.clip.url
-  on($('watchClose'), 'click', () => viewer.close())
-  on(viewer, 'close', () => viewer.querySelector('iframe')?.remove())
-  function stopEmbed() {
-    if (viewer.open) viewer.close()
-    for (const node of all('.video-player iframe', feed)) {
+  function stopEmbed(except) {
+    for (const video of all('video[controls]', frame)) {
+      if (video !== except && !video.paused) video.pause()
+    }
+    for (const node of all('.video-player iframe', frame)) {
       node.previousElementSibling.hidden = false
       node.remove()
     }
   }
+  function playInline(poster, f) {
+    if (!poster) return
+    if (poster.matches('video')) {
+      if (!poster.paused) return poster.pause()
+      poster.play().catch(() => {})
+      return
+    }
+    const video = document.createElement('video')
+    video.className = 'photo inline-film'
+    video.controls = true
+    video.playsInline = true
+    video.dataset.file = poster.dataset.file
+    video.setAttribute('aria-label', f.name)
+    if (f.preview) video.poster = f.preview
+    video.src = f.src
+    poster.replaceWith(video)
+    video.focus({ preventScroll: true })
+    video.play().catch((error) => {
+      if (!video.isConnected || error.name === 'AbortError' || error.name === 'NotAllowedError') return
+      video.replaceWith(poster)
+      say('This browser cannot play that clip.')
+    })
+  }
+  on(
+    frame,
+    'play',
+    (e) => {
+      if (!e.target.matches('video[controls]')) return
+      player.pause()
+      stopEmbed(e.target)
+    },
+    { capture: true },
+  )
   on(player, 'play', stopEmbed)
+  on($('frameVideo'), 'play', stopEmbed)
+  on(window, 'pagehide', stopEmbed)
+  for (const panel of [$('info'), $('zone'), $('downloads')]) {
+    on(panel, 'toggle', () => {
+      if (panel.open) stopEmbed()
+    })
+  }
   on(feed, 'click', (e) => {
-    const poster = e.target.closest('.clip-poster')
+    let poster = e.target.closest('.clip-poster')
     if (!poster || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
-    player.pause()
     // A file URL can't send the origin YouTube requires. Its poster remains a direct watch link.
     if (!/^https?:$/.test(location.protocol)) return
     e.preventDefault()
+    player.pause()
     stopEmbed()
+    if (poster.closest('.grid-clip')) {
+      const o = lookup(poster.closest('[data-id]').dataset.id)
+      switchLayout('stream')
+      poster = rowFor(o.id).querySelector('.clip-poster')
+      poster.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
     const iframe = document.createElement('iframe')
     iframe.title = book.clip.title
     iframe.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen'
     iframe.allowFullscreen = true
     iframe.referrerPolicy = 'strict-origin-when-cross-origin'
     iframe.src = 'https://www.youtube-nocookie.com/embed/' + book.clip.id + '?autoplay=1&playsinline=1&rel=0'
-    if (poster.closest('.grid-clip') || poster.clientWidth < 200 || poster.clientHeight < 200) {
-      viewer.append(iframe)
-      viewer.showModal()
-    } else {
-      poster.hidden = true
-      poster.after(iframe)
-    }
+    poster.hidden = true
+    poster.after(iframe)
     iframe.focus({ preventScroll: true })
   })
+  function messageText(o) {
+    if (o.text === book.clip.url) return videoLink()
+    const url = hyperlinks(o.text).find((url) => linkMetadata.has(url))
+    const text = url ? o.text.replace(url, '').trim() : o.text
+    const card = url ? linkPreview(url) : ''
+    if (!text) return card
+    const body = '<p>' + format(text) + '</p>'
+    if (text.length < 260 && text.split('\n').length < 5) return body + card
+    return `<div class="post-note" data-embed-expanded="false">${body}
+      <div class="embed-actions"><button data-read="note" aria-expanded="false">Show full post${icon('ChevronDown')}</button></div>
+    </div>${card}`
+  }
+  function readAction(btn, o) {
+    if (btn.closest('.sheet-grid')) {
+      switchLayout('stream')
+      btn = rowFor(o.id).querySelector('[data-read]')
+      safeFocus(btn)
+    }
+    const card = btn.closest('.link-card, .post-note')
+    const action = btn.dataset.read
+    if (action === 'copy') return copyText(card.querySelector('.embed-body').innerText.trim())
+    if (feed.contains(card)) followEnd = false
+    if (action === 'note') {
+      const expanded = btn.getAttribute('aria-expanded') !== 'true'
+      card.dataset.embedExpanded = String(expanded)
+      btn.setAttribute('aria-expanded', expanded)
+      btn.innerHTML = expanded ? 'Collapse' + icon('ChevronUp') : 'Show full post' + icon('ChevronDown')
+    } else {
+      if (action === 'retry') card.querySelector('.embed-body').hidden = true
+      expandPost(card)
+    }
+    const row = card.closest('.msg')
+    if (row && feed.contains(row)) {
+      if (card.dataset.embedExpanded === 'true') feed.scrollTop = row.offsetTop - feed.offsetTop - 6
+      else row.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+    } else card.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+  }
   function message(o) {
     const acts =
       button('pin', o.pinned ? 'PinOff' : 'Pin', o.pinned ? 'Unpin' : 'Pin', o.pinned) +
@@ -819,9 +913,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       '<div class="act-group">' +
       acts +
       '</div></div>' +
-      (o.text === book.clip.url
-        ? videoLink()
-        : linkPreview(o.text) || (o.text ? '<p>' + format(o.text) + '</p>' : '')) +
+      messageText(o) +
       (o.tags.length
         ? '<div class="feed-tags">' +
           o.tags
@@ -1207,7 +1299,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
   }
   function galleryFor(o) {
     const group = visible()
-    return (group.includes(o) ? group : [o]).flatMap((entry) => entry.files).filter(visual)
+    return (group.includes(o) ? group : [o]).flatMap((entry) => entry.files).filter((f) => f.type === 'image')
   }
   async function showEntry(o, file) {
     if (!o) return
@@ -1727,7 +1819,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     pin: (o) => toggle(o, 'pinned'),
     shelve: (o) => toggle(o, 'shelf'),
     image: (o, f) => seeFile(f, galleryFor(o)),
-    video: (o, f) => seeFile(f, galleryFor(o)),
+    video: (o, f, btn) => playInline(btn, f),
     play: (o, f) => startSound(f),
     remove: (o) => confirmDelete(o),
     removeFile: (o, f) => confirmDelete(o, f),
@@ -1768,6 +1860,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
   }
   let lastFileRow
   on(frame, 'click', (e) => {
+    if (e.target.matches('video[controls]')) return
     const previousFileRow = lastFileRow
     lastFileRow = null
     const btn = e.target.closest('button')
@@ -1775,6 +1868,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     const o = root ? lookup(root.dataset.id) : toolbarItem()
     const index = e.target.closest('[data-file]')?.dataset.file
     const f = o?.files[index]
+    if (btn?.dataset.read) return readAction(btn, o)
     if (btn?.matches('[data-sort],[data-kind-filter],[data-ext-filter],[data-library]'))
       return library.control(btn, toggleAll)
     if (
@@ -1809,7 +1903,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       if (f && root?.classList.contains('sample-row') && !e.target.closest('a,input')) actions.listen(o, f)
       if (
         root?.classList.contains('peek-post') &&
-        !e.target.closest('a,input,textarea,select') &&
+        !e.target.closest('a,input,textarea,select,.link-card') &&
         getSelection()?.isCollapsed !== false
       )
         showEntry(o)
@@ -1839,7 +1933,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       pane.minutes = Number(d.range)
       drawPane()
       safeFocus(drawer.querySelector('[aria-pressed=true][data-range]'))
-    } else if (d.rail || d.act) actions[d.rail || d.act]?.(o, f)
+    } else if (d.rail || d.act) actions[d.rail || d.act]?.(o, f, btn)
   })
   $('add-chan-btn').onclick = createChannel
   $('sb-qf-btn').onclick = () => search()
@@ -2398,6 +2492,10 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       return true
     }
     if (e.shiftKey || key === 'x') return false
+    if (target?.querySelector('[data-read]') && !f) {
+      if (!e.repeat) target.querySelector('[data-read]').click()
+      return true
+    }
     if (o.text === book.clip.url && key === ' ') {
       if (!e.repeat) rowFor(o.id)?.querySelector('.clip-poster:not([hidden])')?.click()
       return true
@@ -2413,7 +2511,10 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     if (!e.repeat) {
       if (f && visual(f)) {
         select(o, f)
-        if (key === 'enter') seeFile(f, galleryFor(o))
+        if (f.type === 'video') {
+          const button = rowFor(o.id, f)?.querySelector('.photo[data-file="' + o.files.indexOf(f) + '"]')
+          playInline(button, f)
+        } else if (key === 'enter') seeFile(f, galleryFor(o))
         else spacePreview.press({ o, f })
       } else if (f?.type === 'audio') {
         select(o, f)
@@ -2424,6 +2525,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
     return true
   }
   function keydown(e) {
+    if (e.target.matches('video[controls]') && !['Escape', 'Tab'].includes(e.key)) return true
     const mod = e.ctrlKey || e.metaKey
     const key = e.key.toLowerCase()
     if (mod && !e.altKey && !e.shiftKey && (key === 'k' || key === 'f')) {
@@ -2442,7 +2544,7 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
         e.preventDefault()
         close()
       } else if (e.key === 'Tab') {
-        const choices = all('a,button,input,select', dialog).filter(
+        const choices = all('a,button,input,select,video[controls]', dialog).filter(
           (el) => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length,
         )
         const index = choices.indexOf(document.activeElement)

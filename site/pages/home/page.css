@@ -657,21 +657,6 @@ dialog h2 {
     grid-template-areas: "os source copy" "step source copy" "command command command";
   }
 }
-#clipViewer {
-  padding: 14px;
-  width: min(92vw, 860px, max(430px, 143dvh));
-}
-#clipViewer iframe {
-  display: block;
-  width: 100%;
-  margin-top: 12px;
-  aspect-ratio: 16/9;
-  min-height: 200px;
-  border: 0;
-}
-#watchClose {
-  flex: none;
-}
 #frame {
   padding: 14px 15px 16px;
   background: #030303;
