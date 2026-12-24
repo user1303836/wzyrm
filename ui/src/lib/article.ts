@@ -57,6 +57,7 @@ function inlineText(nodes: Inline[]): string {
   return nodes.map(node => {
     if (node.kind === 'break') return '\n';
     if (node.kind === 'footnoteRef') return `[${node.label}]`;
+    if (node.kind === 'omission') return '';
     return 'children' in node ? inlineText(node.children) : node.value;
   }).join('');
 }
@@ -257,6 +258,104 @@ export interface ArticleRepresentation {
   canToggleSavedText: boolean;
 }
 
+export type ReaderMatchStatus = 'idle' | 'verified' | 'missing' | 'ambiguous';
+
+export interface ReaderMatchBannerState {
+  visible: boolean;
+  dataStatus: 'saved-text' | 'missing' | 'ambiguous' | null;
+  message: string;
+  toggleLabel: 'Show saved text that matched' | 'Show formatted Markdown' | null;
+}
+
+export function resolveReaderMatchBanner(opts: {
+  hasHighlightQuery: boolean;
+  hasQuote: boolean;
+  quoteMissing?: boolean;
+  viewingSavedText: boolean;
+  matchStatus: ReaderMatchStatus;
+  savedTextStatus: 'verified' | 'missing' | 'ambiguous';
+  canToggleSavedText: boolean;
+}): ReaderMatchBannerState {
+  if (opts.hasQuote) {
+    if (!opts.quoteMissing) {
+      return { visible: false, dataStatus: null, message: '', toggleLabel: null };
+    }
+    return {
+      visible: true,
+      dataStatus: 'missing',
+      message: 'That passage is no longer in the updated article.',
+      toggleLabel: null
+    };
+  }
+  if (!opts.hasHighlightQuery) {
+    return { visible: false, dataStatus: null, message: '', toggleLabel: null };
+  }
+  if (opts.viewingSavedText) {
+    const toggleLabel = opts.canToggleSavedText ? 'Show formatted Markdown' : null;
+    if (opts.matchStatus === 'verified') {
+      return {
+        visible: true,
+        dataStatus: 'saved-text',
+        message: 'Showing saved plain text that matched.',
+        toggleLabel
+      };
+    }
+    if (opts.matchStatus === 'ambiguous') {
+      return {
+        visible: true,
+        dataStatus: 'ambiguous',
+        message: 'Matched passage appears multiple times in saved plain text.',
+        toggleLabel
+      };
+    }
+    if (opts.matchStatus === 'missing') {
+      return {
+        visible: true,
+        dataStatus: 'missing',
+        message: 'That passage is no longer in the updated article.',
+        toggleLabel
+      };
+    }
+    return { visible: false, dataStatus: null, message: '', toggleLabel: null };
+  }
+  if (opts.matchStatus === 'ambiguous') {
+    return {
+      visible: true,
+      dataStatus: 'ambiguous',
+      message: 'Matched passage appears multiple times in this view.',
+      toggleLabel:
+        opts.canToggleSavedText && opts.savedTextStatus === 'verified'
+          ? 'Show saved text that matched'
+          : null
+    };
+  }
+  if (opts.matchStatus === 'missing') {
+    if (opts.canToggleSavedText && opts.savedTextStatus === 'verified') {
+      return {
+        visible: true,
+        dataStatus: 'missing',
+        message: 'Matched text is not shown in this formatted Markdown view.',
+        toggleLabel: 'Show saved text that matched'
+      };
+    }
+    if (opts.canToggleSavedText && opts.savedTextStatus === 'ambiguous') {
+      return {
+        visible: true,
+        dataStatus: 'ambiguous',
+        message: 'Matched passage appears multiple times in saved plain text.',
+        toggleLabel: null
+      };
+    }
+    return {
+      visible: true,
+      dataStatus: 'missing',
+      message: 'That passage is no longer in the updated article.',
+      toggleLabel: null
+    };
+  }
+  return { visible: false, dataStatus: null, message: '', toggleLabel: null };
+}
+
 export function articleRepresentation(link?: Archive, preferSavedText = false): ArticleRepresentation {
   const savedText = link?.article_text?.trim() ? link.article_text : '';
   const content = link ? articleContent(link) : null;
@@ -404,51 +503,82 @@ export function articleOmissions(
 
   let seq = 0;
 
-  // Step 1: Explicit Markdown omission blocks (`> [!OMITTED:...]`).
-  // Never collapse distinct omission blocks that share the article page URL.
+  // Step 1: Explicit Markdown omission blocks (`> [!OMITTED:...]`) and inline table-cell omissions (`[!OMITTED:...]`).
+  // Never collapse distinct omission markers that share the article page URL.
+  function recordExplicitOmission(entry: {
+    id?: string;
+    omissionKind: ArticleOmissionKind;
+    label: string;
+    sourceUrl?: string;
+  }) {
+    let matched = entry.id ? apiById.get(entry.id) : undefined;
+    if (matched && consumedApi.has(matched)) matched = undefined;
+    if (!matched && !entry.id) {
+      const entryLabel = (entry.label ?? '').trim();
+      matched = apiEntries.find(
+        (candidate) =>
+          !consumedApi.has(candidate) &&
+          !candidate.reason &&
+          candidate.kind === entry.omissionKind &&
+          (candidate.label ?? '').trim() === entryLabel &&
+          (!entry.sourceUrl || !candidate.source_url || candidate.source_url === entry.sourceUrl)
+      );
+    }
+    if (matched) consumedApi.add(matched);
+
+    const kind = matched?.kind ?? entry.omissionKind;
+    const sourceUrl = entry.sourceUrl || matched?.source_url;
+    pushById({
+      id: entry.id ?? matched?.id ?? `om-md-${++seq}`,
+      kind,
+      label: entry.label || matched?.label,
+      source_url: sourceUrl,
+      reason: matched?.reason
+    });
+    if (kind === 'image_failed' && sourceUrl && isSpecificAssetUrl(sourceUrl) && !isInlineFigureUrl(sourceUrl)) {
+      explicitRemoteUrls.add(sourceUrl);
+      reportedRemoteUrls.add(sourceUrl);
+    }
+  }
+
+  function visitInlineOmissions(nodes: Inline[]) {
+    for (const node of nodes) {
+      if (node.kind === 'omission') {
+        recordExplicitOmission(node);
+      } else if ('children' in node) {
+        visitInlineOmissions(node.children);
+      }
+    }
+  }
+
   function visitBlocks(list: Block[]) {
     for (const block of list) {
       if (block.kind === 'omission') {
-        let matched = block.id ? apiById.get(block.id) : undefined;
-        if (matched && consumedApi.has(matched)) matched = undefined;
-        if (!matched && !block.id) {
-          const blockLabel = (block.label ?? '').trim();
-          matched = apiEntries.find(
-            (entry) =>
-              !consumedApi.has(entry) &&
-              !entry.reason &&
-              entry.kind === block.omissionKind &&
-              (entry.label ?? '').trim() === blockLabel &&
-              (!block.sourceUrl || !entry.source_url || entry.source_url === block.sourceUrl)
-          );
-        }
-        if (matched) consumedApi.add(matched);
-
-        const kind = matched?.kind ?? block.omissionKind;
-        const sourceUrl = block.sourceUrl || matched?.source_url;
-        pushById({
-          id: block.id ?? matched?.id ?? `om-md-${++seq}`,
-          kind,
-          label: block.label || matched?.label,
-          source_url: sourceUrl,
-          reason: matched?.reason
-        });
-        if (kind === 'image_failed' && sourceUrl && isSpecificAssetUrl(sourceUrl) && !isInlineFigureUrl(sourceUrl)) {
-          explicitRemoteUrls.add(sourceUrl);
-          reportedRemoteUrls.add(sourceUrl);
-        }
-      } else if (block.kind === 'quote' || block.kind === 'callout' || block.kind === 'details') {
+        recordExplicitOmission(block);
+      } else if (block.kind === 'quote' || block.kind === 'callout') {
         visitBlocks(block.blocks);
+      } else if (block.kind === 'details') {
+        visitInlineOmissions(block.summary);
+        visitBlocks(block.blocks);
+      } else if (block.kind === 'table') {
+        for (const cell of block.header) visitInlineOmissions(cell);
+        for (const row of block.rows) {
+          for (const cell of row) visitInlineOmissions(cell);
+        }
       } else if (block.kind === 'deflist') {
         for (const item of block.items) {
+          visitInlineOmissions(item.term);
           for (const def of item.definitions) visitBlocks(def);
         }
       } else if (block.kind === 'footnotes') {
         for (const fn of block.items) visitBlocks(fn.blocks);
       } else if (block.kind === 'list') {
         for (const item of block.items) {
+          visitInlineOmissions(item.children);
           if (item.blocks) visitBlocks(item.blocks);
         }
+      } else if ('children' in block) {
+        visitInlineOmissions(block.children);
       }
     }
   }

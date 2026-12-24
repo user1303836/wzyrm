@@ -255,6 +255,26 @@
   </aside>
 {/snippet}
 
+{#snippet inlineOmissionPill(kind: ArticleOmissionKind, label: string, reason: string, href: string, showRefresh = false)}
+  <span class="article-omission-inline" data-article-omission={kind} data-search-ignore>
+    <Icon name={omissionIcon(kind)} size={12} class="omission-inline-icon" />
+    <span class="omission-inline-label">{label || omissionKindTitle(kind)}</span>
+    <span class="omission-inline-reason">{formatOmissionReason(kind, reason)}</span>
+    {#if showRefresh && onRefreshArticle}
+      <button type="button" class="omission-inline-action" onclick={onRefreshArticle}>
+        <Icon name="refresh" size={11} />
+        <span>Re-archive</span>
+      </button>
+    {/if}
+    {#if href}
+      <a class="omission-inline-link" {href} target="_blank" rel="noopener noreferrer">
+        <span>Open original</span>
+        <Icon name="external-link" size={11} />
+      </a>
+    {/if}
+  </span>
+{/snippet}
+
 {#snippet inline(nodes: Inline[], interactive: boolean)}
   {#each nodes as node}
     {#if node.kind === 'text'}
@@ -303,6 +323,19 @@
       {:else}
         #{node.value}
       {/if}
+    {:else if node.kind === 'omission'}
+      {@const matched = node.id ? omissionsById.get(node.id) : undefined}
+      {@const kind = matched?.kind ?? node.omissionKind}
+      {@const rawTarget = (node.sourceUrl && safeExternalLink(node.sourceUrl) ? node.sourceUrl : '') || (matched?.source_url && safeExternalLink(matched.source_url) ? matched.source_url : '') || safeArticleHref}
+      {@const cleanHref = cleanExternalFigureUrl(rawTarget, safeArticleHref)}
+      {@const targetHref = cleanHref && safeExternalLink(cleanHref) ? cleanHref : safeArticleHref}
+      {@render inlineOmissionPill(
+        kind,
+        node.label || matched?.label || '',
+        formatOmissionReason(kind, matched?.reason),
+        targetHref,
+        matched?.reason === 'archived_asset_missing' || (kind === 'svg_failed' && isInlineFigureUrl(rawTarget))
+      )}
     {:else if node.kind === 'image'}
       {@const cached = cachedFigure(node)}
       {#if cached}
@@ -328,13 +361,27 @@
           />
         </button>
       {:else}
+        {@const target = node.src ?? node.href}
+        {@const isInlineFig = isInlineFigureUrl(target)}
+        {@const rawHit = mediaByUrl?.get(target) ?? mediaByUrl?.get(node.href)}
+        {@const runtimeFailed = Boolean(rawHit && failedMedia.has(rawHit.blob_url))}
         {@const cleanInlineHref = cleanExternalFigureUrl(node.href, safeArticleHref)}
-        {#if cleanInlineHref && safeExternalLink(cleanInlineHref)}
-          <a class="figure" href={cleanInlineHref} target="_blank" rel="noopener noreferrer">
+        {@const safeHref = cleanInlineHref && safeExternalLink(cleanInlineHref) ? cleanInlineHref : safeArticleHref}
+        {#if canRenderFigures && (isInlineFig || mediaHydrated || runtimeFailed)}
+          {@const missKind = isInlineFig || rawHit?.mime_type === 'image/svg+xml' ? 'svg_failed' : 'image_failed'}
+          {@render inlineOmissionPill(
+            missKind,
+            isMeaningfulFigureCaption(node.value) ? node.value.trim() : '',
+            formatOmissionReason(missKind, isInlineFig ? 'archived_asset_missing' : 'remote_image_unavailable'),
+            safeHref,
+            isInlineFig
+          )}
+        {:else if safeHref}
+          <a class="figure" data-search-ignore href={safeHref} target="_blank" rel="noopener noreferrer">
             <Icon name="image" size={14} />{node.value || 'View image'}
           </a>
         {:else}
-          <span class="figure"><Icon name="image" size={14} />{node.value || 'Image unavailable'}</span>
+          <span class="figure" data-search-ignore><Icon name="image" size={14} />{node.value || 'Image unavailable'}</span>
         {/if}
       {/if}
     {:else if node.kind === 'link' || node.kind === 'url'}
@@ -633,6 +680,7 @@
   [data-article-body="reader"] { font-size: 16px; line-height: 1.7; }
   [data-article-body="preview"] { font-size: 13px; line-height: 1.55; }
   [data-article-body] > :global(* + *), [data-article-body] blockquote > :global(* + *) { margin-top: 1em; }
+  [data-article-body] :is(.details-body, .callout-body, dd) > :global(* + *) { margin-top: 0.75em; }
   [data-article-body] > .heading:not(:first-child) { margin-top: 1.6em; }
   [data-article-body] .heading { text-wrap: balance; }
   [data-article-body] .heading + :global(*) { margin-top: .5em; }
@@ -653,11 +701,15 @@
   }
   .figure :global(svg) { flex: none; align-self: center; }
   .article-figure {
-    margin: 0;
+    margin-inline: 0;
+    margin-bottom: 0;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     max-width: 100%;
+  }
+  [data-article-body] .article-figure:first-child {
+    margin-top: 0;
   }
   .article-figure-frame, .inline-figure-frame {
     display: inline-flex;
@@ -842,7 +894,11 @@
 
   /* Definition Lists */
   .article-dl {
-    margin: 0;
+    margin-inline: 0;
+    margin-bottom: 0;
+  }
+  [data-article-body] .article-dl:first-child {
+    margin-top: 0;
   }
   .article-dl dt {
     font-weight: 600;
@@ -1030,6 +1086,68 @@
     white-space: nowrap;
   }
   .omission-link:hover {
+    color: var(--accent-hover);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .article-omission-inline {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 6px;
+    max-width: 100%;
+    padding: 3px 8px;
+    margin: 1px 0;
+    border-radius: var(--radius-control);
+    border: 1px dashed var(--border-strong);
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    font-size: 12px;
+    line-height: 1.35;
+    vertical-align: baseline;
+  }
+  .article-omission-inline :global(.omission-inline-icon) {
+    color: var(--ink-muted);
+    flex: none;
+  }
+  .omission-inline-label {
+    color: var(--ink-primary);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .omission-inline-reason {
+    color: var(--ink-secondary);
+    padding-left: 6px;
+    border-left: 1px solid var(--border-subtle);
+  }
+  .omission-inline-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 6px;
+    border-radius: var(--radius-micro);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-size: 11.5px;
+    font-weight: 500;
+    transition: border-color 110ms ease, background-color 110ms ease;
+  }
+  .omission-inline-action:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+  }
+  .omission-inline-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--accent);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .omission-inline-link:hover {
     color: var(--accent-hover);
     text-decoration: underline;
     text-underline-offset: 2px;

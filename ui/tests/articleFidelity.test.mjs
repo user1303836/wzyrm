@@ -11,6 +11,7 @@ import {
   formatOmissionReason,
   isInlineFigureUrl,
   mediaNeedsMat,
+  resolveReaderMatchBanner,
   shouldShowAltAsCaption,
   summarizeArticleOmissions
 } from '../src/lib/article.ts';
@@ -18,7 +19,7 @@ import { articleContentRevision, createArticleMediaController } from '../src/lib
 import { parseMarkdown } from '../src/lib/markdown.ts';
 import { parseTeXToMathML } from '../src/lib/math.ts';
 import { parseMermaid } from '../src/lib/mermaid.ts';
-import { highlightPassageChecked } from '../src/lib/quickFind.ts';
+import { highlightPassageChecked, verifyPassageInText } from '../src/lib/quickFind.ts';
 
 test('GFM tables parse alignment, escaped pipes, inline code pipes, and safe in-cell <br> breaks without leaking raw HTML', () => {
   const md = [
@@ -377,92 +378,117 @@ test('cross-layer Go/UI omission reconciliation never collapses shared page URLs
 });
 
 test('Repair 1 highlight auto-opens closed <details>, horizontally reveals wide table cells, and ignores [data-search-ignore] chrome', () => {
-  const prevDoc = globalThis.document;
-  const prevNodeFilter = globalThis.NodeFilter;
-  const prevRange = globalThis.Range;
-  const prevWin = globalThis.window;
-  try {
-    globalThis.NodeFilter = { SHOW_ELEMENT: 1, SHOW_TEXT: 4 };
-    const tableScroll = {
-      scrollLeft: 0,
-      scrollWidth: 900,
-      clientWidth: 320,
-      getBoundingClientRect: () => ({ left: 100, right: 420, top: 200, bottom: 320, width: 320, height: 120 })
-    };
-    const closedDetails = {
-      tagName: 'DETAILS',
-      open: false,
-      parentElement: null
-    };
-    const makeTd = () => ({
-      tagName: 'TD',
-      parentElement: closedDetails,
-      closest(sel) {
-        if (sel === '[data-search-ignore]') return null;
-        if (sel === 'pre, [data-article-table-scroll]') return tableScroll;
-        return this;
-      }
-    });
-    const td1 = makeTd();
-    const td2 = makeTd();
-    const ignoredEl = {
-      tagName: 'ASIDE',
-      parentElement: null,
-      closest: (sel) => (sel === '[data-search-ignore]' ? ignoredEl : null)
-    };
-    const root = { contains: (el) => el === td1 || el === td2 || el === closedDetails };
+    const prevDoc = globalThis.document;
+    const prevNodeFilter = globalThis.NodeFilter;
+    const prevRange = globalThis.Range;
+    const prevWin = globalThis.window;
+    const prevCss = globalThis.CSS;
+    const prevHighlight = globalThis.Highlight;
+    const events = [];
+    try {
+      globalThis.NodeFilter = { SHOW_ELEMENT: 1, SHOW_TEXT: 4 };
+      const tableScroll = {
+        scrollLeft: 0,
+        scrollWidth: 900,
+        clientWidth: 320,
+        getBoundingClientRect: () => ({ left: 100, right: 420, top: 200, bottom: 320, width: 320, height: 120 })
+      };
+      let detailsOpen = false;
+      const closedDetails = {
+        tagName: 'DETAILS',
+        get open() { return detailsOpen; },
+        set open(val) {
+          detailsOpen = Boolean(val);
+          if (detailsOpen) events.push('details:open');
+        },
+        parentElement: null
+      };
+      const makeTd = () => ({
+        tagName: 'TD',
+        parentElement: closedDetails,
+        closest(sel) {
+          if (sel === '[data-search-ignore]') return null;
+          if (sel === 'pre, [data-article-table-scroll]') return tableScroll;
+          return this;
+        }
+      });
+      const td1 = makeTd();
+      const td2 = makeTd();
+      const ignoredEl = {
+        tagName: 'ASIDE',
+        parentElement: null,
+        closest: (sel) => (sel === '[data-search-ignore]' ? ignoredEl : null)
+      };
+      const root = { contains: (el) => el === td1 || el === td2 || el === closedDetails };
 
-    const makeText = (data, parent) => ({
-      nodeType: 3,
-      data,
-      length: data.length,
-      parentElement: parent
-    });
+      const makeText = (data, parent) => ({
+        nodeType: 3,
+        data,
+        length: data.length,
+        parentElement: parent
+      });
 
-    const nodes = [
-      makeText('Interactive chart wasn’t archived offline', ignoredEl),
-      makeText('DolphinBench', td1),
-      makeText('0.768', td2)
-    ];
+      const nodes = [
+        makeText('Interactive chart wasn’t archived offline', ignoredEl),
+        makeText('DolphinBench', td1),
+        makeText('0.768', td2)
+      ];
 
-    globalThis.Range = class StubRange {
-      setStart(node, offset) { this.startContainer = node; this.startOffset = offset; }
-      setEnd(node, offset) { this.endContainer = node; this.endOffset = offset; }
-      getBoundingClientRect() {
-        // Before details opens, bounds would be zero; assert details was already opened!
-        assert.equal(closedDetails.open, true, '<details> must open BEFORE getBoundingClientRect()');
-        return { left: 620, right: 680, top: 240, bottom: 260, width: 60, height: 20 };
-      }
-    };
-    globalThis.window = { getSelection: () => ({ removeAllRanges() {}, addRange() {}, rangeCount: 0 }) };
-    globalThis.document = {
-      createTreeWalker() {
-        let i = 0;
-        return { nextNode: () => nodes[i++] ?? null };
-      }
-    };
+      globalThis.Range = class StubRange {
+        setStart(node, offset) { this.startContainer = node; this.startOffset = offset; }
+        setEnd(node, offset) { this.endContainer = node; this.endOffset = offset; }
+        getBoundingClientRect() {
+          events.push('range:getBoundingClientRect');
+          assert.equal(closedDetails.open, true, '<details> must open BEFORE getBoundingClientRect()');
+          return { left: 620, right: 680, top: 240, bottom: 260, width: 60, height: 20 };
+        }
+      };
+      globalThis.Highlight = class StubHighlight {
+        constructor(...ranges) { this.ranges = ranges; }
+      };
+      const registered = new Map();
+      globalThis.CSS = {
+        highlights: {
+          set(name, val) {
+            events.push('highlights:set');
+            assert.equal(closedDetails.open, true, '<details> must open BEFORE CSS.highlights.set() (P2-05)');
+            registered.set(name, val);
+          },
+          delete(name) { registered.delete(name); }
+        }
+      };
+      globalThis.window = { getSelection: () => ({ removeAllRanges() {}, addRange() {}, rangeCount: 0 }) };
+      globalThis.document = {
+        createTreeWalker() {
+          let i = 0;
+          return { nextNode: () => nodes[i++] ?? null };
+        }
+      };
 
-    const res = highlightPassageChecked(
-      root,
-      {
-        source: 'article',
-        label: 'Article',
-        snippet: 'DolphinBench 0.768',
-        highlights: [{ start: 0, end: 12 }]
-      },
-      undefined,
-      'search-match'
-    );
-    assert.equal(res.status, 'verified');
-    assert.equal(closedDetails.open, true);
-    assert.ok(tableScroll.scrollLeft > 0, 'wide table scroll container should reveal off-screen cell');
-    res.clear?.();
-  } finally {
-    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
-    if (prevNodeFilter === undefined) delete globalThis.NodeFilter; else globalThis.NodeFilter = prevNodeFilter;
-    if (prevRange === undefined) delete globalThis.Range; else globalThis.Range = prevRange;
-    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
-  }
+      const res = highlightPassageChecked(
+        root,
+        {
+          source: 'article',
+          label: 'Article',
+          snippet: 'DolphinBench 0.768',
+          highlights: [{ start: 0, end: 12 }]
+        },
+        undefined,
+        'search-match'
+      );
+      assert.equal(res.status, 'verified');
+      assert.equal(closedDetails.open, true);
+      assert.ok(tableScroll.scrollLeft > 0, 'wide table scroll container should reveal off-screen cell');
+      assert.deepEqual(events.slice(0, 3), ['details:open', 'highlights:set', 'range:getBoundingClientRect']);
+      res.clear?.();
+    } finally {
+      if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+      if (prevNodeFilter === undefined) delete globalThis.NodeFilter; else globalThis.NodeFilter = prevNodeFilter;
+      if (prevRange === undefined) delete globalThis.Range; else globalThis.Range = prevRange;
+      if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+      if (prevCss === undefined) delete globalThis.CSS; else globalThis.CSS = prevCss;
+      if (prevHighlight === undefined) delete globalThis.Highlight; else globalThis.Highlight = prevHighlight;
+    }
 });
 
 test('articleMediaController invalidates attempted on refresh, discards stale pre-refresh hydration & hub switches, and tracks content revision', async () => {
@@ -530,6 +556,268 @@ test('articleMediaController invalidates attempted on refresh, discards stale pr
   const r2 = await p2;
   assert.equal(r2, null);
   assert.deepEqual(callbacks, [['refresh', 'item-1']]);
+});
+
+test('P1-08: articleMediaController defers hydration during active refresh, rejects stale seq, handles failed refresh & hub switch', async () => {
+  let hub = 'http://hub-a.test';
+  let hydrateResolvers = [];
+  let refreshResolvers = [];
+  let hydrateCalls = 0;
+  const seqEvents = [];
+
+  const ctrl = createArticleMediaController({
+    getHubUrl: () => hub,
+    needsHydration: (l) => !l.media_hydrated,
+    cacheLinkMedia: () => {
+      hydrateCalls++;
+      return new Promise((resolve, reject) => { hydrateResolvers.push({ resolve, reject }); });
+    },
+    refreshLinkArticle: () => new Promise((resolve, reject) => { refreshResolvers.push({ resolve, reject }); })
+  });
+
+  const oldLink = {
+    id: 'link-race',
+    item_id: 'item-race',
+    url: 'https://example.org/race',
+    domain: 'example.org',
+    article_markdown: 'Old markdown ![pic](https://cdn.example/a.png)',
+    article_text: 'Old text',
+    media_hydrated: false,
+    status: 'ready',
+    created_at: '2026-12-24T00:00:00Z'
+  };
+
+  // Order 1 (exact qa-round-1 repro): start refresh FIRST, then call ensureLinkMediaCached while pending.
+  const refreshP = ctrl.refreshLinkEmbed(oldLink, (item) => seqEvents.push(['refresh', item.seq]));
+  ctrl.ensureLinkMediaCached(oldLink, (item) => seqEvents.push(['hydrate', item.seq]));
+  assert.equal(hydrateCalls, 0, 'hydration MUST defer while refresh is in flight');
+
+  const freshLink = {
+    ...oldLink,
+    article_markdown: 'Fresh markdown after refresh',
+    article_text: 'Fresh text',
+    media_hydrated: true
+  };
+  refreshResolvers.shift().resolve({ link: freshLink, item: { id: 'item-race', seq: 3 } });
+  await refreshP;
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(hydrateCalls, 0, 'hydrated fresh link should not trigger stale deferred hydration');
+  assert.deepEqual(seqEvents, [['refresh', 3]]);
+  assert.equal(ctrl.resolvedLinkEmbed(oldLink).article_markdown, 'Fresh markdown after refresh');
+
+  // Order 2: hydration starts BEFORE refresh, refresh commits seq=5, then late hydration arrives with older seq=4 -> rejected!
+  const link2 = { ...oldLink, id: 'link-order2' };
+  const events2 = [];
+  ctrl.ensureLinkMediaCached(link2, (item) => events2.push(['hydrate', item.seq]));
+  assert.equal(hydrateCalls, 1);
+  const refreshP2 = ctrl.refreshLinkEmbed(link2, (item) => events2.push(['refresh', item.seq]));
+  refreshResolvers.shift().resolve({
+    link: { ...link2, article_markdown: 'Refreshed seq 5', media_hydrated: true },
+    item: { id: 'item-2', seq: 5 }
+  });
+  await refreshP2;
+  hydrateResolvers.shift().resolve({
+    link: { ...link2, article_markdown: 'Stale seq 4', media_hydrated: true },
+    item: { id: 'item-2', seq: 4 }
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(events2, [['refresh', 5]]);
+  assert.equal(ctrl.resolvedLinkEmbed(link2).article_markdown, 'Refreshed seq 5');
+
+  // Order 3: refresh starts, ensureLinkMediaCached defers, refresh FAILS -> deferred hydration runs and succeeds!
+  const link3 = { ...oldLink, id: 'link-fail-refresh' };
+  const events3 = [];
+  const failRefreshP = ctrl.refreshLinkEmbed(link3, (item) => events3.push(['refresh', item.seq]));
+  ctrl.ensureLinkMediaCached(link3, (item) => events3.push(['hydrate', item.seq]));
+  assert.equal(hydrateCalls, 1, 'still deferred while failing refresh is pending');
+  refreshResolvers.shift().reject(new Error('502 Bad Gateway'));
+  await assert.rejects(() => failRefreshP, /502/);
+  assert.equal(hydrateCalls, 2, 'deferred hydration MUST run after failed refresh clears');
+  hydrateResolvers.shift().resolve({
+    link: { ...link3, media_hydrated: true, media: [{ url: 'https://cdn.example/a.png', blob_url: '/api/v1/blobs/a' }] },
+    item: { id: 'item-3', seq: 2 }
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(events3, [['hydrate', 2]]);
+  assert.equal(ctrl.resolvedLinkEmbed(link3).media_hydrated, true);
+
+  // Order 4: hub switch mid-flight discards refresh AND does NOT trigger deferred hydration on wrong hub.
+  const link4 = { ...oldLink, id: 'link-hub-switch' };
+  const events4 = [];
+  const p4 = ctrl.refreshLinkEmbed(link4, (item) => events4.push(['refresh', item.seq]));
+  ctrl.ensureLinkMediaCached(link4, (item) => events4.push(['hydrate', item.seq]));
+  hub = 'http://hub-b.test';
+  refreshResolvers.shift().reject(new Error('old hub aborted'));
+  await assert.rejects(() => p4);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(hydrateCalls, 2, 'deferred hydration from old hub must NOT run after hub switch');
+  assert.deepEqual(events4, []);
+});
+
+test('P1-05: resolveReaderMatchBanner rechecks saved plain text and never offers stale evidence after refresh', () => {
+  const match = {
+    source: 'article',
+    label: 'Article',
+    snippet: 'OldOwlRevisionToken appears here',
+    highlights: [{ start: 0, end: 19 }]
+  };
+
+  // Post-refresh: neither Markdown nor article_text contains OldOwlRevisionToken.
+  const afterRefreshSaved = verifyPassageInText('Updated Hatchery article with DolphinBench results.', match).status;
+  assert.equal(afterRefreshSaved, 'missing');
+  const postRefreshBanner = resolveReaderMatchBanner({
+    hasHighlightQuery: true,
+    hasQuote: false,
+    viewingSavedText: false,
+    matchStatus: 'missing',
+    savedTextStatus: afterRefreshSaved,
+    canToggleSavedText: true
+  });
+  assert.equal(postRefreshBanner.visible, true);
+  assert.equal(postRefreshBanner.toggleLabel, null, 'must NOT offer Show saved text that matched when saved text misses');
+  assert.equal(postRefreshBanner.message, 'That passage is no longer in the updated article.');
+
+  // Even if viewingSavedText was active and misses, NEVER claim "Showing saved plain text that matched."
+  const staleSavedView = resolveReaderMatchBanner({
+    hasHighlightQuery: true,
+    hasQuote: false,
+    viewingSavedText: true,
+    matchStatus: 'missing',
+    savedTextStatus: 'missing',
+    canToggleSavedText: true
+  });
+  assert.equal(staleSavedView.dataStatus, 'missing');
+  assert.equal(staleSavedView.message, 'That passage is no longer in the updated article.');
+  assert.equal(staleSavedView.toggleLabel, 'Show formatted Markdown');
+
+  // When Markdown misses (e.g. truncated) but saved plain text uniquely verifies, DO offer the fallback toggle.
+  const verifiedSaved = verifyPassageInText('Intro. OldOwlRevisionToken appears here. End.', match).status;
+  assert.equal(verifiedSaved, 'verified');
+  const validFallback = resolveReaderMatchBanner({
+    hasHighlightQuery: true,
+    hasQuote: false,
+    viewingSavedText: false,
+    matchStatus: 'missing',
+    savedTextStatus: verifiedSaved,
+    canToggleSavedText: true
+  });
+  assert.equal(validFallback.toggleLabel, 'Show saved text that matched');
+
+  // Ambiguous saved plain text does NOT offer a misleading "matched" toggle.
+  const ambiguousSaved = verifyPassageInText(
+    'OldOwlRevisionToken appears here.\n\nOldOwlRevisionToken appears here.',
+    match
+  ).status;
+  assert.equal(ambiguousSaved, 'ambiguous');
+  const ambiguousBanner = resolveReaderMatchBanner({
+    hasHighlightQuery: true,
+    hasQuote: false,
+    viewingSavedText: false,
+    matchStatus: 'missing',
+    savedTextStatus: ambiguousSaved,
+    canToggleSavedText: true
+  });
+  assert.equal(ambiguousBanner.dataStatus, 'ambiguous');
+  assert.equal(ambiguousBanner.toggleLabel, null);
+
+  // Saved quote missing after refresh shows calm missing banner.
+  const missingQuoteBanner = resolveReaderMatchBanner({
+    hasHighlightQuery: false,
+    hasQuote: true,
+    quoteMissing: true,
+    viewingSavedText: false,
+    matchStatus: 'idle',
+    savedTextStatus: 'missing',
+    canToggleSavedText: true
+  });
+  assert.equal(missingQuoteBanner.visible, true);
+  assert.equal(missingQuoteBanner.message, 'That passage is no longer in the updated article.');
+});
+
+test('P1-06 & P1-07: nested blockquote and table-cell omissions reconcile 1:1 while escaped lookalikes stay literal without backslashes', () => {
+  const pageUrl = 'https://example.org/nested';
+  const md = [
+    '> Author quote intro.',
+    '>',
+    '> > [!OMITTED:canvas id=om-1] chartInQuote',
+    '',
+    '>> [!omitted:video id=om-2] NestedTightArrow',
+    '',
+    '| Metric | Visual |',
+    '| --- | --- |',
+    '| Revenue | Before [!OMITTED:canvas id=om-3 chartOne] After |',
+    '| Latency | [!omitted:embed id=om-4] |',
+    '| Literal | \\[!OMITTED:canvas id=spoof-cell chartSpoof] stays literal |',
+    '',
+    '\\> \\[!OMITTED:audio id=spoof-p] LiteralAngleExample',
+    '',
+    '> \\[!omitted:canvas id=spoof-lower] LiteralLowerExample',
+    '>',
+    '> \\[!OMITTED:video id=spoof-cont] ContinuationLiteral',
+    '',
+    '> [!OMITTED:chart id=non-canonical] NonCanonicalAliasIgnored'
+  ].join('\n');
+
+  const content = articleContent({ url: pageUrl, article_markdown: md });
+  const omissions = articleOmissions(
+    {
+      url: pageUrl,
+      status: 'ready',
+      media_hydrated: true,
+      article_markdown: md,
+      omissions: [
+        { id: 'om-1', kind: 'canvas', label: 'chartInQuote', source_url: pageUrl },
+        { id: 'om-2', kind: 'video', label: 'NestedTightArrow', source_url: pageUrl },
+        { id: 'om-3', kind: 'canvas', label: 'chartOne', source_url: pageUrl },
+        { id: 'om-4', kind: 'embed', label: '', source_url: pageUrl }
+      ]
+    },
+    content.blocks
+  );
+
+  // Exact 4 real omissions (2 nested blockquotes + 2 table cells), 0 double-counts, 0 false spoofs!
+  assert.deepEqual(
+    omissions.map((o) => [o.id, o.kind, o.label]),
+    [
+      ['om-1', 'canvas', 'chartInQuote'],
+      ['om-2', 'video', 'NestedTightArrow'],
+      ['om-3', 'canvas', 'chartOne'],
+      ['om-4', 'embed', '']
+    ]
+  );
+
+  // Synthetic omission labels MUST NOT leak into plainText, while surrounding real cell/quote prose & literal lookalikes MUST stay searchable without stray backslashes.
+  assert.equal(content.text.includes('chartInQuote'), false);
+  assert.equal(content.text.includes('chartOne'), false);
+  assert.equal(content.text.includes('Before'), true);
+  assert.equal(content.text.includes('After'), true);
+  assert.equal(content.text.includes('[!OMITTED:canvas id=spoof-cell chartSpoof] stays literal'), true);
+  assert.equal(content.text.includes('> [!OMITTED:audio id=spoof-p] LiteralAngleExample'), true);
+  assert.equal(content.text.includes('[!omitted:canvas id=spoof-lower] LiteralLowerExample'), true);
+  assert.equal(content.text.includes('[!OMITTED:video id=spoof-cont] ContinuationLiteral'), true);
+  assert.equal(content.text.includes('\\[!'), false, 'escaped directive backslashes must not leak into display text');
+  assert.equal(content.text.includes('\\>'), false, 'escaped leading angle bracket must not leak into display text');
+
+  // Verify table row AST has inline omission nodes alongside real surrounding text.
+  const table = content.blocks.find((b) => b.kind === 'table');
+  assert.ok(table);
+  assert.equal(table.rows[0][1].some((n) => n.kind === 'omission' && n.id === 'om-3' && n.label === 'chartOne'), true);
+  assert.equal(table.rows[1][1].some((n) => n.kind === 'omission' && n.id === 'om-4' && n.omissionKind === 'embed'), true);
+  assert.equal(table.rows[2][1].some((n) => n.kind === 'omission'), false);
+});
+
+test('P2-03 & P2-04: figure spacing preserves top gap after tables and FigureZoomModal offers non-intrusive dark-mat reset hint', () => {
+  const root = resolve(import.meta.dirname, '..');
+  const richText = readFileSync(resolve(root, 'src/components/RichText.svelte'), 'utf8');
+  const figureBlock = richText.slice(richText.indexOf('.article-figure {'), richText.indexOf('.article-figure-frame,'));
+  assert.equal(/\bmargin\s*:\s*0\s*;/.test(figureBlock), false, '.article-figure must not reset margin-top to 0');
+  assert.equal(figureBlock.includes('margin-inline: 0;'), true);
+  assert.equal(figureBlock.includes('margin-bottom: 0;'), true);
+  assert.equal(richText.includes('article-omission-inline'), true);
+
+  const zoomModal = readFileSync(resolve(root, 'src/components/FigureZoomModal.svelte'), 'utf8');
+  assert.equal(zoomModal.includes('data-figure-mat-hint'), true);
+  assert.equal(zoomModal.includes('Use Light mat'), true);
 });
 
 test('anti-slop security & contract guardrails: zero {@html}, zero ad-hoc hex, zero transition-all, App.svelte untouched', () => {

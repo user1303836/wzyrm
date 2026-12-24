@@ -7,6 +7,7 @@
     articleOmissions,
     articleRepresentation,
     isInlineFigureUrl,
+    resolveReaderMatchBanner,
     summarizeArticleOmissions
   } from '../lib/article';
   import {
@@ -18,7 +19,12 @@
   import { safeExternalLink } from '../lib/externalLink';
   import { autofocus, escape, focusPanel, overlayDrag } from '../lib/focus';
   import type { Item, LinkEmbed, MatchContext } from '../lib/types';
-  import { highlightPassageChecked, revealHighlightedRange } from '../lib/quickFind';
+  import {
+    highlightPassageChecked,
+    openRangeAncestors,
+    revealHighlightedRange,
+    verifyPassageInText
+  } from '../lib/quickFind';
   import { resolveAssetUrl, savePiece } from '../lib/api';
   import { copyTextWithFallback } from '../lib/assetActions';
   import { quoteRange } from '../lib/quoteRange';
@@ -52,6 +58,7 @@
   let articleBody = $state<HTMLElement>();
   let showSavedText = $state(false);
   let matchStatus = $state<'idle' | 'verified' | 'missing' | 'ambiguous'>('idle');
+  let quoteMissing = $state(false);
   let selection = $state<{ text: string; offset: number; x: number; y: number } | null>(null);
   let busy = $state(false);
   let refreshing = $state(false);
@@ -86,7 +93,7 @@
   }
 
   $effect(() => {
-    if (activeLink) {
+    if (activeLink && !refreshing) {
       ensureLinkMediaCached(activeLink, (item) => onItemUpdated?.(item));
     }
   });
@@ -95,8 +102,10 @@
     void activeLinkId;
     void activeRevision;
     void highlightQuery;
+    void quote;
     showSavedText = false;
     matchStatus = 'idle';
+    quoteMissing = false;
     failedMediaUrls = new Set();
   });
 
@@ -123,7 +132,9 @@
     void rev;
     if (quote) {
       const range = quoteRange(article, quote.quote, quote.quote_offset);
+      quoteMissing = !range;
       if (range) {
+        openRangeAncestors(range);
         if (CSS.highlights && typeof Highlight !== 'undefined') {
           CSS.highlights.set('reader-quote', new Highlight(range));
         } else {
@@ -133,6 +144,8 @@
         }
         revealHighlightedRange(range, scroller);
       } else feedback('This passage has changed.');
+    } else {
+      quoteMissing = false;
     }
     let last = scroller.scrollTop;
     let current = last;
@@ -209,6 +222,22 @@
   const content = $derived(activeLink ? articleContent(activeLink) : null);
   const representation = $derived(activeLink ? articleRepresentation(activeLink, showSavedText) : null);
   const viewingSavedText = $derived(Boolean(showSavedText && representation?.hasSavedText));
+  const savedTextStatus = $derived<'verified' | 'missing' | 'ambiguous'>(
+    highlightQuery && !quote && activeLink?.article_text
+      ? verifyPassageInText(activeLink.article_text, highlightQuery).status
+      : 'missing'
+  );
+  const matchBanner = $derived(
+    resolveReaderMatchBanner({
+      hasHighlightQuery: Boolean(highlightQuery),
+      hasQuote: Boolean(quote),
+      quoteMissing,
+      viewingSavedText,
+      matchStatus,
+      savedTextStatus,
+      canToggleSavedText: Boolean(representation?.canToggleSavedText)
+    })
+  );
   const omissions = $derived(
     activeLink && !viewingSavedText ? articleOmissions(activeLink, content?.blocks ?? [], failedMediaUrls) : []
   );
@@ -297,29 +326,19 @@
         </div>
       </div>
 
-      {#if highlightQuery && !quote && (viewingSavedText || matchStatus === 'missing' || matchStatus === 'ambiguous')}
-        <div class="match-banner" role="status" data-reader-match-status={viewingSavedText ? 'saved-text' : matchStatus}>
+      {#if matchBanner.visible}
+        <div class="match-banner" role="status" data-reader-match-status={matchBanner.dataStatus ?? undefined}>
           <div class="match-banner-copy">
             <Icon name="file-text" size={14} class="text-[var(--ink-muted)] shrink-0" />
-            <span>
-              {#if viewingSavedText}
-                Showing saved plain text that matched.
-              {:else if matchStatus === 'ambiguous'}
-                Matched passage appears multiple times in this view.
-              {:else if representation?.canToggleSavedText}
-                Matched text is not shown in this formatted Markdown view.
-              {:else}
-                Matched passage is no longer in this archived view.
-              {/if}
-            </span>
+            <span>{matchBanner.message}</span>
           </div>
-          {#if representation?.canToggleSavedText}
+          {#if matchBanner.toggleLabel}
             <button
               type="button"
               class="match-banner-action"
               onclick={() => { showSavedText = !viewingSavedText; }}
             >
-              {viewingSavedText ? 'Show formatted Markdown' : 'Show saved text that matched'}
+              {matchBanner.toggleLabel}
             </button>
           {/if}
         </div>

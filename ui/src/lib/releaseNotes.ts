@@ -58,6 +58,7 @@ function inlinePlainText(nodes: Inline[]): string {
   return nodes.map(node => {
     if (node.kind === 'break') return '\n';
     if (node.kind === 'footnoteRef') return `[${node.label}]`;
+    if (node.kind === 'omission') return '';
     return 'children' in node ? inlinePlainText(node.children) : node.value;
   }).join('');
 }
@@ -93,6 +94,8 @@ function sanitizeInline(nodes: Inline[]): Inline[] {
     } else if (node.kind === 'image') {
       if (isSafeReleaseUrl(node.href)) result.push(node);
       else if (node.value) result.push({ kind: 'text', value: node.value });
+    } else if (node.kind === 'omission') {
+      continue;
     } else if ('children' in node) {
       result.push({ ...node, children: sanitizeInline(node.children) });
     } else {

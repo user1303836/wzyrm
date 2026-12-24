@@ -5,6 +5,7 @@ export interface CachedLinkEntry {
   fromRefresh: boolean;
   baseMarkdown: string;
   baseText: string;
+  itemSeq?: number;
 }
 
 export interface ArticleMediaDeps {
@@ -35,14 +36,31 @@ export function createArticleMediaController(deps: ArticleMediaDeps) {
   const hydratedByKey = deps.createCacheMap ? deps.createCacheMap() : new Map<string, CachedLinkEntry>();
   const inflightHydrate = new Map<string, Promise<{ link: LinkEmbed; item: Item } | null>>();
   const inflightRefresh = new Map<string, Promise<{ link: LinkEmbed; item: Item } | null>>();
+  const deferredHydration = new Map<
+    string,
+    { link: LinkEmbed; callbacks: Set<(item: Item, link: LinkEmbed) => void> }
+  >();
   const attempted = new Set<string>();
   const revisionByKey = new Map<string, number>();
+  const maxAppliedSeqByKey = new Map<string, number>();
 
   const cacheKey = (linkId: string, hubUrl = deps.getHubUrl()) => `${hubUrl}|${linkId}`;
   const nextRevision = (key: string) => {
     const rev = (revisionByKey.get(key) ?? 0) + 1;
     revisionByKey.set(key, rev);
     return rev;
+  };
+  const isStaleSeq = (key: string, seq?: number): boolean => {
+    if (typeof seq !== 'number') return false;
+    const prev = maxAppliedSeqByKey.get(key);
+    return prev !== undefined && seq < prev;
+  };
+  const recordSeq = (key: string, seq?: number) => {
+    if (typeof seq !== 'number') return;
+    const prev = maxAppliedSeqByKey.get(key);
+    if (prev === undefined || seq > prev) {
+      maxAppliedSeqByKey.set(key, seq);
+    }
   };
 
   function resolvedLinkEmbed(link: LinkEmbed): LinkEmbed {
@@ -72,6 +90,21 @@ export function createArticleMediaController(deps: ArticleMediaDeps) {
     if (!link || !deps.needsHydration(link)) return;
     const hub = deps.getHubUrl();
     const key = cacheKey(link.id, hub);
+
+    // Never race a lazy hydration fetch against an active explicit refresh on the same key.
+    if (inflightRefresh.has(key)) {
+      const existing = deferredHydration.get(key);
+      if (existing) {
+        existing.link = link;
+        if (onHydrated) existing.callbacks.add(onHydrated);
+      } else {
+        const callbacks = new Set<(item: Item, link: LinkEmbed) => void>();
+        if (onHydrated) callbacks.add(onHydrated);
+        deferredHydration.set(key, { link, callbacks });
+      }
+      return;
+    }
+
     if (attempted.has(key) || hydratedByKey.has(key)) return;
 
     const startRev = revisionByKey.get(key) ?? 0;
@@ -82,22 +115,29 @@ export function createArticleMediaController(deps: ArticleMediaDeps) {
     if (!pending) {
       pending = deps.cacheLinkMedia(link.id)
         .then((res) => {
-          if (deps.getHubUrl() !== hub || (revisionByKey.get(key) ?? 0) !== startRev) {
+          if (
+            deps.getHubUrl() !== hub ||
+            inflightRefresh.has(key) ||
+            (revisionByKey.get(key) ?? 0) !== startRev ||
+            isStaleSeq(key, res?.item?.seq)
+          ) {
             return null;
           }
           if (res?.link) {
+            recordSeq(key, res?.item?.seq);
             hydratedByKey.set(key, {
               link: res.link,
               fromRefresh: false,
               baseMarkdown,
-              baseText
+              baseText,
+              itemSeq: res?.item?.seq
             });
           }
           attempted.add(key);
           return res;
         })
         .catch(() => {
-          if (deps.getHubUrl() === hub && (revisionByKey.get(key) ?? 0) === startRev) {
+          if (deps.getHubUrl() === hub && !inflightRefresh.has(key) && (revisionByKey.get(key) ?? 0) === startRev) {
             attempted.add(key);
           }
           return null;
@@ -111,11 +151,35 @@ export function createArticleMediaController(deps: ArticleMediaDeps) {
     }
 
     void pending.then((res) => {
-      if (deps.getHubUrl() !== hub || (revisionByKey.get(key) ?? 0) !== startRev) return;
-      if (res?.item && res?.link) {
+      if (
+        !res ||
+        deps.getHubUrl() !== hub ||
+        inflightRefresh.has(key) ||
+        (revisionByKey.get(key) ?? 0) !== startRev ||
+        isStaleSeq(key, res.item?.seq)
+      ) {
+        return;
+      }
+      if (res.item && res.link) {
         onHydrated?.(res.item, res.link);
       }
     });
+  }
+
+  function flushDeferredHydration(key: string, hub: string, latestLink?: LinkEmbed) {
+    const deferred = deferredHydration.get(key);
+    if (!deferred) return;
+    deferredHydration.delete(key);
+    if (deps.getHubUrl() !== hub) return;
+    const candidate = latestLink ?? deferred.link;
+    if (!deps.needsHydration(candidate)) return;
+    if (deferred.callbacks.size === 0) {
+      ensureLinkMediaCached(candidate);
+      return;
+    }
+    for (const cb of deferred.callbacks) {
+      ensureLinkMediaCached(candidate, cb);
+    }
   }
 
   async function refreshLinkEmbed(
@@ -131,18 +195,28 @@ export function createArticleMediaController(deps: ArticleMediaDeps) {
     const startRev = nextRevision(key);
     const baseMarkdown = link.article_markdown ?? '';
     const baseText = link.article_text ?? '';
+    let committedLink: LinkEmbed | undefined;
 
     const pending = deps.refreshLinkArticle(link.id)
       .then((res) => {
-        if (deps.getHubUrl() !== hub || (revisionByKey.get(key) ?? 0) !== startRev) {
+        if (
+          deps.getHubUrl() !== hub ||
+          (revisionByKey.get(key) ?? 0) !== startRev ||
+          isStaleSeq(key, res?.item?.seq)
+        ) {
           return null;
         }
+        // Invalidate any hydration generation started before or during this refresh before committing.
+        nextRevision(key);
         if (res?.link) {
+          recordSeq(key, res?.item?.seq);
+          committedLink = res.link;
           hydratedByKey.set(key, {
             link: res.link,
             fromRefresh: true,
             baseMarkdown,
-            baseText
+            baseText,
+            itemSeq: res?.item?.seq
           });
           attempted.add(key);
         }
@@ -154,6 +228,7 @@ export function createArticleMediaController(deps: ArticleMediaDeps) {
       .finally(() => {
         if (inflightRefresh.get(key) === pending) {
           inflightRefresh.delete(key);
+          flushDeferredHydration(key, hub, committedLink);
         }
       });
 

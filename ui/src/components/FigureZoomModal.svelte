@@ -26,9 +26,17 @@
   const src = $derived(resolveAssetUrl(media.blob_url));
   const isSvg = $derived(media.mime_type === 'image/svg+xml');
   const canToggleMat = $derived(Boolean(isSvg || media.transparent));
+  const recommendedMat = $derived<'light' | 'none'>(mediaNeedsMat(media) ? 'light' : 'none');
   const activeMat = $derived<'light' | 'dark' | 'none'>(
-    matOverride ?? (mediaNeedsMat(media) ? 'light' : 'none')
+    matOverride ?? recommendedMat
   );
+  const showingNonRecommendedDarkMat = $derived(recommendedMat === 'light' && activeMat === 'dark');
+
+  $effect(() => {
+    void media;
+    matOverride = null;
+    actualSize = false;
+  });
   const title = $derived(isMeaningfulFigureCaption(alt) ? alt.trim() : 'Figure');
   const dims = $derived.by(() => {
     const w = media.width || naturalWidth;
@@ -62,7 +70,7 @@
   <div class="shell">
     <header data-tauri-drag-region>
       <div class="title-group">
-        <span class="title">{title}</span>
+        <span class="title" title={alt.trim() || undefined}>{title}</span>
         {#if dims}
           <span class="dims font-mono-meta">{dims}</span>
         {/if}
@@ -113,6 +121,23 @@
         </button>
       </div>
     </header>
+
+    {#if showingNonRecommendedDarkMat}
+      <div class="mat-hint" role="status" data-figure-mat-hint>
+        <div class="mat-hint-copy">
+          <Icon name="info" size={13} class="mat-hint-icon" />
+          <span>Dark mat can reduce contrast on dark-ink diagrams.</span>
+        </div>
+        <button
+          type="button"
+          class="mat-reset-btn"
+          onclick={() => { matOverride = null; }}
+        >
+          <Icon name="sun" size={12} />
+          <span>Use Light mat</span>
+        </button>
+      </div>
+    {/if}
 
     <div class="stage" class:actual={actualSize}>
       <button
@@ -237,6 +262,50 @@
   .close-btn:hover {
     background: var(--bg-hover);
     color: var(--ink-primary);
+  }
+  .mat-hint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    font-size: 12px;
+    line-height: 1.35;
+    flex: none;
+  }
+  .mat-hint-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .mat-hint-copy :global(.mat-hint-icon) {
+    color: var(--ink-muted);
+    flex: none;
+  }
+  .mat-reset-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 120ms, background-color 120ms;
+  }
+  .mat-reset-btn:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
   }
   .stage {
     flex: 1;

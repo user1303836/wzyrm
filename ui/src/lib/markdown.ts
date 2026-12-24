@@ -12,6 +12,7 @@ export type Inline =
   | { kind: 'text' | 'code' | 'url' | 'tag' | 'channel' | 'math'; value: string }
   | { kind: 'break' }
   | { kind: 'footnoteRef'; id: string; label: string }
+  | { kind: 'omission'; omissionKind: ArticleOmissionKind; id?: string; label: string; sourceUrl?: string }
   | { kind: 'image'; href: string; src?: string; value: string }
   | { kind: 'link'; href: string; children: Inline[] };
 
@@ -44,10 +45,12 @@ const detailsOpenRe = /^[ \t]*<details(?:\s+[^>]*)?>[ \t]*(?:<summary(?:\s+[^>]*
 const detailsCloseRe = /^[ \t]*<\/details>[ \t]*$/i;
 const summaryLineRe = /^[ \t]*<summary(?:\s+[^>]*)?>([\s\S]*?)<\/summary>[ \t]*$/i;
 const defLineRe = /^:[ \t]+(.*)$/;
-const omissionHeaderRe = /^\[!OMITTED:([a-z_]+)(?:\s+id=([a-zA-Z0-9_.-]+))?\](?:[ \t]+(.*))?$/i;
+const omissionHeaderRe = /^\[!OMITTED:(canvas|interactive_chart|embed|video|audio|svg_failed|image_failed|truncated)(?:[ \t]+id=([A-Za-z0-9_.-]+))?\](?:[ \t]*(.*))?$/i;
+const inlineOmissionRe = /\[!OMITTED:(canvas|interactive_chart|embed|video|audio|svg_failed|image_failed|truncated)(?:[ \t]+id=([A-Za-z0-9_.-]+))?(?:[ \t]+([^\]\n]+?))?\](?:[ \t]*\(?\[(?:View on source|Open original)\]\(((?:[^()[\]\n]|\([^()[\]\n]*\))+)\)\)?)?/iy;
 const calloutHeaderRe = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.+))?$/i;
 const detailsDirectiveRe = /^\[!DETAILS\](?:[ \t]+(.+))?$/i;
 const escapedDirectiveRe = /^\\(\[!(?:OMITTED:|(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION|DETAILS)\b))/i;
+const escapedDirectiveInlineRe = /\\\[!(?:OMITTED:|(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION|DETAILS)\b)/iy;
 
 const MAX_TABLE_COLS = 32;
 const MAX_TABLE_ROWS = 500;
@@ -56,15 +59,11 @@ const MAX_MATH_BLOCK_LINES = 200;
 const OMISSION_KIND_MAP: Record<string, ArticleOmissionKind> = {
   canvas: 'canvas',
   interactive_chart: 'interactive_chart',
-  chart: 'interactive_chart',
   embed: 'embed',
   video: 'video',
   audio: 'audio',
-  media: 'video',
   svg_failed: 'svg_failed',
-  svg: 'svg_failed',
   image_failed: 'image_failed',
-  image: 'image_failed',
   truncated: 'truncated'
 };
 
@@ -284,7 +283,7 @@ function parseTableDelimiter(line: string): TableAlign[] | null {
 
 function parseTableCellInline(source: string, footnoteLabels?: Map<string, string>): Inline[] {
   if (!/<br\s*\/?>/i.test(source)) {
-    return parseInline(source, true, 'article', footnoteLabels);
+    return parseInline(source, true, 'article', footnoteLabels, true);
   }
   const nodes: Inline[] = [];
   const ends = source.includes('`') ? codeEnds(source) : undefined;
@@ -301,7 +300,7 @@ function parseTableCellInline(source: string, footnoteLabels?: Map<string, strin
       const m = /^<br\s*\/?>/i.exec(source.slice(i));
       if (m) {
         const piece = source.slice(segStart, i).trim();
-        if (piece) nodes.push(...parseInline(piece, true, 'article', footnoteLabels));
+        if (piece) nodes.push(...parseInline(piece, true, 'article', footnoteLabels, true));
         nodes.push({ kind: 'break' });
         i += m[0].length;
         segStart = i;
@@ -311,7 +310,7 @@ function parseTableCellInline(source: string, footnoteLabels?: Map<string, strin
     i++;
   }
   const tail = source.slice(segStart).trim();
-  if (tail) nodes.push(...parseInline(tail, true, 'article', footnoteLabels));
+  if (tail) nodes.push(...parseInline(tail, true, 'article', footnoteLabels, true));
   return nodes;
 }
 
@@ -560,41 +559,76 @@ function parseLines(lines: string[], article: boolean, depth = 0, footnoteLabels
       }
     }
 
-    if (depth < 8 && (article ? /^>(?:[ \t]|$)/ : /^(?:>>>|>)(?:[ \t]|$)/).test(line)) {
+    if (depth < 8 && (article ? /^>(?:[ \t>]|$)/ : /^(?:>>>|>)(?:[ \t]|$)/).test(line)) {
       flush();
-      const rest = line.startsWith('>>>');
-      const quoted = [line.slice(rest ? 4 : 2)];
-      while (i < lines.length && (rest || /^>(?:[ \t]|$)/.test(lines[i]))) {
-        quoted.push(rest ? lines[i++] : lines[i++].slice(2));
+      const rest = !article && line.startsWith('>>>');
+      const stripQuote = (raw: string) => (article ? raw.replace(/^>[ \t]?/, '') : raw.slice(2));
+      const quoted = [rest ? line.slice(4) : stripQuote(line)];
+      while (i < lines.length && (rest || (article ? /^>(?:[ \t>]|$)/ : /^>(?:[ \t]|$)/).test(lines[i]))) {
+        quoted.push(rest ? lines[i++] : stripQuote(lines[i++]));
       }
       if (article) {
-        const firstTrimmed = (quoted[0] ?? '').trim();
-        if (escapedDirectiveRe.test(firstTrimmed)) {
-          quoted[0] = quoted[0].replace(/^(\s*)\\/, '$1');
-          blocks.push({ kind: 'quote', blocks: parseLines(quoted, article, depth + 1, footnoteLabels) });
-          continue;
-        }
-        const omission = parseOmissionQuote(quoted);
-        if (omission) {
-          blocks.push(omission);
-          continue;
-        }
-        const calloutMatch = calloutHeaderRe.exec(firstTrimmed);
-        if (calloutMatch) {
-          const tone = calloutMatch[1].toLowerCase() as CalloutTone;
-          const title = calloutMatch[2]?.trim() || undefined;
-          const innerBlocks = parseLines(quoted.slice(1), article, depth + 1, footnoteLabels);
-          if (innerBlocks.length || title) {
-            blocks.push({ kind: 'callout', tone, ...(title ? { title } : {}), blocks: innerBlocks });
-            continue;
+        let cursor = 0;
+        let handled = false;
+        while (cursor < quoted.length) {
+          const curTrimmed = (quoted[cursor] ?? '').trim();
+          if (cursor === 0 && escapedDirectiveRe.test(curTrimmed)) {
+            quoted[0] = quoted[0].replace(/^(\s*)\\/, '$1');
+            blocks.push({ kind: 'quote', blocks: parseLines(quoted, article, depth + 1, footnoteLabels) });
+            handled = true;
+            break;
           }
+          if (omissionHeaderRe.test(curTrimmed)) {
+            let end = cursor + 1;
+            while (end < quoted.length) {
+              const nextTrimmed = quoted[end].trim();
+              if (
+                !nextTrimmed ||
+                /^>(?:[ \t>]|$)/.test(quoted[end]) ||
+                omissionHeaderRe.test(nextTrimmed) ||
+                escapedDirectiveRe.test(nextTrimmed) ||
+                calloutHeaderRe.test(nextTrimmed) ||
+                detailsDirectiveRe.test(nextTrimmed)
+              ) {
+                break;
+              }
+              end++;
+            }
+            const omission = parseOmissionQuote(quoted.slice(cursor, end));
+            if (omission) {
+              blocks.push(omission);
+              cursor = end;
+              while (cursor < quoted.length && !quoted[cursor].trim()) cursor++;
+              handled = true;
+              continue;
+            }
+          }
+          if (cursor === 0) {
+            const calloutMatch = calloutHeaderRe.exec(curTrimmed);
+            if (calloutMatch) {
+              const tone = calloutMatch[1].toLowerCase() as CalloutTone;
+              const title = calloutMatch[2]?.trim() || undefined;
+              const innerBlocks = parseLines(quoted.slice(1), article, depth + 1, footnoteLabels);
+              if (innerBlocks.length || title) {
+                blocks.push({ kind: 'callout', tone, ...(title ? { title } : {}), blocks: innerBlocks });
+                handled = true;
+                break;
+              }
+            }
+            const detDir = detailsDirectiveRe.exec(curTrimmed);
+            if (detDir && depth < 4) {
+              const summary = inline(detDir[1]?.trim() || 'Details');
+              blocks.push({ kind: 'details', summary, blocks: parseLines(quoted.slice(1), article, depth + 1, footnoteLabels) });
+              handled = true;
+              break;
+            }
+          }
+          if (handled) {
+            blocks.push({ kind: 'quote', blocks: parseLines(quoted.slice(cursor), article, depth + 1, footnoteLabels) });
+          }
+          break;
         }
-        const detDir = detailsDirectiveRe.exec(firstTrimmed);
-        if (detDir && depth < 4) {
-          const summary = inline(detDir[1]?.trim() || 'Details');
-          blocks.push({ kind: 'details', summary, blocks: parseLines(quoted.slice(1), article, depth + 1, footnoteLabels) });
-          continue;
-        }
+        if (handled) continue;
       }
       blocks.push({ kind: 'quote', blocks: parseLines(quoted, article, depth + 1, footnoteLabels) });
       continue;
@@ -669,7 +703,8 @@ function parseLines(lines: string[], article: boolean, depth = 0, footnoteLabels
       }
       blocks.push({ kind: 'deflist', items });
     } else {
-      plain.push(article ? line.trimEnd() : line);
+      const normalized = article ? line.replace(/^([ \t]*)\\>/, '$1>').trimEnd() : line;
+      plain.push(normalized);
     }
   }
   flush();
@@ -748,15 +783,25 @@ export function parseInline(
   source: string,
   interactive = true,
   mode: 'message' | 'article' | 'plain' = 'message',
-  footnoteLabels?: Map<string, string>
+  footnoteLabels?: Map<string, string>,
+  inTableCell = false
 ): Inline[] {
   const nodes: Inline[] = [];
   const article = mode === 'article';
   const stack: { marker: string; at: number }[] = [];
   const ends = source.includes('`') ? codeEnds(source) : undefined;
   let start = 0;
+  function pushText(val: string) {
+    if (!val) return;
+    const prev = nodes.at(-1);
+    if (prev?.kind === 'text' && (!stack.length || stack.at(-1)!.at < nodes.length - 1)) {
+      prev.value += val;
+    } else {
+      nodes.push({ kind: 'text', value: val });
+    }
+  }
   function text(to: number) {
-    if (to > start) nodes.push({ kind: 'text', value: source.slice(start, to) });
+    if (to > start) pushText(source.slice(start, to));
   }
 
   function beforeClosers(end: number) {
@@ -787,6 +832,45 @@ export function parseInline(
       }
       i = j;
       continue;
+    }
+    if (article && ch === '\\') {
+      escapedDirectiveInlineRe.lastIndex = i;
+      if (escapedDirectiveInlineRe.test(source)) {
+        text(i);
+        pushText('[!');
+        start = i = i + 3;
+        continue;
+      }
+    }
+    if (article && inTableCell && ch === '[') {
+      inlineOmissionRe.lastIndex = i;
+      const om = inlineOmissionRe.exec(source);
+      if (om) {
+        const kind = OMISSION_KIND_MAP[om[1].toLowerCase()];
+        if (kind) {
+          text(i);
+          const id = om[2]?.trim() || undefined;
+          let label = om[3]?.trim() ?? '';
+          let sourceUrl = om[4] && safeExternalLink(om[4]) ? om[4] : undefined;
+          if (!sourceUrl && label) {
+            const trailingParenLink = /\s*\(\[([^\[\]\n]+)\]\(((?:[^()[\]\n]|\([^()[\]\n]*\))+)\)\)\s*$/.exec(label);
+            const trailingLink = trailingParenLink ?? /\s*\[([^\[\]\n]+)\]\(((?:[^()[\]\n]|\([^()[\]\n]*\))+)\)\s*$/.exec(label);
+            if (trailingLink && safeExternalLink(trailingLink[2])) {
+              sourceUrl = trailingLink[2];
+              label = label.slice(0, trailingLink.index).trim();
+            }
+          }
+          nodes.push({
+            kind: 'omission',
+            omissionKind: kind,
+            ...(id ? { id } : {}),
+            label,
+            ...(sourceUrl ? { sourceUrl } : {})
+          });
+          start = i = inlineOmissionRe.lastIndex;
+          continue;
+        }
+      }
     }
     if (article && ch === '$') {
       const m = matchInlineMath(source, i);

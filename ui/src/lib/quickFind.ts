@@ -479,6 +479,7 @@ function noteTitle(body: string) {
       if (node.kind === 'spoiler') return 'Spoiler';
       if (node.kind === 'break') return ' ';
       if (node.kind === 'footnoteRef') return `[${node.label}]`;
+      if (node.kind === 'omission') return '';
       if ('children' in node) return label(node.children);
       return (node.kind === 'tag' || node.kind === 'channel' ? '#' : '') + node.value;
     }).join('');
@@ -638,9 +639,16 @@ function openAncestorDetails(node: Node | null | undefined) {
   }
 }
 
+export function openRangeAncestors(ranges: Range | readonly Range[]) {
+  const list = Array.isArray(ranges) ? ranges : [ranges];
+  for (const range of list) {
+    openAncestorDetails(range.startContainer);
+    openAncestorDetails(range.endContainer);
+  }
+}
+
 export function revealHighlightedRange(range: Range, scroller?: HTMLElement) {
-  openAncestorDetails(range.startContainer);
-  openAncestorDetails(range.endContainer);
+  openRangeAncestors(range);
   if (typeof range.getBoundingClientRect !== 'function') return;
   const hScroll = range.startContainer.parentElement?.closest?.('pre, [data-article-table-scroll]') as HTMLElement | null | undefined;
   if (hScroll && hScroll.scrollWidth > hScroll.clientWidth) {
@@ -676,6 +684,8 @@ export function highlightPassageChecked(
   }
   if (!ranges.length) return { status: 'missing' };
   const range = ranges[0];
+  // Open all closed <details> ancestors before registering highlights or measuring range geometry.
+  openRangeAncestors(ranges);
   if (typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight !== 'undefined') {
     CSS.highlights.set(name, new Highlight(...ranges));
   } else {
