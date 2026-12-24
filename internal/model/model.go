@@ -173,27 +173,36 @@ type LinkMedia struct {
 	Width       int    `json:"width,omitempty"`
 	Height      int    `json:"height,omitempty"`
 	SizeBytes   int64  `json:"size_bytes,omitempty"`
-	Transparent bool   `json:"transparent,omitempty"`
+	Transparent bool   `json:"transparent"`
+}
+
+type ArticleOmission struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"` // canvas | interactive_chart | embed | video | audio | svg_failed | image_failed | truncated
+	Label     string `json:"label,omitempty"`
+	SourceURL string `json:"source_url,omitempty"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 type LinkEmbed struct {
-	ID              string      `json:"id"`
-	ItemID          string      `json:"item_id"`
-	URL             string      `json:"url"`
-	CanonicalURL    string      `json:"canonical_url,omitempty"`
-	Domain          string      `json:"domain"`
-	Title           string      `json:"title,omitempty"`
-	Description     string      `json:"description,omitempty"`
-	ImageBlobHash   string      `json:"-"`
-	ImageURL        string      `json:"image_url,omitempty"`
-	FaviconHash     string      `json:"-"`
-	FaviconURL      string      `json:"favicon_url,omitempty"`
-	ArticleMarkdown string      `json:"article_markdown,omitempty"`
-	ArticleText     string      `json:"article_text,omitempty"`
-	Media           []LinkMedia `json:"media,omitempty"`
-	MediaHydrated   bool        `json:"media_hydrated,omitempty"`
-	Status          string      `json:"status"` // "pending" | "ready" | "failed"
-	CreatedAt       time.Time   `json:"created_at"`
+	ID              string            `json:"id"`
+	ItemID          string            `json:"item_id"`
+	URL             string            `json:"url"`
+	CanonicalURL    string            `json:"canonical_url,omitempty"`
+	Domain          string            `json:"domain"`
+	Title           string            `json:"title,omitempty"`
+	Description     string            `json:"description,omitempty"`
+	ImageBlobHash   string            `json:"-"`
+	ImageURL        string            `json:"image_url,omitempty"`
+	FaviconHash     string            `json:"-"`
+	FaviconURL      string            `json:"favicon_url,omitempty"`
+	ArticleMarkdown string            `json:"article_markdown,omitempty"`
+	ArticleText     string            `json:"article_text,omitempty"`
+	Media           []LinkMedia       `json:"media,omitempty"`
+	MediaHydrated   bool              `json:"media_hydrated,omitempty"`
+	Omissions       []ArticleOmission `json:"omissions,omitempty"`
+	Status          string            `json:"status"` // "pending" | "ready" | "failed"
+	CreatedAt       time.Time         `json:"created_at"`
 }
 
 type Tag struct {

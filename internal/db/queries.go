@@ -3412,7 +3412,13 @@ func hydrateLinkMedia(ctx context.Context, q sqlQueryer, linksByID map[string]*m
 			lk.Media = append(lk.Media, m)
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, lk := range linksByID {
+		lk.Omissions = ParseArticleOmissions(*lk)
+	}
+	return nil
 }
 
 func upsertLinkMediaTx(ctx context.Context, tx *sql.Tx, linkID string, media []model.LinkMedia, now time.Time) error {

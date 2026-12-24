@@ -10,6 +10,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"golang.org/x/net/html"
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
@@ -465,5 +468,206 @@ func TestHydrateLinkMediaRetroactiveSingleflightAndIdempotent(t *testing.T) {
 	}
 	if n := hits.Load(); n != 1 {
 		t.Fatalf("expected idempotent 0 additional hits, got total %d", n)
+	}
+}
+
+func TestCollectDocumentStylesheetsBoundsSameOriginAndOrder(t *testing.T) {
+	var hits atomic.Int32
+	cross := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "text/css")
+		_, _ = rw.Write([]byte(`.cross { fill: red; }`))
+	}))
+	defer cross.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/a.css":
+			rw.Header().Set("Content-Type", "text/css; charset=utf-8")
+			_, _ = rw.Write([]byte(`.a { fill: #111; }`))
+		case "/b.css":
+			rw.Header().Set("Content-Type", "text/css")
+			_, _ = rw.Write([]byte(`.b { fill: #222; }`))
+		case "/wrong-ct.css":
+			rw.Header().Set("Content-Type", "text/html")
+			_, _ = rw.Write([]byte(`<html>not css</html>`))
+		case "/redirect-cross.css":
+			http.Redirect(rw, r, cross.URL+"/x.css", http.StatusFound)
+		case "/huge.css":
+			rw.Header().Set("Content-Type", "text/css")
+			_, _ = rw.Write(bytes.Repeat([]byte("a"), maxSingleStylesheetBytes+10))
+		default:
+			http.NotFound(rw, r)
+		}
+	}))
+	defer srv.Close()
+
+	rawHTML := `<!doctype html><html><head>
+		<link rel="stylesheet" href="/a.css">
+		<style>.inline-mid { stroke: #333; }</style>
+		<link rel="stylesheet" href="/b.css">
+		<link rel="stylesheet" href="/a.css">
+		<link rel="stylesheet" href="/wrong-ct.css">
+		<link rel="stylesheet" href="/redirect-cross.css">
+		<link rel="stylesheet" href="/huge.css">
+		<link rel="stylesheet" media="print" href="/b.css">
+		<link rel="alternate stylesheet" href="/b.css">
+		<link rel="stylesheet" disabled href="/b.css">
+		<link rel="stylesheet" href="` + cross.URL + `/cross.css">
+	</head><body><article><p>test</p></article></body></html>`
+
+	doc, err := html.Parse(strings.NewReader(rawHTML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := url.Parse(srv.URL + "/post")
+	sheets := collectDocumentStylesheets(t.Context(), doc, base, srv.Client())
+	// Expected cascade order: /a.css, inline, /b.css, /a.css (replayed without re-fetching).
+	if len(sheets) != 4 {
+		t.Fatalf("expected 4 sheets in cascade order, got %d: %+v", len(sheets), sheets)
+	}
+	if sheets[0].CSS != `.a { fill: #111; }` || !sheets[1].IsInline || sheets[2].CSS != `.b { fill: #222; }` || sheets[3].CSS != `.a { fill: #111; }` {
+		t.Fatalf("unexpected stylesheet order: %+v", sheets)
+	}
+	for _, sh := range sheets {
+		if strings.Contains(sh.CSS, ".cross") || strings.Contains(sh.CSS, "not css") {
+			t.Fatalf("rejected stylesheet leaked: %+v", sh)
+		}
+	}
+}
+
+func TestExtractMarkdownImageURLsSkipsReservedFigureKeysAndSanitizesRemoteSVG(t *testing.T) {
+	md := strings.Join([]string{
+		"![Inline](https://example.org/post#wzyrm-figure-" + strings.Repeat("a", 64) + ")",
+		"![Remote](https://cdn.example.org/real.svg)",
+	}, "\n\n")
+	urls := ExtractMarkdownImageURLs(md, 40)
+	if len(urls) != 1 || urls[0] != "https://cdn.example.org/real.svg" {
+		t.Fatalf("reserved figure URL leaked into remote fetch list: %v", urls)
+	}
+
+	w, _, _ := newTestUnfurlEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/xss.svg":
+			rw.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = rw.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60" onload="alert(1)"><script>alert(2)</script><rect width="120" height="60" fill="#222"/></svg>`))
+		case "/script-only.svg":
+			rw.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = rw.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><script>alert(3)</script></svg>`))
+		case "/_next/image":
+			http.Error(rw, "blocked optimizer", http.StatusForbidden)
+		case "/real-next.png":
+			rw.Header().Set("Content-Type", "image/png")
+			_, _ = rw.Write(encodePNG(t, image.NewNRGBA(image.Rect(0, 0, 80, 50))))
+		default:
+			http.NotFound(rw, r)
+		}
+	}))
+	defer srv.Close()
+	w.SetHTTPClient(srv.Client())
+
+	// Remote SVG must be sanitized before storage.
+	m, ok := w.cacheArticleImage(t.Context(), srv.URL+"/xss.svg")
+	if !ok || m.BlobHash == "" || m.MimeType != "image/svg+xml" {
+		t.Fatalf("expected sanitized remote SVG, got ok=%v m=%+v", ok, m)
+	}
+	rc, _, err := w.store.Store.Open(t.Context(), m.BlobHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := io.ReadAll(rc)
+	rc.Close()
+	if strings.Contains(strings.ToLower(string(stored)), "<script") || strings.Contains(strings.ToLower(string(stored)), "onload") || !strings.Contains(string(stored), "<rect") {
+		t.Fatalf("stored remote SVG not sanitized: %s", string(stored))
+	}
+
+	// Script-only zero-geometry remote SVG must be rejected.
+	if _, ok := w.cacheArticleImage(t.Context(), srv.URL+"/script-only.svg"); ok {
+		t.Fatalf("expected script-only remote SVG to be rejected")
+	}
+
+	// Next.js /_next/image fallback unwraps cleanly and retains key URL.
+	nextURL := srv.URL + "/_next/image?url=" + url.QueryEscape("/real-next.png") + "&w=1200&q=75"
+	nm, ok := w.cacheArticleImage(t.Context(), nextURL)
+	if !ok || nm.URL != nextURL || nm.MimeType != "image/png" || nm.Width != 80 {
+		t.Fatalf("expected /_next/image fallback success, got ok=%v m=%+v", ok, nm)
+	}
+}
+
+func TestWorkerRefreshLinkFailClosedAndSuccess(t *testing.T) {
+	ctx := t.Context()
+	w, database, _ := newTestUnfurlEnv(t)
+
+	var mode atomic.Int32 // 0=ok v2, 1=500 error, 2=empty paywall
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch mode.Load() {
+		case 1:
+			http.Error(rw, "upstream error", http.StatusInternalServerError)
+		case 2:
+			rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = rw.Write([]byte(`<!doctype html><html><head><title>Paywall</title></head><body><main><p>Subscribe now.</p></main></body></html>`))
+		default:
+			rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = rw.Write([]byte(`<!doctype html><html><head><title>Refreshed Essay</title></head><body><article>
+				<p>Updated essay body with uniqueRefreshedPhraseGamma and full vector diagrams archived cleanly.</p>
+				<figure><svg viewBox="0 0 300 120" role="img" aria-label="Fresh Graph"><rect x="4" y="4" width="292" height="112" fill="none" stroke="#111"/></svg><figcaption>Fresh diagram caption.</figcaption></figure>
+				<table><thead><tr><th>Model</th><th>Score</th></tr></thead><tbody><tr><td>Raw Log</td><td>85.7%</td></tr></tbody></table>
+			</article></body></html>`))
+		}
+	}))
+	defer srv.Close()
+	w.SetHTTPClient(srv.Client())
+
+	ch, _ := database.GetChannel(ctx, "general")
+	item, _, err := database.CreateItem(ctx, db.CreateItemInput{ChannelID: ch.ID, Body: srv.URL + "/essay"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkID := item.Links[0].ID
+	if _, err := database.SetArchivedLink(ctx, model.LinkEmbed{
+		ID:              linkID,
+		CanonicalURL:    srv.URL + "/essay",
+		Domain:          "127.0.0.1",
+		Title:           "Old Essay",
+		ArticleMarkdown: "Preserved original archived text.",
+		ArticleText:     "Preserved original archived text.",
+		MediaHydrated:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Upstream 500 must fail closed and preserve original archive.
+	mode.Store(1)
+	if _, err := w.RefreshLink(ctx, linkID, "user:test"); err == nil {
+		t.Fatalf("expected error on upstream 500")
+	}
+	after500, _ := database.GetLinkEmbed(ctx, linkID)
+	if after500.ArticleMarkdown != "Preserved original archived text." {
+		t.Fatalf("500 clobbered existing archive: %+v", after500)
+	}
+
+	// 2. Empty/paywalled refresh must fail closed and preserve original archive.
+	mode.Store(2)
+	if _, err := w.RefreshLink(ctx, linkID, "user:test"); err == nil {
+		t.Fatalf("expected error on degraded empty page")
+	}
+	afterEmpty, _ := database.GetLinkEmbed(ctx, linkID)
+	if afterEmpty.ArticleMarkdown != "Preserved original archived text." {
+		t.Fatalf("empty page clobbered existing archive: %+v", afterEmpty)
+	}
+
+	// 3. Valid refresh replaces article + caches inline SVG + updates FTS5.
+	mode.Store(0)
+	refreshed, err := w.RefreshLink(ctx, linkID, "user:test")
+	if err != nil {
+		t.Fatalf("RefreshLink failed: %v", err)
+	}
+	if !strings.Contains(refreshed.ArticleMarkdown, "| Model | Score |") || len(refreshed.Media) != 1 || refreshed.Media[0].MimeType != "image/svg+xml" || len(refreshed.Omissions) != 0 {
+		t.Fatalf("unexpected refreshed link: %+v", refreshed)
+	}
+	hits, err := database.Search(ctx, db.ParseSearchQuery("uniqueRefreshedPhraseGamma"))
+	if err != nil || len(hits) != 1 || hits[0].ID != item.ID {
+		t.Fatalf("FTS5 search failed after RefreshLink: len=%d err=%v", len(hits), err)
 	}
 }

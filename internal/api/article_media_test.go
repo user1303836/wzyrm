@@ -242,6 +242,13 @@ func TestCacheLinkMediaEndpointSVGSecurityAndHandoffBackup(t *testing.T) {
 	if !strings.Contains(svgRec.Header().Get("Cache-Control"), "immutable") {
 		t.Fatalf("SVG Cache-Control missing immutable: %q", svgRec.Header().Get("Cache-Control"))
 	}
+	svgServed := svgRec.Body.String()
+	if strings.Contains(strings.ToLower(svgServed), "<script") || !strings.Contains(svgServed, "<rect") {
+		t.Fatalf("served SVG blob must be sanitized (script stripped, rect kept): %s", svgServed)
+	}
+	if !strings.Contains(rec.Body.String(), `"transparent":false`) {
+		t.Fatalf("expected explicit transparent:false on wire JSON for opaque media: %s", rec.Body.String())
+	}
 
 	avifRec := doReq(srcSrv.Handler(), http.MethodGet, mediaByMime["image/avif"].BlobURL, nil, nil)
 	if avifRec.Code != http.StatusOK || avifRec.Header().Get("Content-Type") != "image/avif" {
@@ -319,5 +326,124 @@ func TestCacheLinkMediaEndpointSVGSecurityAndHandoffBackup(t *testing.T) {
 		if gotRest.Code != http.StatusOK {
 			t.Fatalf("restored hub missing %s blob %s: HTTP %d", mime, m.BlobURL, gotRest.Code)
 		}
+	}
+}
+
+func TestRefreshLinkEndpointAuthFailClosedAndSearch(t *testing.T) {
+	ctx := t.Context()
+	mode := 0 // 0=valid rich article, 1=500, 2=empty paywall
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case 1:
+			http.Error(w, "boom", http.StatusInternalServerError)
+		case 2:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<!doctype html><html><head><title>Login</title></head><body><main><p>Sign in.</p></main></body></html>`))
+		default:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<!doctype html><html><head><title>Kumi Memory</title></head><body><article>
+				<p>Full refreshed research post containing uniqueKumiRefreshToken and inline architecture diagrams.</p>
+				<figure><svg viewBox="0 0 360 140" role="img" aria-label="Memory cycle"><rect width="360" height="140" fill="#181d26"/><text x="180" y="75" fill="#fff">Cycle</text></svg><figcaption>Cycle caption.</figcaption></figure>
+				<table><thead><tr><th>Bench</th><th>Pass</th></tr></thead><tbody><tr><td>DolphinBench</td><td>85.7%</td></tr></tbody></table>
+			</article></body></html>`))
+		}
+	}))
+	defer remote.Close()
+
+	srv, database := newTestServerWithUnfurl(t, remote.Client())
+	ch, _ := database.GetChannel(ctx, "general")
+	item, _, err := database.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      remote.URL + "/article",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkID := item.Links[0].ID
+	if _, err := database.SetArchivedLink(ctx, model.LinkEmbed{
+		ID:              linkID,
+		CanonicalURL:    remote.URL + "/article",
+		Domain:          "127.0.0.1",
+		Title:           "Legacy Saved Post",
+		ArticleMarkdown: "Old image-free archive.",
+		ArticleText:     "Old image-free archive.",
+		MediaHydrated:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Read-only and wrong-channel tokens are rejected with 403.
+	roTok, _, err := database.CreateAPIToken(ctx, "ro-refresh", []string{"channels:read", "items:read:*"}, "bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(srv.Handler(), http.MethodPost, "/api/v1/links/"+linkID+"/refresh", nil, map[string]string{
+		"Authorization": "Bearer " + roTok,
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for read-only token, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Upstream 500 -> 502 Bad Gateway, preserving old archive.
+	mode = 1
+	if rec := doReq(srv.Handler(), http.MethodPost, "/api/v1/links/"+linkID+"/refresh", nil, nil); rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on upstream error, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if lk, _ := database.GetLinkEmbed(ctx, linkID); lk.ArticleMarkdown != "Old image-free archive." {
+		t.Fatalf("502 overwrote archive: %+v", lk)
+	}
+
+	// 3. Degraded empty/paywall page -> 422 Unprocessable Entity, preserving old archive.
+	mode = 2
+	if rec := doReq(srv.Handler(), http.MethodPost, "/api/v1/links/"+linkID+"/refresh", nil, nil); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on degraded page, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if lk, _ := database.GetLinkEmbed(ctx, linkID); lk.ArticleMarkdown != "Old image-free archive." {
+		t.Fatalf("422 overwrote archive: %+v", lk)
+	}
+
+	// 4. Valid refresh upgrades pre-hydrated post with SVG + table + explicit transparent:false + FTS5.
+	mode = 0
+	rec := doReq(srv.Handler(), http.MethodPost, "/api/v1/links/"+linkID+"/refresh", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("refresh returned %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"transparent":false`) {
+		t.Fatalf("expected explicit transparent:false on wire JSON for opaque SVG: %s", rec.Body.String())
+	}
+	var resp struct {
+		Link model.LinkEmbed `json:"link"`
+		Item model.Item      `json:"item"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Link.ID != linkID || resp.Item.ID != item.ID || len(resp.Link.Media) != 1 || resp.Link.Media[0].MimeType != "image/svg+xml" ||
+		resp.Link.Media[0].Transparent || !strings.Contains(resp.Link.ArticleMarkdown, "| DolphinBench | 85.7% |") || len(resp.Link.Omissions) != 0 {
+		t.Fatalf("unexpected refreshed payload: %+v", resp.Link)
+	}
+
+	// Verify served SVG blob security headers.
+	svgRec := doReq(srv.Handler(), http.MethodGet, resp.Link.Media[0].BlobURL, nil, nil)
+	if svgRec.Code != http.StatusOK || svgRec.Header().Get("Content-Type") != "image/svg+xml" ||
+		svgRec.Header().Get("Content-Security-Policy") != "sandbox" ||
+		svgRec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		svgRec.Header().Get("Content-Disposition") != "attachment" {
+		t.Fatalf("unexpected SVG blob headers: code=%d hdr=%v", svgRec.Code, svgRec.Header())
+	}
+
+	// Verify FTS5 finds refreshed text.
+	if hits, err := database.Search(ctx, db.ParseSearchQuery("uniqueKumiRefreshToken")); err != nil || len(hits) != 1 || hits[0].ID != item.ID {
+		t.Fatalf("FTS5 search failed after API refresh: len=%d err=%v", len(hits), err)
+	}
+
+	// 5. Disabled unfurl worker returns 503.
+	disSrv, disDB := newTestServer(t)
+	disCh, _ := disDB.GetChannel(ctx, "general")
+	disItem, _, err := disDB.CreateItem(ctx, db.CreateItemInput{ChannelID: disCh.ID, Body: "https://example.org/dis"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(disSrv.Handler(), http.MethodPost, "/api/v1/links/"+disItem.Links[0].ID+"/refresh", nil, nil); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when unfurl disabled, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

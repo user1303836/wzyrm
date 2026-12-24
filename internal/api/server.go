@@ -406,6 +406,7 @@ func (s *Server) registerRoutes() {
 	// Items
 	s.mux.HandleFunc("GET /api/v1/links/lookup", s.handleLookupLink)
 	s.mux.HandleFunc("POST /api/v1/links/{id}/cache-media", s.handleCacheLinkMedia)
+	s.mux.HandleFunc("POST /api/v1/links/{id}/refresh", s.handleRefreshLink)
 	s.mux.HandleFunc("POST /api/v1/export/bundle", s.handleExportBundle)
 	s.mux.HandleFunc("POST /api/v1/take/lookup", s.handleTakeLookup)
 	s.mux.HandleFunc("POST /api/v1/take/verify", s.handleTakeVerify)

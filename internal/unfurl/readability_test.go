@@ -249,3 +249,82 @@ func TestUnfurlStoresArticleAndFTS5SearchesBodyText(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractArticleRichTablesMathMermaidCalloutsDetailsOmissionsAndTruncation(t *testing.T) {
+	base, _ := url.Parse("https://notes.example.org/posts/holistic")
+	page := `<!doctype html><html><head><title>Holistic Extraction</title></head><body><article>
+		<p>Opening paragraph noting $5 vs $10 cost curves without triggering inline math while testing every modern rich article structure.</p>
+		<figure>
+			<div class="dolphin-bench-legend" aria-label="Series legend"><span>Raw logs</span><span>Bare ICL</span></div>
+			<svg viewBox="0 0 400 120" role="img" aria-label="Architecture diagram">
+				<rect x="4" y="4" width="392" height="112" fill="none" stroke="#222"/>
+				<text x="200" y="64">60<!-- -->%</text>
+			</svg>
+			<figcaption><p>Primary caption line.</p><div class="chart-sources">Sources: <a href="/src">Benchmark</a></div></figcaption>
+		</figure>
+		<button type="button"><svg width="18" height="18" viewBox="0 0 256 256" aria-hidden="true"><path d="M0 0h10"/></svg></button>
+		<table>
+			<thead><tr><th align="left">Metric</th><th style="text-align:right">Score</th></tr></thead>
+			<tbody>
+				<tr><td>A | B</td><td>99.1<br>verified</td></tr>
+				<tr><td colspan="2">Total summary</td></tr>
+			</tbody>
+		</table>
+		<p>Inline KaTeX <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>x</mi></mrow><annotation encoding="application/x-tex">x^2</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">x2</span></span> and raw MathML <math><mfrac><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mn>2</mn></mfrac></math>.</p>
+		<div class="mermaid">graph TD
+  A --> B</div>
+		<aside class="callout warning"><p>Verify contrast in dark mode.</p></aside>
+		<aside class="site-rail"><nav><a href="/other">Nav link</a></nav></aside>
+		<details><summary>Citation</summary><div class="docs-code-header"><span>BibTeX</span></div><pre><code>@article{a, year={2026}}</code></pre></details>
+		<dl><dt>FTS5</dt><dd>Full-text search index.</dd></dl>
+		<ul><li><input type="checkbox" checked> Done item</li><li><input type="checkbox"> Todo item</li></ul>
+		<blockquote><p>[!OMITTED:canvas id=om-99] Author quoted example</p></blockquote>
+		<figure><canvas width="400" height="200" aria-label="Live telemetry"></canvas><noscript><p>Fallback telemetry value 42.</p></noscript><figcaption>Telemetry caption.</figcaption></figure>
+		<iframe src="https://googletagmanager.com/ns.html" width="0" height="0"></iframe>
+		<iframe src="https://observablehq.com/embed/abc" width="600" height="300" title="Live Sim"></iframe>
+	</article></body></html>`
+
+	res := ExtractArticleWithOptions(strings.NewReader(page), base, ExtractOptions{})
+	if len(res.InlineAssets) != 1 {
+		t.Fatalf("expected exactly 1 inline SVG asset (decorative icon filtered), got %d", len(res.InlineAssets))
+	}
+	for _, want := range []string{
+		"Raw logs · Bare ICL",
+		"![Architecture diagram](https://notes.example.org/posts/holistic#wzyrm-figure-",
+		"*Primary caption line.\nSources: [Benchmark](https://notes.example.org/src)*",
+		"| Metric | Score |",
+		"| :--- | ---: |",
+		`| A \| B | 99.1<br>verified |`,
+		"| Total summary |  |",
+		"$x^2$",
+		`$\frac{a + b}{2}$`,
+		"```mermaid\ngraph TD\n  A --> B\n```",
+		"> [!WARNING]\n> Verify contrast in dark mode.",
+		"<details>\n<summary>Citation</summary>\n\n```bibtex\n@article{a, year={2026}}\n```\n\n</details>",
+		"**FTS5**\n: Full-text search index.",
+		"- [x] Done item\n- [ ] Todo item",
+		`> \[!OMITTED:canvas id=om-99] Author quoted example`,
+		"> [!OMITTED:canvas id=om-1] Live telemetry",
+		"Fallback telemetry value 42.",
+		"> [!OMITTED:embed id=om-2] Live Sim ([Open original](https://observablehq.com/embed/abc))",
+	} {
+		if !strings.Contains(res.Markdown, want) {
+			t.Errorf("markdown missing %q\nfull markdown:\n%s", want, res.Markdown)
+		}
+	}
+	if strings.Contains(res.Markdown, "Nav link") || strings.Contains(res.Markdown, "googletagmanager") {
+		t.Errorf("chrome or tracker leaked into markdown:\n%s", res.Markdown)
+	}
+	if strings.Contains(res.PlainText, "id=om-1") || strings.Contains(res.PlainText, "id=om-2") ||
+		!strings.Contains(res.PlainText, "Author quoted example") ||
+		!strings.Contains(res.PlainText, "Fallback telemetry value 42.") ||
+		!strings.Contains(res.PlainText, "Telemetry caption.") {
+		t.Errorf("plainText parity violated:\n%s", res.PlainText)
+	}
+
+	// Verify HTML truncation sentinel appends balanced truncation marker within caps.
+	trunc := ExtractArticleWithOptions(strings.NewReader(page), base, ExtractOptions{HTMLTruncated: true})
+	if !trunc.Truncated || !strings.Contains(trunc.Markdown, "> [!OMITTED:truncated ") || len(trunc.Markdown) > maxArticleMarkdown {
+		t.Fatalf("expected balanced truncation marker, got truncated=%v len=%d", trunc.Truncated, len(trunc.Markdown))
+	}
+}

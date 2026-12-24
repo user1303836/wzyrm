@@ -3,7 +3,10 @@ package unfurl
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"image"
@@ -22,6 +25,7 @@ import (
 	"time"
 
 	"golang.org/x/image/webp"
+	"golang.org/x/net/html"
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/media"
@@ -29,14 +33,44 @@ import (
 )
 
 const (
-	maxArticleImages        = 40
-	maxArticleImageBytes    = 15 * 1024 * 1024
-	maxArticleSVGBytes      = 5 * 1024 * 1024
-	articleImageConcurrency = 4
-	articleImageBudget      = 45 * time.Second
-	maxTransparencyPixels   = 4_000_000
-	maxSVGXMLTokens         = 250_000
+	maxArticleImages         = 40
+	maxArticleImageBytes     = 15 * 1024 * 1024
+	maxArticleSVGBytes       = 5 * 1024 * 1024
+	maxInlineSVGs            = 40
+	maxInlineSVGBytes        = 1 * 1024 * 1024
+	maxTotalInlineAssetBytes = 12 * 1024 * 1024
+	maxInlineDataImageBytes  = 2 * 1024 * 1024
+	articleImageConcurrency  = 4
+	articleImageBudget       = 45 * time.Second
+	maxTransparencyPixels    = 4_000_000
+	maxSVGXMLTokens          = 250_000
+
+	maxStylesheets           = 12
+	maxSingleStylesheetBytes = 512 * 1024
+	maxTotalCSSBytes         = 1536 * 1024
+	cssFetchConcurrency      = 4
+	cssFetchReqTimeout       = 4 * time.Second
+	cssFetchBudget           = 8 * time.Second
 )
+
+// InlineAsset holds a sanitized inline SVG or decoded data-URI image ready for
+// content-addressed blob storage under KeyURL.
+type InlineAsset struct {
+	KeyURL      string
+	MimeType    string
+	Bytes       []byte
+	Width       int
+	Height      int
+	Transparent bool
+	Alt         string
+	SHA256      string
+}
+
+// ParseArticleOmissions derives structured omission records from a LinkEmbed
+// without requiring any SQLite schema changes.
+func ParseArticleOmissions(link model.LinkEmbed) []model.ArticleOmission {
+	return db.ParseArticleOmissions(link)
+}
 
 var (
 	mdImageRe = regexp.MustCompile(`!\[[^\[\]\n]*\]\(((?:[^()\[\]\n]|\([^()\[\]\n]*\))+)\)`)
@@ -70,7 +104,10 @@ func ExtractMarkdownImageURLs(md string, limit int) []string {
 				continue
 			}
 			u, err := url.Parse(raw)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+				continue
+			}
+			if db.IsReservedFigureURL(raw) {
 				continue
 			}
 			seen[raw] = true
@@ -273,8 +310,49 @@ func (w *Worker) cacheArticleImages(ctx context.Context, articleMD string) []mod
 }
 
 func (w *Worker) cacheArticleImage(ctx context.Context, rawURL string) (model.LinkMedia, bool) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" || db.IsReservedFigureURL(rawURL) {
+		return model.LinkMedia{}, false
+	}
+	if m, ok := w.cacheArticleImageURL(ctx, rawURL, rawURL); ok {
+		return m, true
+	}
+	if fallback := unwrapNextImageURL(rawURL); fallback != "" && fallback != rawURL {
+		if m, ok := w.cacheArticleImageURL(ctx, fallback, rawURL); ok {
+			return m, true
+		}
+	}
+	return model.LinkMedia{}, false
+}
+
+func unwrapNextImageURL(rawURL string) string {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	if u.Path != "/_next/image" && !strings.HasSuffix(u.Path, "/_next/image") {
+		return ""
+	}
+	inner := strings.TrimSpace(u.Query().Get("url"))
+	if inner == "" {
+		return ""
+	}
+	parsed, err := url.Parse(inner)
+	if err != nil {
+		return ""
+	}
+	if !parsed.IsAbs() {
+		parsed = u.ResolveReference(parsed)
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+		return ""
+	}
+	return parsed.String()
+}
+
+func (w *Worker) cacheArticleImageURL(ctx context.Context, fetchURL, keyURL string) (model.LinkMedia, bool) {
+	u, err := url.Parse(strings.TrimSpace(fetchURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return model.LinkMedia{}, false
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -318,6 +396,38 @@ func (w *Worker) cacheArticleImage(ctx context.Context, rawURL string) (model.Li
 		if resp.ContentLength > maxAllowed {
 			return model.LinkMedia{}, false
 		}
+		var svgBuf bytes.Buffer
+		svgBuf.Write(head)
+		if readErr == nil {
+			rem := maxAllowed - int64(svgBuf.Len())
+			nc, err := io.Copy(&svgBuf, io.LimitReader(limited, rem+1))
+			if err != nil {
+				return model.LinkMedia{}, false
+			}
+			_ = nc
+		}
+		rawSVG := svgBuf.Bytes()
+		if int64(len(rawSVG)) == 0 || int64(len(rawSVG)) > maxAllowed || (resp.ContentLength > 0 && int64(len(rawSVG)) != resp.ContentLength) {
+			return model.LinkMedia{}, false
+		}
+		compiled, err := SanitizeStandaloneSVG(rawSVG, maxArticleSVGBytes)
+		if err != nil || len(compiled.Bytes) == 0 || isTrackingPixel(compiled.Width, compiled.Height) {
+			return model.LinkMedia{}, false
+		}
+		hash, size, err := w.store.Store.Put(ctx, bytes.NewReader(compiled.Bytes))
+		if err != nil || hash == "" {
+			return model.LinkMedia{}, false
+		}
+		return model.LinkMedia{
+			URL:         keyURL,
+			BlobHash:    hash,
+			BlobURL:     "/api/v1/blobs/" + hash,
+			MimeType:    "image/svg+xml",
+			Width:       compiled.Width,
+			Height:      compiled.Height,
+			SizeBytes:   size,
+			Transparent: compiled.Transparent,
+		}, true
 	}
 
 	tmp, err := os.CreateTemp(w.store.TempDir, "article-img-*")
@@ -371,7 +481,7 @@ func (w *Worker) cacheArticleImage(ctx context.Context, rawURL string) (model.Li
 	cleanup = false
 
 	return model.LinkMedia{
-		URL:         rawURL,
+		URL:         keyURL,
 		BlobHash:    hash,
 		BlobURL:     "/api/v1/blobs/" + hash,
 		MimeType:    mime,
@@ -728,4 +838,419 @@ func (w *Worker) HydrateLinkMedia(ctx context.Context, linkID string) (*model.Li
 		return nil, err
 	}
 	return res.(*model.LinkEmbed), nil
+}
+
+// BuildReservedFigureURL constructs a deterministic, Markdown-safe content-addressed
+// URL anchored to the article's final URL (with credentials & prior fragment stripped).
+func BuildReservedFigureURL(base *url.URL, sha256Hex string) string {
+	const fallbackOrigin = "https://inline.wzyrm.invalid/"
+	anchor := fallbackOrigin
+	if base != nil && (base.Scheme == "http" || base.Scheme == "https") && base.Host != "" {
+		copied := *base
+		copied.User = nil
+		copied.Fragment = ""
+		copied.RawFragment = ""
+		anchor = escapeMarkdownURL(copied.String())
+	}
+	return anchor + db.ReservedFigureFragmentPrefix + sha256Hex
+}
+
+func escapeMarkdownURL(raw string) string {
+	return strings.NewReplacer(
+		"(", "%28",
+		")", "%29",
+		"[", "%5B",
+		"]", "%5D",
+		" ", "%20",
+		"\t", "%09",
+		"\n", "",
+		"\r", "",
+	).Replace(strings.TrimSpace(raw))
+}
+
+func (w *Worker) commitInlineAssets(ctx context.Context, assets []InlineAsset) []model.LinkMedia {
+	if w == nil || w.store == nil || len(assets) == 0 {
+		return nil
+	}
+	out := make([]model.LinkMedia, 0, len(assets))
+	seen := make(map[string]bool, len(assets))
+	for _, asset := range assets {
+		if asset.KeyURL == "" || len(asset.Bytes) == 0 || seen[asset.KeyURL] {
+			continue
+		}
+		hash, size, err := w.store.Store.Put(ctx, bytes.NewReader(asset.Bytes))
+		if err != nil || hash == "" {
+			continue
+		}
+		seen[asset.KeyURL] = true
+		out = append(out, model.LinkMedia{
+			URL:         asset.KeyURL,
+			BlobHash:    hash,
+			BlobURL:     "/api/v1/blobs/" + hash,
+			MimeType:    asset.MimeType,
+			Width:       asset.Width,
+			Height:      asset.Height,
+			SizeBytes:   size,
+			Transparent: asset.Transparent,
+		})
+	}
+	return out
+}
+
+func decodeDataImageURI(raw string, maxBytes int) (InlineAsset, bool) {
+	if maxBytes <= 0 {
+		maxBytes = maxInlineDataImageBytes
+	}
+	if !strings.HasPrefix(strings.ToLower(raw), "data:") {
+		return InlineAsset{}, false
+	}
+	comma := strings.IndexByte(raw, ',')
+	if comma < 5 {
+		return InlineAsset{}, false
+	}
+	meta := strings.ToLower(strings.TrimSpace(raw[5:comma]))
+	payload := raw[comma+1:]
+	if len(payload) == 0 || len(payload) > maxBytes*2 {
+		return InlineAsset{}, false
+	}
+	parts := strings.Split(meta, ";")
+	mimeType := strings.TrimSpace(parts[0])
+	isBase64 := false
+	for _, p := range parts[1:] {
+		if strings.TrimSpace(p) == "base64" {
+			isBase64 = true
+		}
+	}
+
+	var decoded []byte
+	var err error
+	if isBase64 {
+		cleaned := strings.Map(func(r rune) rune {
+			if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+				return -1
+			}
+			return r
+		}, payload)
+		decoded, err = base64.StdEncoding.DecodeString(cleaned)
+		if err != nil {
+			decoded, err = base64.RawStdEncoding.DecodeString(cleaned)
+		}
+	} else {
+		var unescaped string
+		unescaped, err = url.PathUnescape(payload)
+		if err == nil {
+			decoded = []byte(unescaped)
+		}
+	}
+	if err != nil || len(decoded) == 0 || len(decoded) > maxBytes {
+		return InlineAsset{}, false
+	}
+
+	if mimeType == "image/svg+xml" || isSVGMagic(decoded) {
+		compiled, err := SanitizeStandaloneSVG(decoded, min(maxBytes, maxInlineSVGBytes))
+		if err != nil || len(compiled.Bytes) == 0 || isTrackingPixel(compiled.Width, compiled.Height) {
+			return InlineAsset{}, false
+		}
+		return InlineAsset{
+			MimeType:    "image/svg+xml",
+			Bytes:       compiled.Bytes,
+			Width:       compiled.Width,
+			Height:      compiled.Height,
+			Transparent: compiled.Transparent,
+			Alt:         compiled.AltText,
+			SHA256:      compiled.SHA256,
+		}, true
+	}
+
+	sniffed := detectArticleImageMagic(decoded)
+	if sniffed == "" || sniffed == "image/svg+xml" {
+		return InlineAsset{}, false
+	}
+	var width, height int
+	var transparent bool
+	switch sniffed {
+	case "image/png":
+		cfg, err := png.DecodeConfig(bytes.NewReader(decoded))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || isTrackingPixel(cfg.Width, cfg.Height) {
+			return InlineAsset{}, false
+		}
+		width, height = cfg.Width, cfg.Height
+		if int64(width)*int64(height) <= maxTransparencyPixels {
+			if img, err := png.Decode(bytes.NewReader(decoded)); err == nil {
+				transparent = needsLightMat(img)
+			}
+		}
+	case "image/jpeg":
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(decoded))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || isTrackingPixel(cfg.Width, cfg.Height) {
+			return InlineAsset{}, false
+		}
+		width, height = cfg.Width, cfg.Height
+	case "image/gif":
+		cfg, err := gif.DecodeConfig(bytes.NewReader(decoded))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || isTrackingPixel(cfg.Width, cfg.Height) {
+			return InlineAsset{}, false
+		}
+		width, height = cfg.Width, cfg.Height
+		if int64(width)*int64(height) <= maxTransparencyPixels {
+			if img, err := gif.Decode(bytes.NewReader(decoded)); err == nil {
+				transparent = needsLightMat(img)
+			}
+		}
+	case "image/webp":
+		cfg, err := webp.DecodeConfig(bytes.NewReader(decoded))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || isTrackingPixel(cfg.Width, cfg.Height) {
+			return InlineAsset{}, false
+		}
+		width, height = cfg.Width, cfg.Height
+		if int64(width)*int64(height) <= maxTransparencyPixels {
+			if img, err := webp.Decode(bytes.NewReader(decoded)); err == nil {
+				transparent = needsLightMat(img)
+			}
+		}
+	default:
+		return InlineAsset{}, false
+	}
+
+	sum := sha256.Sum256(decoded)
+	return InlineAsset{
+		MimeType:    sniffed,
+		Bytes:       decoded,
+		Width:       width,
+		Height:      height,
+		Transparent: transparent,
+		SHA256:      hex.EncodeToString(sum[:]),
+	}, true
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	schemeA, schemeB := strings.ToLower(a.Scheme), strings.ToLower(b.Scheme)
+	if (schemeA != "http" && schemeA != "https") || schemeA != schemeB {
+		return false
+	}
+	if !strings.EqualFold(a.Hostname(), b.Hostname()) {
+		return false
+	}
+	return effectivePort(a) == effectivePort(b)
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+func isApplicableStyleMedia(mediaAttr string) bool {
+	m := strings.ToLower(strings.TrimSpace(mediaAttr))
+	if m == "" || m == "all" || m == "screen" {
+		return true
+	}
+	if strings.Contains(m, "print") && !strings.Contains(m, "screen") && !strings.Contains(m, "all") {
+		return false
+	}
+	if strings.Contains(m, "speech") || strings.Contains(m, "aural") {
+		return false
+	}
+	if strings.Contains(m, "prefers-color-scheme") && strings.Contains(m, "dark") {
+		return false
+	}
+	return true
+}
+
+func isStylesheetRel(rel string) bool {
+	hasStylesheet := false
+	for _, tok := range strings.Fields(strings.ToLower(rel)) {
+		if tok == "alternate" {
+			return false
+		}
+		if tok == "stylesheet" {
+			hasStylesheet = true
+		}
+	}
+	return hasStylesheet
+}
+
+type styleSlot struct {
+	isInline bool
+	css      string
+	href     string
+}
+
+// collectDocumentStylesheets gathers inline <style> blocks and fetches bounded,
+// same-origin external <link rel="stylesheet"> assets in exact DOM cascade order.
+func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.URL, client *http.Client) []StyleSheetInput {
+	if doc == nil {
+		return nil
+	}
+
+	var slots []styleSlot
+	var uniqueURLs []string
+	seenURL := make(map[string]bool)
+
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			tag := strings.ToLower(n.Data)
+			switch tag {
+			case "style":
+				// Skip <style> nested inside an <svg> (handled directly when compiling that SVG)
+				// or non-screen media blocks.
+				if n.Namespace != "svg" && isApplicableStyleMedia(getAttr(n, "media")) {
+					var b strings.Builder
+					for c := n.FirstChild; c != nil; c = c.NextSibling {
+						if c.Type == html.TextNode {
+							b.WriteString(c.Data)
+						}
+					}
+					if css := b.String(); strings.TrimSpace(css) != "" {
+						slots = append(slots, styleSlot{isInline: true, css: css})
+					}
+				}
+				return
+			case "link":
+				if client != nil && base != nil && !hasAttr(n, "disabled") && isStylesheetRel(getAttr(n, "rel")) && isApplicableStyleMedia(getAttr(n, "media")) {
+					href := strings.TrimSpace(getAttr(n, "href"))
+					if href != "" {
+						u, err := url.Parse(href)
+						if err == nil {
+							u = base.ResolveReference(u)
+							u.Fragment = ""
+							if u.User == nil && sameOrigin(base, u) {
+								resolved := u.String()
+								if seenURL[resolved] {
+									slots = append(slots, styleSlot{href: resolved})
+								} else if len(uniqueURLs) < maxStylesheets {
+									seenURL[resolved] = true
+									uniqueURLs = append(uniqueURLs, resolved)
+									slots = append(slots, styleSlot{href: resolved})
+								}
+							}
+						}
+					}
+				}
+				return
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+
+	fetched := make(map[string]string, len(uniqueURLs))
+	if len(uniqueURLs) > 0 && client != nil && base != nil {
+		budgetCtx, cancel := context.WithTimeout(ctx, cssFetchBudget)
+		defer cancel()
+
+		cssClient := &http.Client{
+			Transport: client.Transport,
+			Timeout:   cssFetchReqTimeout,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if req.URL.User != nil || !sameOrigin(base, req.URL) {
+					return errors.New("stylesheet redirect crossed origin")
+				}
+				if client.CheckRedirect != nil {
+					return client.CheckRedirect(req, via)
+				}
+				if len(via) >= 6 {
+					return errors.New("too many redirects")
+				}
+				if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+					return errors.New("unsupported redirect scheme")
+				}
+				return nil
+			},
+		}
+
+		var (
+			mu  sync.Mutex
+			wg  sync.WaitGroup
+			sem = make(chan struct{}, cssFetchConcurrency)
+		)
+		for _, target := range uniqueURLs {
+			if budgetCtx.Err() != nil {
+				break
+			}
+			sem <- struct{}{}
+			wg.Add(1)
+			go func(cssURL string) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				if css, ok := fetchSingleStylesheet(budgetCtx, cssClient, cssURL); ok {
+					mu.Lock()
+					fetched[cssURL] = css
+					mu.Unlock()
+				}
+			}(target)
+		}
+		wg.Wait()
+	}
+
+	var (
+		out        []StyleSheetInput
+		totalBytes int
+	)
+	for _, slot := range slots {
+		css := slot.css
+		if !slot.isInline {
+			var ok bool
+			css, ok = fetched[slot.href]
+			if !ok {
+				continue
+			}
+		}
+		if len(css) == 0 || len(css) > maxSingleStylesheetBytes {
+			continue
+		}
+		if totalBytes+len(css) > maxTotalCSSBytes {
+			continue
+		}
+		totalBytes += len(css)
+		out = append(out, StyleSheetInput{
+			CSS:      css,
+			IsInline: slot.isInline,
+		})
+	}
+	return out
+}
+
+func fetchSingleStylesheet(ctx context.Context, client *http.Client, rawURL string) (string, bool) {
+	reqCtx, cancel := context.WithTimeout(ctx, cssFetchReqTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", false
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; wzyrm/1.0; +https://github.com/user1303836/wzyrm)")
+	req.Header.Set("Accept", "text/css,*/*;q=0.1")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxSingleStylesheetBytes {
+		return "", false
+	}
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	if ct != "text/css" {
+		return "", false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSingleStylesheetBytes+1))
+	if err != nil || len(body) == 0 || len(body) > maxSingleStylesheetBytes {
+		return "", false
+	}
+	if resp.ContentLength > 0 && int64(len(body)) != resp.ContentLength {
+		return "", false
+	}
+	return string(body), true
 }
