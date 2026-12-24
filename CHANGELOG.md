@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.26] - 2026-12-24
+
+Find co-saved companion files from any local file on your desk inside Quick Find (`Take…`), plus hardened search evidence dispatch, exact offline original delivery, and context-bounded MCP reads.
+
+### Added
+
+- **Find Files Saved With This (`Take…`):** Empty main-window Quick Find now offers an understated **Find files saved with this…** action (completely hidden while searching, browsing, or in floating Quick Find). Choose one local file up to 32 MB to compute its SHA-256 fingerprint locally—never sending paths, filenames, or file bytes—and recover co-saved originals grouped under **Also on this post** via `POST /api/v1/take/lookup` and `POST /api/v1/take/verify`. Includes an isolated, fixed-gain PCM16/PCM24 WAV audition interval (shown only when eligible WAV companions exist, bounded to ≤7.68 MB live buffers), strict same-volume exclusive APFS/native original publication with non-destructive partial reporting and verified `Reveal in Finder`, and byte-verified browser PWA downloads.
+- **Context-Bounded MCP & Exact Field Reads (`POST /api/v1/fields/read`):** Adds opt-in `?compact=1` search/list/item projections, an `octet_length`-guarded 4-column exact field reader (`items.body`, `link_embeds.article_text`, `link_embeds.article_markdown`, `attachments.extracted_text`), a fail-closed `LimitReader` CLI body cap, and compact-by-default `wzyrm mcp` with a new `read_field` tool and exact wire-budget framing (eliminating multi-megabyte MCP stdout dumps while keeping exact indexed passages reachable).
+
+### Fixed
+
+- **Exact Search Evidence, Reader Highlighting & Link Lookup Parity:** Binds Quick Find preview, snippet, drag, history, and `Enter` to the exact matched attachment or honest whole-post attribution; stops Reader from dropping indexed clauses or highlighting stray unrelated words (adding **Show saved text that matched** and fixing whitespace-erasing quote matches); stops local audio transcript hits from launching unrelated sibling YouTube URLs; correlates floating Quick Find dispatches by operation and library; removes source-filename stems from Drag Crop; and aligns the browser extension saved-link badge with `POST /api/v1/links/lookup`.
+- **Ordered Selection & Native Destination Identity:** Preserves exact Shelf file order and duplicate occurrences before archive grouping, removes `.trim()` from native folder pickers so whitespace-distinct project directories stay distinct, normalizes subsecond UTC token/item expiry to 9 fractional digits with pin exemption inside single-tx `resolveLive`, stops Escape-canceled macOS drags from logging as uses, and removes destructive drag-cache unlinks on hash mismatch.
+
 ## [0.4.25] - 2026-12-23
 
 In-place Tailscale Private HTTPS recovery, actionable Anywhere pairing diagnostics, and iPhone / iOS Safari PWA compatibility fixes.
@@ -397,7 +411,9 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.24...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.26...HEAD
+[0.4.26]: https://github.com/user1303836/wzyrm/compare/v0.4.25...v0.4.26
+[0.4.25]: https://github.com/user1303836/wzyrm/compare/v0.4.24...v0.4.25
 [0.4.24]: https://github.com/user1303836/wzyrm/compare/v0.4.23...v0.4.24
 [0.4.23]: https://github.com/user1303836/wzyrm/compare/v0.4.22...v0.4.23
 [0.4.22]: https://github.com/user1303836/wzyrm/compare/v0.4.21...v0.4.22
