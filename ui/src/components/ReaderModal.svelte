@@ -2,11 +2,11 @@
   import type { SavedLink } from '../lib/saveFeedback';
   import SaveNotice from './SaveNotice.svelte';
   import RichText from './RichText.svelte';
-  import { articleContent } from '../lib/article';
+  import { articleContent, articleRepresentation } from '../lib/article';
   import { ensureLinkMediaCached, resolvedLinkEmbed } from '../lib/articleMedia.svelte';
   import { autofocus, escape, focusPanel, overlayDrag } from '../lib/focus';
   import type { Item, LinkEmbed, MatchContext } from '../lib/types';
-  import { highlightPassage } from '../lib/quickFind';
+  import { highlightPassageChecked } from '../lib/quickFind';
   import { resolveAssetUrl, savePiece } from '../lib/api';
   import { copyTextWithFallback } from '../lib/assetActions';
   import { quoteRange } from '../lib/quoteRange';
@@ -32,6 +32,9 @@
   const activeLinkId = $derived(activeLink?.id ?? null);
 
   let article = $state<HTMLElement>();
+  let articleBody = $state<HTMLElement>();
+  let showSavedText = $state(false);
+  let matchStatus = $state<'idle' | 'verified' | 'missing' | 'ambiguous'>('idle');
   let selection = $state<{ text: string; offset: number; x: number; y: number } | null>(null);
   let busy = $state(false);
   let message = $state<string | SavedLink>('');
@@ -69,16 +72,32 @@
     }
   });
 
+  $effect.pre(() => {
+    void activeLinkId;
+    void highlightQuery;
+    showSavedText = false;
+    matchStatus = 'idle';
+  });
+
   $effect(() => {
     if (!article || !activeLinkId) return;
     const scroller = article.parentElement!;
     const library = libraryId;
     const id = activeLinkId;
+    const savedMode = viewingSavedText;
     scroller.scrollTop = readingPosition(library, id, { highlightQuery, quote });
     document.addEventListener('selectionchange', trackSelection);
     window.addEventListener('resize', trackSelection);
     scroller.addEventListener('scroll', trackSelection);
-    const clearMatch = highlightQuery && !quote && highlightPassage(article, highlightQuery, scroller, 'search-match');
+    let clearMatch: (() => void) | undefined;
+    if (highlightQuery && !quote && articleBody) {
+      const checked = highlightPassageChecked(articleBody, highlightQuery, scroller, 'search-match');
+      matchStatus = checked.status;
+      clearMatch = checked.clear;
+    } else {
+      matchStatus = 'idle';
+    }
+    void savedMode;
     if (quote) {
       const range = quoteRange(article, quote.quote, quote.quote_offset);
       if (range) {
@@ -149,6 +168,8 @@
   }
 
   const content = $derived(activeLink ? articleContent(activeLink) : null);
+  const representation = $derived(activeLink ? articleRepresentation(activeLink, showSavedText) : null);
+  const viewingSavedText = $derived(Boolean(showSavedText && representation?.hasSavedText));
 
   async function copyText(event: MouseEvent, text?: string) {
     if (!text) return;
@@ -189,12 +210,12 @@
         <div class="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onclick={(e) => copyText(e, content?.markdown || content?.text)}
-            aria-label={content.markdown ? 'Copy Markdown' : 'Copy Text'}
+            onclick={(e) => copyText(e, representation?.copyText)}
+            aria-label={representation?.copyLabel ?? 'Copy Saved Text'}
             class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
           >
             <Icon name="copy" size={12} />
-            <span>Copy<span class="hidden sm:inline">{content.markdown ? ' Markdown' : ' Text'}</span></span>
+            <span>{representation?.copyLabel ?? 'Copy Saved Text'}</span>
           </button>
           <a
             href={link.canonical_url || link.url}
@@ -216,6 +237,34 @@
         </div>
       </div>
 
+      {#if highlightQuery && !quote && (viewingSavedText || matchStatus === 'missing' || matchStatus === 'ambiguous')}
+        <div class="match-banner" role="status" data-reader-match-status={viewingSavedText ? 'saved-text' : matchStatus}>
+          <div class="match-banner-copy">
+            <Icon name="file-text" size={14} class="text-[var(--ink-muted)] shrink-0" />
+            <span>
+              {#if viewingSavedText}
+                Showing saved plain text that matched.
+              {:else if matchStatus === 'ambiguous'}
+                Matched passage appears multiple times in this view.
+              {:else if representation?.canToggleSavedText}
+                Matched text is not shown in this formatted Markdown view.
+              {:else}
+                Matched passage is no longer in this archived view.
+              {/if}
+            </span>
+          </div>
+          {#if representation?.canToggleSavedText}
+            <button
+              type="button"
+              class="match-banner-action"
+              onclick={() => { showSavedText = !viewingSavedText; }}
+            >
+              {viewingSavedText ? 'Show formatted Markdown' : 'Show saved text that matched'}
+            </button>
+          {/if}
+        </div>
+      {/if}
+
       <div tabindex="-1" use:autofocus class="flex-1 overflow-y-auto overflow-x-hidden px-5 sm:px-10 py-7">
         <article bind:this={article} class="select-text mx-auto min-w-0 text-[var(--ink-primary)] [overflow-wrap:anywhere]">
           {#if link.title}
@@ -229,7 +278,13 @@
               {/if}
             </header>
           {/if}
-          <RichText body={content.paper ? content.blocks.slice(1) : content.blocks} itemId={link.item_id} article="reader" media={activeLink?.media} />
+          <div bind:this={articleBody} data-reader-representation={viewingSavedText ? 'saved-text' : representation?.kind === 'markdown' ? 'markdown' : 'saved-text'}>
+            {#if viewingSavedText && activeLink?.article_text}
+              <div class="saved-plain-text">{activeLink.article_text}</div>
+            {:else}
+              <RichText body={content.paper ? content.blocks.slice(1) : content.blocks} itemId={link.item_id} article="reader" media={activeLink?.media} />
+            {/if}
+          </div>
         </article>
       </div>
     </div>
@@ -262,5 +317,47 @@
   .quote-bar button { display: flex; gap: 5px; align-items: center; padding: 5px 9px; white-space: nowrap; cursor: pointer; border-radius: var(--radius-control); }
   .quote-bar button:hover { background: var(--bg-hover); }
   .feedback { left: 50%; bottom: 4vh; padding: 6px 12px; }
+  .match-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    font-size: 12.5px;
+    line-height: 1.4;
+    flex-shrink: 0;
+  }
+  .match-banner-copy {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .match-banner-action {
+    padding: 4px 10px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+  .match-banner-action:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+  }
+  .saved-plain-text {
+    white-space: pre-wrap;
+    font-size: 15px;
+    line-height: 1.7;
+    color: var(--ink-primary);
+  }
   :global(::highlight(reader-quote)) { background-color: var(--accent-soft-hover); color: var(--ink-primary); }
 </style>

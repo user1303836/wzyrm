@@ -106,6 +106,176 @@ export function shelfTargets(entries: ShelfEntry[]): ShelfTarget[] {
   return entries.map(({ item, attachment }) => ({ item_id: item.id, attachment_id: attachment?.id }));
 }
 
+export type OrderedOccurrenceStatus = 'ok' | 'unavailable';
+
+export type OrderedOccurrenceReason =
+  | 'missing_item'
+  | 'deleted_item'
+  | 'queued_item'
+  | 'missing_attachment'
+  | 'offline'
+  | 'linked'
+  | 'virtual_region'
+  | 'no_files';
+
+export interface OrderedOccurrenceSlot {
+  ordinal: number;
+  status: OrderedOccurrenceStatus;
+  item_id: string;
+  attachment_id?: string;
+  attachment?: Attachment;
+  reason?: OrderedOccurrenceReason;
+}
+
+export interface StrictOrderedSelection {
+  slots: OrderedOccurrenceSlot[];
+  files: Attachment[];
+  complete: boolean;
+}
+
+function resolveAttachmentSlot(
+  ordinal: number,
+  item_id: string,
+  file: Attachment,
+  requireManaged: boolean
+): OrderedOccurrenceSlot {
+  if (file.item_id !== item_id) {
+    return { ordinal, status: 'unavailable', item_id, attachment_id: file.id, reason: 'missing_attachment' };
+  }
+  if (file.source_offline) {
+    return { ordinal, status: 'unavailable', item_id, attachment_id: file.id, reason: 'offline' };
+  }
+  if (requireManaged && file.storage_mode === 'linked') {
+    return { ordinal, status: 'unavailable', item_id, attachment_id: file.id, reason: 'linked' };
+  }
+  return { ordinal, status: 'ok', item_id, attachment_id: file.id, attachment: snapshot(file) };
+}
+
+function finalizeOrderedSelection(slots: OrderedOccurrenceSlot[]): StrictOrderedSelection {
+  const complete = slots.length > 0 && slots.every((slot) => slot.status === 'ok' && Boolean(slot.attachment));
+  return {
+    slots,
+    files: complete ? slots.map((slot) => slot.attachment!) : [],
+    complete
+  };
+}
+
+// Captures raw ordered file occurrences from a saved collection BEFORE collectionEntries skips or deduplicates rows.
+export function rawCollectionOccurrences(
+  collection: Item,
+  opts?: { requireManaged?: boolean }
+): StrictOrderedSelection {
+  const requireManaged = opts?.requireManaged !== false;
+  const meta = collection.metadata;
+  const tabs = meta?.derived_kind === 'tab_collection' && Array.isArray(meta.tab_ids);
+  const targets: ShelfTarget[] | undefined = tabs
+    ? (meta.tab_ids as string[]).map((item_id): ShelfTarget => ({ item_id }))
+    : (meta?.shelf_entries as ShelfTarget[] | undefined);
+  if ((!tabs && meta?.kind !== 'shelf_collection') || !Array.isArray(targets)) {
+    return { slots: [], files: [], complete: false };
+  }
+  const items = new Map(collection.refs?.map((ref) => [ref.target_item_id, ref.target]));
+  const slots: OrderedOccurrenceSlot[] = [];
+
+  for (const target of targets) {
+    const itemId = typeof target?.item_id === 'string' ? target.item_id : '';
+    const attachmentId = typeof target?.attachment_id === 'string' ? target.attachment_id : undefined;
+    const item = items.get(itemId);
+    if (!item) {
+      slots.push({ ordinal: slots.length, status: 'unavailable', item_id: itemId, attachment_id: attachmentId, reason: 'missing_item' });
+      continue;
+    }
+    if (item.deleted_at) {
+      slots.push({ ordinal: slots.length, status: 'unavailable', item_id: itemId, attachment_id: attachmentId, reason: 'deleted_item' });
+      continue;
+    }
+    if (item._queued) {
+      slots.push({ ordinal: slots.length, status: 'unavailable', item_id: itemId, attachment_id: attachmentId, reason: 'queued_item' });
+      continue;
+    }
+    if (attachmentId) {
+      const file = item.attachments?.find((att) => att.id === attachmentId);
+      if (!file) {
+        slots.push({ ordinal: slots.length, status: 'unavailable', item_id: itemId, attachment_id: attachmentId, reason: 'missing_attachment' });
+      } else {
+        slots.push(resolveAttachmentSlot(slots.length, item.id, file, requireManaged));
+      }
+      continue;
+    }
+    if (!item.attachments?.length) {
+      const reason: OrderedOccurrenceReason = needsRegion(item) || savedRegionFile(item) ? 'virtual_region' : 'no_files';
+      slots.push({ ordinal: slots.length, status: 'unavailable', item_id: item.id, reason });
+      continue;
+    }
+    for (const file of item.attachments) {
+      slots.push(resolveAttachmentSlot(slots.length, item.id, file, requireManaged));
+    }
+  }
+  return finalizeOrderedSelection(slots);
+}
+
+// Preserves exact selection order and duplicates ([A, B, A]) before workspaceExport grouping or shelfFiles deduplication.
+export function strictOrderedFiles(
+  entries: readonly ShelfEntry[],
+  opts?: { requireManaged?: boolean }
+): StrictOrderedSelection {
+  const requireManaged = opts?.requireManaged !== false;
+  const slots: OrderedOccurrenceSlot[] = [];
+
+  for (const entry of entries) {
+    const { item, attachment, region } = entry;
+    if (!item?.id) {
+      slots.push({ ordinal: slots.length, status: 'unavailable', item_id: '', reason: 'missing_item' });
+      continue;
+    }
+    if (item.deleted_at) {
+      slots.push({ ordinal: slots.length, status: 'unavailable', item_id: item.id, attachment_id: attachment?.id, reason: 'deleted_item' });
+      continue;
+    }
+    if (item._queued) {
+      slots.push({ ordinal: slots.length, status: 'unavailable', item_id: item.id, attachment_id: attachment?.id, reason: 'queued_item' });
+      continue;
+    }
+    if (attachment) {
+      slots.push(resolveAttachmentSlot(slots.length, item.id, attachment, requireManaged));
+      continue;
+    }
+    if (region || needsRegion(item)) {
+      slots.push({ ordinal: slots.length, status: 'unavailable', item_id: item.id, reason: 'virtual_region' });
+      continue;
+    }
+    if (!item.attachments?.length) {
+      slots.push({ ordinal: slots.length, status: 'unavailable', item_id: item.id, reason: 'no_files' });
+      continue;
+    }
+    for (const file of item.attachments) {
+      slots.push(resolveAttachmentSlot(slots.length, item.id, file, requireManaged));
+    }
+  }
+  return finalizeOrderedSelection(slots);
+}
+
+export function requireStrictOrderedFiles(
+  entries: readonly ShelfEntry[],
+  opts?: { requireManaged?: boolean }
+): Attachment[] {
+  const selection = strictOrderedFiles(entries, opts);
+  if (selection.complete) return selection.files;
+  const gap = selection.slots.find((slot) => slot.status !== 'ok');
+  if (!gap) throw new Error('Choose at least one managed file to export.');
+  const pos = gap.ordinal + 1;
+  switch (gap.reason) {
+    case 'offline':
+      throw new Error(`Item #${pos} is offline. Reconnect the source drive before exporting.`);
+    case 'linked':
+      throw new Error(`Item #${pos} is a linked file. Strict export requires managed originals.`);
+    case 'virtual_region':
+      throw new Error(`Item #${pos} is a virtual clip. Strict export requires stored original files.`);
+    default:
+      throw new Error(`Item #${pos} is unavailable. Remove unavailable entries before exporting.`);
+  }
+}
+
 export function collectionEntries(collection: Item): ShelfEntry[] {
   const meta = collection.metadata;
   const tabs = meta?.derived_kind === 'tab_collection' && Array.isArray(meta.tab_ids);

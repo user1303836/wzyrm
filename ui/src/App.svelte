@@ -247,7 +247,7 @@
   import { copyAttachments, copyTextWithFallback, revealAttachment } from './lib/assetActions';
   import { copyFeedback, type CopySource } from './lib/copyFeedback';
   import CopyFeedback from './components/CopyFeedback.svelte';
-  import { highlightPassage, youtubeAt } from './lib/quickFind';
+  import { highlightPassage, isAggregatePostMatch, localAudioSeekTarget, verifyQuickFindTarget, youtubeAt } from './lib/quickFind';
   import { notifyUsageChanged, recordTargets, recordUsage, syncUsage } from './lib/usage';
   import { parseSearchFilters } from './lib/searchFilters';
   import { includeJumpTarget } from './lib/aroundTime';
@@ -4582,8 +4582,12 @@
   }
 
   async function openSearchResult(item: Item, match = item.match_context, request?: AbortController) {
+    if (match && !verifyQuickFindTarget(item, undefined, match)) {
+      showToast('That match changed. Showing the post instead.');
+      return void await jumpToResult(item, request);
+    }
     const att = item.attachments?.find(file => file.id === match?.attachment_id);
-    if (match?.source === 'transcript' && att?.kind !== 'video') {
+    if (match?.source === 'transcript' && att?.kind !== 'video' && att?.kind !== 'audio') {
       const url = youtubeAt(item, match);
       if (url && await openExternalUrl(url)) return;
     }
@@ -4591,15 +4595,19 @@
     if (request?.signal.aborted) return;
     await jumpToResult(item, request);
     if (!match || focusedItemId !== item.id || activeLibraryId !== library) return;
-    if ((match.source === 'ocr' && att?.kind === 'image') ||
+    const audioSeek = localAudioSeekTarget(item, match);
+    if (audioSeek) {
+      await tick();
+      const audio = feedViewportEl?.querySelector<HTMLElement>(`[data-audio-id="${CSS.escape(audioSeek.attachment.id)}"]`);
+      if (audio) feedScroll.center(audio);
+      if (audioSeek.seconds != null && !audioSeek.attachment.source_offline) void audioEngine.play({ item, file: audioSeek.attachment }, audioSeek.seconds);
+    } else if ((match.source === 'ocr' && att?.kind === 'image') ||
         (match.source === 'transcript' && match.timestamp_ms != null && att?.kind === 'video')) {
       openLightbox(att, item, undefined, match);
     } else if (match.source === 'article') {
       const link = item.links?.find(link => link.id === match.link_id);
-      if (link) {
-        openReader(link, undefined, match);
-      }
-    } else if (match.source === 'body') {
+      if (link) openReader(link, undefined, match);
+    } else if (match.source === 'body' && !isAggregatePostMatch(match)) {
       noteMatch = { id: item.id, match };
     }
   }
@@ -6372,14 +6380,26 @@
       }
     });
 
-    const unlistenFind = listenQuickFindResults(async (result, match) => {
+    const unlistenFind = listenQuickFindResults(async (result, match, meta) => {
       quickFind = undefined;
       quickFindImage = null;
       aroundAnchor = null;
       settingsOpen = false;
+      if (meta?.correlationFailed || (meta?.libraryId && activeLibraryId && meta.libraryId !== activeLibraryId)) {
+        return showToast('Search target changed. Choose the result again.');
+      }
+      const revision = connectionRevision, library = activeLibraryId;
       try {
         if (result.kind === 'channel') await selectNav({ kind: 'channel', slug: result.slug });
-        else await openSearchResult(await fetchItem(result.id), match);
+        else {
+          const fetched = await fetchItem(result.id);
+          if (revision !== connectionRevision || library !== activeLibraryId) return;
+          if (meta?.target && !verifyQuickFindTarget(fetched, meta.target, match)) {
+            showToast('That match changed. Showing the post instead.');
+            return void await jumpToResult(fetched);
+          }
+          await openSearchResult(fetched, match);
+        }
       } catch {
         showToast('That result is no longer available.');
       }

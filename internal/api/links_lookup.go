@@ -29,8 +29,15 @@ func (s *Server) handleLookupLink(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
+	readable := false
+	for _, m := range matches {
+		if m.ReadableCopy {
+			readable = true
+			break
+		}
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"saved": len(matches) > 0, "matches": matches})
+	writeJSON(w, http.StatusOK, map[string]any{"saved": len(matches) > 0, "readable_copy": readable, "matches": matches})
 }
 
 func (s *Server) handleCacheLinkMedia(w http.ResponseWriter, r *http.Request) {

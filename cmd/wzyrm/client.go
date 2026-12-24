@@ -16,18 +16,27 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
+const (
+	defaultMaxJSONResponseBytes int64 = 8 * 1024 * 1024
+	maxErrorSnippetBytes              = 512
+)
+
+var ErrResponseTooLarge = errors.New("response body exceeded limit")
+
 type Client struct {
-	BaseURL     string
-	ExplicitURL bool
-	Token       string
-	Device      string
-	HTTP        *http.Client
+	BaseURL              string
+	ExplicitURL          bool
+	Token                string
+	Device               string
+	HTTP                 *http.Client
+	MaxJSONResponseBytes int64
 }
 
 func NewClient(baseURL, token, device string) *Client {
@@ -56,6 +65,10 @@ func NewClient(baseURL, token, device string) *Client {
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, in any, out any) error {
+	return c.doJSONLimit(ctx, method, path, in, out, 0)
+}
+
+func (c *Client) doJSONLimit(ctx context.Context, method, path string, in any, out any, maxBytes int64) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -71,10 +84,35 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in any, out an
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return c.sendJSON(req, out)
+	return c.sendJSONLimit(req, out, maxBytes)
 }
 
 func (c *Client) sendJSON(req *http.Request, out any) error {
+	return c.sendJSONLimit(req, out, 0)
+}
+
+func (c *Client) maxJSONBytes() int64 {
+	if c != nil && c.MaxJSONResponseBytes > 0 {
+		return c.MaxJSONResponseBytes
+	}
+	return defaultMaxJSONResponseBytes
+}
+
+func truncateClientUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "…"
+}
+
+func (c *Client) sendJSONLimit(req *http.Request, out any, maxBytes int64) error {
+	if maxBytes <= 0 {
+		maxBytes = c.maxJSONBytes()
+	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
@@ -87,18 +125,21 @@ func (c *Client) sendJSON(req *http.Request, out any) error {
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return err
+	}
+	if int64(len(raw)) > maxBytes {
+		return fmt.Errorf("HTTP %d: %w (%d bytes)", resp.StatusCode, ErrResponseTooLarge, maxBytes)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.StatusCode == http.StatusPartialContent {
 		var apiErr struct {
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(raw, &apiErr) == nil && apiErr.Error != "" {
-			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, apiErr.Error)
+			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateClientUTF8(apiErr.Error, maxErrorSnippetBytes))
 		}
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateClientUTF8(strings.TrimSpace(string(raw)), maxErrorSnippetBytes))
 	}
 	if out != nil {
 		return json.Unmarshal(raw, out)

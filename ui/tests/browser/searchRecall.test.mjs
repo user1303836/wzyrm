@@ -646,8 +646,7 @@ test('detached Quick Find passes the selected excerpt to the main window through
         invoke: async (cmd, args) => {
           if (cmd === 'get_hub_config') return { url: location.origin };
           if (cmd === 'open_quick_find_result') {
-            const { kind, id } = args.result;
-            await window.deliver('wzyrm://quick-find-result', { kind, id });
+            await window.deliver('wzyrm://quick-find-result', args.result);
           }
         }
       }

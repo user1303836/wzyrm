@@ -3104,14 +3104,15 @@ func (d *DB) UpdateAttachmentTranscript(ctx context.Context, attID, text string,
 }
 
 type LinkMatch struct {
-	ItemID      string   `json:"item_id"`
-	ChannelSlug string   `json:"channel_slug"`
-	ChannelName string   `json:"channel_name"`
-	CreatedAt   string   `json:"created_at"`
-	Body        string   `json:"body"`
-	Tags        []string `json:"tags"`
-	Title       string   `json:"title"`
-	URL         string   `json:"url"`
+	ItemID       string   `json:"item_id"`
+	ChannelSlug  string   `json:"channel_slug"`
+	ChannelName  string   `json:"channel_name"`
+	CreatedAt    string   `json:"created_at"`
+	Body         string   `json:"body"`
+	Tags         []string `json:"tags"`
+	Title        string   `json:"title"`
+	URL          string   `json:"url"`
+	ReadableCopy bool     `json:"readable_copy"`
 }
 
 type urlPurpose uint8
@@ -3157,7 +3158,7 @@ func (d *DB) LookupLink(ctx context.Context, raw string, channels []string) ([]L
 		return nil, fmt.Errorf("%w: expected an HTTP or HTTPS URL", ErrInvalidInput)
 	}
 	query := `SELECT i.id, c.slug, c.name, i.created_at, i.body,
-		(SELECT json_group_array(json_array(url,canonical_url,title)) FROM link_embeds WHERE item_id=i.id),
+		(SELECT json_group_array(json_array(url,canonical_url,title,CASE WHEN trim(article_text)<>'' OR trim(article_markdown)<>'' THEN '1' ELSE '' END)) FROM link_embeds WHERE item_id=i.id),
 		(SELECT json_group_array(t.name ORDER BY t.name) FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id)
 		FROM items_fts f JOIN items i ON i.id=f.item_id JOIN channels c ON c.id=i.channel_id
 		WHERE i.deleted_at IS NULL AND items_fts MATCH ?`
@@ -3182,7 +3183,7 @@ func (d *DB) LookupLink(ctx context.Context, raw string, channels []string) ([]L
 		if err := rows.Scan(&m.ItemID, &m.ChannelSlug, &m.ChannelName, &m.CreatedAt, &m.Body, &linksJSON, &tagsJSON); err != nil {
 			return nil, err
 		}
-		var links [][3]string
+		var links [][4]string
 		if err := json.Unmarshal([]byte(linksJSON), &links); err != nil {
 			return nil, err
 		}
@@ -3190,8 +3191,12 @@ func (d *DB) LookupLink(ctx context.Context, raw string, channels []string) ([]L
 			_, original := webURLKey(link[0], savedPage)
 			_, canonical := webURLKey(link[1], savedPage)
 			if key == original || key == canonical {
-				m.URL, m.Title = link[0], link[2]
-				break
+				if m.URL == "" {
+					m.URL, m.Title = link[0], link[2]
+				}
+				if link[3] == "1" {
+					m.ReadableCopy = true
+				}
 			}
 		}
 		if m.URL == "" {

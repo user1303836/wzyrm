@@ -778,6 +778,31 @@ func (s *Server) writeItemsPage(w http.ResponseWriter, r *http.Request, filter d
 			}
 		}
 	}
+	if isCompactQuery(r) {
+		compactItems := projectCompactItems(page.Items, "")
+		w.Header().Set("X-Total-Count", strconv.Itoa(page.TotalCount))
+		w.Header().Set("X-Has-Older", strconv.FormatBool(page.HasOlder))
+		w.Header().Set("X-Has-Newer", strconv.FormatBool(page.HasNewer))
+		resp := map[string]any{
+			"mode":           "live_walk",
+			"compact":        true,
+			"items":          compactItems,
+			"returned_count": len(compactItems),
+			"total_count":    page.TotalCount,
+			"has_older":      page.HasOlder,
+			"has_newer":      page.HasNewer,
+			"truncated":      page.HasOlder,
+			"overflow":       page.HasOlder,
+		}
+		if page.HasOlder {
+			resp["overflow_reason"] = "result_limit"
+			if len(compactItems) > 0 {
+				resp["next_before_id"] = compactItems[len(compactItems)-1].ID
+			}
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	if q.Get("page") == "1" || q.Get("paged") == "true" || q.Has("kind") || filter.AroundID != "" || filter.AfterID != "" {
 		writeJSON(w, http.StatusOK, page)
 		return
@@ -860,6 +885,10 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.markLinkedStatus([]model.Item{*item})
+	if isCompactQuery(r) {
+		writeJSON(w, http.StatusOK, projectCompactItem(*item, nil))
+		return
+	}
 	writeJSON(w, http.StatusOK, item)
 }
 
@@ -1502,6 +1531,37 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	s.markLinkedStatus(items)
 	more := sq.Offset < total-len(items)
+	if isCompactQuery(r) {
+		compactItems := projectCompactItems(items, sq.Text)
+		mode := "ranked_top_k"
+		if sq.NewestFirst || sq.OldestFirst || sq.Text == "" {
+			mode = "live_walk"
+		}
+		response := map[string]any{
+			"query":          raw,
+			"compact":        true,
+			"mode":           mode,
+			"results":        compactItems,
+			"returned_count": len(compactItems),
+			"total_count":    total,
+			"has_older":      more,
+			"has_more":       more,
+			"has_newer":      sq.Offset > 0,
+			"truncated":      more,
+			"overflow":       more,
+		}
+		if more {
+			response["overflow_reason"] = "result_limit"
+		}
+		if r.Method == http.MethodPost {
+			response["signature"] = sq.SimilarTo
+		}
+		if indexing {
+			response["indexing"] = true
+		}
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
 	response := map[string]any{
 		"query": raw, "results": items, "total_count": total,
 		"has_older": more, "has_more": more, "has_newer": sq.Offset > 0,

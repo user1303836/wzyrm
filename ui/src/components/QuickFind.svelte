@@ -20,7 +20,7 @@
   import { detectDefaultDevice, formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import { isCompositionKey, altArrowStep, isEditing, isMacPlatform } from '../lib/hotkeys';
   import { firstRun, firstRunKey } from '../lib/firstRun';
-  import { clipboardSearch, itemTitle, matchedLink, matchingAttachments, matchParts, queryOwnsKey, quickFindJump, quickFindPageSize, quickFindResults, resultSwatches, searchTerms, splitByDevice, usageHistory } from '../lib/quickFind';
+  import { clipboardSearch, hasNestedQuickFindPanel, itemTitle, matchedLink, matchingAttachments, matchParts, queryOwnsKey, quickFindJump, quickFindPageSize, quickFindResults, resolveQuickFindEvidence, resultSwatches, searchTerms, splitByDevice, usageHistory } from '../lib/quickFind';
   import { loadUsage, recordUsage, syncUsage, usageChanged } from '../lib/usage';
   import { capitalize, editSearch, normalizePageUrl, orientations, panelFor, parseSearchFilters, toggleFilter, typeLabels, updateSearchText, type FilterPanel } from '../lib/searchFilters';
   import ChannelSymbol from './ChannelSymbol.svelte';
@@ -122,6 +122,7 @@
     untrack(() => initialState?.highlightedId ? { id: initialState.highlightedId, attachmentId: initialState.attachmentId } : null)
   );
   let overrides = $state<Record<string, string>>({});
+  let overlay: HTMLDivElement;
   let dialog: HTMLDivElement;
   let input: HTMLInputElement;
   let list: HTMLDivElement;
@@ -441,14 +442,18 @@
   const keys = $derived([...channelHits.map((c) => `channel:${c.id}`), ...hits.map((hit) => hit.key)]);
   const index = $derived(selectedResult(keys, hits, selected));
   const active = $derived(hits[index - channelHits.length] as Hit | undefined);
-  function fileFor(hit: Hit) {
+  function explicitFileId(hit: Hit) {
     const restored = active?.key === hit.key && selected?.id === hit.item.id ? selected.attachmentId : undefined;
-    const id = overrides[hit.key] ?? restored;
-    if (!id) return hit.attachment;
-    const files = term ? matchingAttachments(hit.item, term) : matchedAttachments(hit.item);
-    return files.find((file) => file.id === id) ?? hit.attachment;
+    return overrides[hit.key] ?? restored ?? (grid || hit.key.startsWith('used:') ? hit.attachment?.id : undefined);
   }
-  const target = $derived(active && fileFor(active));
+  function evidenceFor(hit: Hit) {
+    return resolveQuickFindEvidence(hit.item, term, explicitFileId(hit));
+  }
+  function fileFor(hit: Hit) {
+    return evidenceFor(hit).attachment;
+  }
+  const activeEvidence = $derived(active && evidenceFor(active));
+  const target = $derived(activeEvidence?.attachment);
   const previewFiles = $derived(active ? matchingAttachments(active.item, term) : []);
   const exportFile = $derived(target ?? (active && savedRegionFile(active.item)));
   const currentChannel = $derived(channelHits[index]);
@@ -586,8 +591,12 @@
     input.focus();
   }
 
+  function nestedPanelOpen(eventTarget: EventTarget | null) {
+    return hasNestedQuickFindPanel(overlay, eventTarget, { sharing: Boolean(sharing), aroundAnchor });
+  }
+
   function handlePaste(event: ClipboardEvent) {
-    if (event.defaultPrevented || sharing || aroundAnchor || pinning || document.querySelector('dialog[open]')) return;
+    if (event.defaultPrevented || pinning || nestedPanelOpen(event.target)) return;
     if (event.target !== input && event.target instanceof Element &&
       event.target.closest('input, textarea, [contenteditable="true"]')) return;
     const paste = clipboardSearch(event.clipboardData, !visual && pageIndex < 0 && !input.value.trim());
@@ -614,6 +623,7 @@
   }
 
   function handleDrop(e: DragEvent) {
+    if (nestedPanelOpen(e.target)) return;
     if (e.type === 'dragleave') {
       if (!e.relatedTarget) dropActive = false;
       return;
@@ -656,9 +666,14 @@
     if (dragging) return;
     rememberSearch(libraryId, rememberedQuery);
     if (hit) {
-      selected = { key: hit.key, id: hit.item.id, attachmentId: fileFor(hit)?.id };
-      rememberOpened(libraryId, hit.item.id, selected.attachmentId);
-      await onSelectItem(hit.item, pendingJump.start());
+      const evidence = evidenceFor(hit);
+      selected = { key: hit.key, id: hit.item.id, attachmentId: evidence.attachment?.id };
+      const request = pendingJump.start();
+      const dispatched: Item = { ...hit.item, match_context: evidence.match };
+      await onSelectItem(dispatched, request);
+      if (!request.signal.aborted && !disposed) {
+        rememberOpened(libraryId, hit.item.id, evidence.attachment?.id);
+      }
     } else if (channel) {
       selected = { id: `channel:${channel.id}` };
       await onSelectChannel(channel.slug);
@@ -887,8 +902,12 @@
   }
 
   function keydown(e: KeyboardEvent) {
+    if (nestedPanelOpen(e.target)) {
+      pendingJump.cancel();
+      return;
+    }
     if (!['Enter', 'Meta', 'Control', 'Shift', 'Alt'].includes(e.key)) pendingJump.cancel();
-    if (sharing || aroundAnchor || isCompositionKey(e) || e.defaultPrevented || document.querySelector('[data-wzyrm-context-menu], dialog[open]')) return;
+    if (isCompositionKey(e) || e.defaultPrevented) return;
     dragging = false;
     const command = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();
@@ -1011,7 +1030,7 @@
   });
 </script>
 
-<div class="overlay" class:floating role="dialog" aria-label="Quick Find" aria-modal="true" data-history-overlay>
+<div bind:this={overlay} class="overlay" class:floating role="dialog" aria-label="Quick Find" aria-modal="true" data-history-overlay>
   {#if !floating}<button use:overlayDrag class="backdrop" aria-label="Dismiss Quick Find" onclick={onClose}></button>{/if}
   <div data-wzyrm-part="quick-find" bind:this={dialog} class="quick-find" tabindex="-1" use:focusPanel>
     <div class="searchbar" data-tauri-drag-region>
@@ -1186,10 +1205,11 @@
             class:matches={!!term && !visual && (!usageSearch || group.hits.some(hit => hit.item.match_context))}>
             {#each group.hits as hit, n (hit.key)}
               {@const item = hit.item}
-              {@const file = fileFor(hit)}
+              {@const evidence = evidenceFor(hit)}
+              {@const file = evidence.attachment}
               {@const title = itemTitle(item, file)}
-              {@const match = item.match_context}
-              {@const domain = !file && matchedLink(item)?.domain}
+              {@const match = evidence.match}
+              {@const domain = !file && (evidence.link ?? matchedLink(item))?.domain}
               {@const use = item.last_used}
               {@const usage = use && formatUsage(use)}
               {@const i = group.start + n}
@@ -1198,7 +1218,7 @@
                 id={`qf-result-${i}`} data-qf-idx={i} data-item-id={item.id} data-attachment-id={file?.id}
                 data-wzyrm-part="search-result"
                 role="option" aria-selected={i === index} aria-label={usage ? title + ', ' + usage : title} tabindex="-1"
-                aria-describedby={match && !group.strip ? `qf-label-${i} qf-snippet-${i}` : undefined}
+                aria-describedby={match && !group.strip ? (match.snippet ? `qf-label-${i} qf-snippet-${i}` : `qf-label-${i}`) : undefined}
                 class="result" class:can-drag={!item._queued && !file?.source_offline}
                 title={use ? [title, usage, use.source_device, formatTimeExact(use.used_at)].filter(Boolean).join(' · ') : group.strip || grid ? title : undefined}
                 draggable={!native && !item._queued && !file?.source_offline}
@@ -1215,7 +1235,7 @@
                     <span class="result-title">{title}</span>
                     {#if match}
                       <span hidden id={`qf-label-${i}`}>{match.label}</span>
-                      <span hidden id={`qf-snippet-${i}`}>{match.snippet}</span>
+                      {#if match.snippet}<span hidden id={`qf-snippet-${i}`}>{match.snippet}</span>{/if}
                     {/if}
                   </span>
                 {:else}
@@ -1238,7 +1258,7 @@
                         {:else if item.metadata?.kind === 'tab_dump'}<span>Tab dump</span>
                         {:else if domain}<span>{domain}</span>{/if}
                       </span>
-                      {#if match}
+                      {#if match?.snippet}
                         <span id={`qf-snippet-${i}`} class="excerpt" data-source={match.source}>
                           {#each matchParts(match) as part, p}{#if p % 2}<mark class="qf-mark">{part}</mark>{:else}{part}{/if}{/each}
                         </span>

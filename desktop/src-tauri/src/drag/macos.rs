@@ -64,7 +64,11 @@ pub(crate) fn monitor_presses() -> Option<MouseMonitor> {
     .map(MouseMonitor)
 }
 
-type Completion = Box<dyn Fn()>;
+type Completion = Box<dyn Fn(bool)>;
+
+pub(super) fn drag_operation_accepted(operation: NSDragOperation) -> bool {
+    operation != NSDragOperation::None
+}
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -81,8 +85,8 @@ define_class!(
         }
 
         #[unsafe(method(draggingSession:endedAtPoint:operation:))]
-        fn ended(&self, _: &NSDraggingSession, _: NSPoint, _: NSDragOperation) {
-            self.ivars()();
+        fn ended(&self, _: &NSDraggingSession, _: NSPoint, operation: NSDragOperation) {
+            self.ivars()(drag_operation_accepted(operation));
         }
     }
 );
@@ -168,7 +172,7 @@ pub(super) fn start(
     press: u64,
     paths: &[PathBuf],
     preview: Vec<u8>,
-    finished: impl Fn() + 'static,
+    finished: impl Fn(bool) + 'static,
 ) -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("Drag requires the main thread.")?;
     let ptr = window.ns_window().map_err(|err| err.to_string())?;
@@ -204,4 +208,17 @@ pub(super) fn start(
             begin(&view, event, &source, paths, &image)
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_operation_none_is_treated_as_cancelled() {
+        assert!(!drag_operation_accepted(NSDragOperation::None));
+        assert!(drag_operation_accepted(NSDragOperation::Copy));
+        assert!(drag_operation_accepted(NSDragOperation::Generic));
+        assert!(drag_operation_accepted(NSDragOperation::Move));
+    }
 }

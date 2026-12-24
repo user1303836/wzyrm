@@ -150,6 +150,10 @@ impl DragAttachment {
 pub struct OutboundDragEventPayload {
     pub filenames: Vec<String>,
     pub generation: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancelled: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -322,13 +326,16 @@ fn primary_pressed(buttons: usize) -> bool {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-fn finish_outbound_drag(app: &AppHandle, payload: &OutboundDragEventPayload) {
+fn finish_outbound_drag(app: &AppHandle, payload: &OutboundDragEventPayload, accepted: bool) {
     if app
         .state::<AppState>()
         .outbound_drag
         .end(payload.generation)
     {
-        let _ = app.emit("wzyrm://outbound-drag-end", payload);
+        let mut ended = payload.clone();
+        ended.accepted = Some(accepted);
+        ended.cancelled = Some(!accepted);
+        let _ = app.emit("wzyrm://outbound-drag-end", &ended);
     }
 }
 
@@ -821,18 +828,7 @@ async fn copy_checked(
         written += n as u64;
     }
     output.flush().await.map_err(|e| e.to_string())?;
-    let verified = verify_original(written, expected_size, digest, expected_hash);
-    // Only immutable drag-cache entries carry a digest. Never evict a linked source.
-    if verified.is_err() && expected_hash.is_some() {
-        let modified = input.metadata().await.and_then(|m| m.modified());
-        drop(input);
-        if let (Ok(stamp), Ok(current)) = (modified, tokio::fs::symlink_metadata(source).await) {
-            if current.is_file() && current.modified().ok() == Some(stamp) {
-                let _ = tokio::fs::remove_file(source).await;
-            }
-        }
-    }
-    verified
+    verify_original(written, expected_size, digest, expected_hash)
 }
 
 async fn download_to_path(
@@ -1438,7 +1434,7 @@ pub async fn start_native_drag(
     paths: Vec<String>,
     icon_path: Option<String>,
     items: Option<Vec<DragAttachment>>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     #[cfg(target_os = "macos")]
     let press = macos::press_generation();
     if paths.is_empty() {
@@ -1504,6 +1500,8 @@ pub async fn start_native_drag(
         let payload = OutboundDragEventPayload {
             filenames,
             generation: drag_gen,
+            accepted: None,
+            cancelled: None,
         };
         let _ = app.emit("wzyrm://outbound-drag-start", &payload);
 
@@ -1538,7 +1536,7 @@ pub async fn start_native_drag(
                 press,
                 &resolved_paths,
                 preview_icon,
-                move || finish_outbound_drag(&app_for_cb, &payload_for_cb),
+                move |accepted| finish_outbound_drag(&app_for_cb, &payload_for_cb, accepted),
             );
             #[cfg(target_os = "windows")]
             if is_find {
@@ -1550,7 +1548,13 @@ pub async fn start_native_drag(
                     &source,
                     drag::DragItem::Files(resolved_paths),
                     preview_icon,
-                    move |_, _| finish_outbound_drag(&app_for_cb, &payload_for_cb),
+                    move |drag_res, _| {
+                        finish_outbound_drag(
+                            &app_for_cb,
+                            &payload_for_cb,
+                            matches!(drag_res, drag::DragResult::Dropped),
+                        )
+                    },
                     drag::Options::default(),
                 )
             }))
@@ -1587,7 +1591,7 @@ pub async fn start_native_drag(
         };
 
         if final_res.is_err() || cfg!(target_os = "windows") {
-            finish_outbound_drag(&app, &payload);
+            finish_outbound_drag(&app, &payload, false);
         } else {
             #[cfg(not(target_os = "windows"))]
             tauri::async_runtime::spawn(async move {
@@ -1602,11 +1606,11 @@ pub async fn start_native_drag(
                     .await;
                 #[cfg(target_os = "linux")]
                 tokio::time::sleep(Duration::from_secs(30)).await;
-                finish_outbound_drag(&app, &payload);
+                finish_outbound_drag(&app, &payload, false);
             });
         }
 
-        final_res
+        final_res.map(|()| drag_gen)
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -2938,5 +2942,32 @@ mod tests {
         assert!(fallback.is_file());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn copy_checked_rejects_hash_mismatch_without_unlinking_modified_cache_file() {
+        let dir = std::env::temp_dir().join(format!("wzyrm_copy_checked_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let source = dir.join("cached.wav");
+        let dest = dir.join("dest.wav");
+        std::fs::write(&source, b"modified").unwrap();
+        let expected_hash = format!("{:x}", Sha256::digest(b"original"));
+
+        let (pending, file) = PendingFile::create(dest.clone()).unwrap();
+        let err = copy_checked(&source, file, Some(8), Some(&expected_hash))
+            .await
+            .unwrap_err();
+        drop(pending);
+
+        assert!(err.contains("does not match"), "{err}");
+        assert!(!dest.exists(), "failed copy must not leave destination bytes");
+        assert_eq!(
+            std::fs::read(&source).unwrap(),
+            b"modified",
+            "modified cached working copy must never be silently unlinked"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

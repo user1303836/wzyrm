@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -292,5 +293,75 @@ func TestItemTablePreservesUTF8AtPreviewBoundary(t *testing.T) {
 	prefix := strings.Repeat("a", 80)
 	if got := itemTablePreview(prefix + "日本語"); got != prefix+"..." {
 		t.Fatalf("invalid item listing %q", got)
+	}
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func TestClientSendJSONFailsClosedOnOversizedBodies(t *testing.T) {
+	client := NewClient("https://fixture.test", "", "test")
+	client.MaxJSONResponseBytes = 1024
+
+	// 1. Oversized 200 OK JSON fails closed at max+1 before json.Unmarshal.
+	bigOK := `{"data":"` + strings.Repeat("a", 100*1024) + `"}`
+	cr := &countingReader{r: strings.NewReader(bigOK)}
+	client.HTTP.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(cr)}, nil
+	})
+	var decoded map[string]any
+	err := client.doJSON(t.Context(), http.MethodGet, "/api/v1/search", nil, &decoded)
+	if !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("expected ErrResponseTooLarge on oversized 200 body, got %v", err)
+	}
+	if decoded != nil {
+		t.Fatalf("json.Unmarshal should not have populated output on oversized response")
+	}
+	if cr.n > client.MaxJSONResponseBytes+1 {
+		t.Fatalf("read %d bytes, expected at most %d", cr.n, client.MaxJSONResponseBytes+1)
+	}
+
+	// 2. Oversized 500 error body fails closed without reading or interpolating unbounded body.
+	bigErr := strings.Repeat("E", 100*1024)
+	crErr := &countingReader{r: strings.NewReader(bigErr)}
+	client.HTTP.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 500, Body: io.NopCloser(crErr)}, nil
+	})
+	err = client.doJSON(t.Context(), http.MethodGet, "/api/v1/search", nil, &decoded)
+	if !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("expected ErrResponseTooLarge on oversized 500 body, got %v", err)
+	}
+	if crErr.n > client.MaxJSONResponseBytes+1 {
+		t.Fatalf("read %d error bytes, expected at most %d", crErr.n, client.MaxJSONResponseBytes+1)
+	}
+
+	// 3. Under-cap error body is truncated cleanly on UTF-8 boundary when formatted.
+	client.MaxJSONResponseBytes = 4096
+	utfErr := strings.Repeat("🔥", 300) // 1200 bytes > maxErrorSnippetBytes
+	client.HTTP.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return cliResponse(502, utfErr)
+	})
+	err = client.doJSON(t.Context(), http.MethodGet, "/api/v1/search", nil, &decoded)
+	if err == nil || !utf8.ValidString(err.Error()) || len(err.Error()) > maxErrorSnippetBytes+32 {
+		t.Fatalf("expected valid bounded UTF-8 error snippet, got len=%d err=%v", len(err.Error()), err)
+	}
+
+	// 4. Exact-limit 200 OK body succeeds.
+	exact := `{"ok":true}`
+	client.MaxJSONResponseBytes = int64(len(exact))
+	client.HTTP.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return cliResponse(200, exact)
+	})
+	var okResp struct{ OK bool }
+	if err := client.doJSON(t.Context(), http.MethodGet, "/api/v1/health", nil, &okResp); err != nil || !okResp.OK {
+		t.Fatalf("exact-limit body failed: err=%v resp=%+v", err, okResp)
 	}
 }

@@ -288,10 +288,13 @@ export function shouldIgnoreFileDrop(e: DragEvent): boolean {
 export async function subscribeNativeOutboundDragEvents(): Promise<() => void> {
   if (!isTauri()) return () => {};
   outboundSubscribed = true;
-  type OutboundEvent = { filenames: string[]; generation: number };
+  type OutboundEvent = { filenames: string[]; generation: number; accepted?: boolean; cancelled?: boolean };
   const [unStart, unEnd] = await Promise.all([
     listenTauriEvent<OutboundEvent>('wzyrm://outbound-drag-start', event => markOutboundDragStart(event.generation)),
-    listenTauriEvent<OutboundEvent>('wzyrm://outbound-drag-end', event => markOutboundDragEnd(event.generation))
+    listenTauriEvent<OutboundEvent>('wzyrm://outbound-drag-end', event => {
+      markOutboundDragEnd(event.generation);
+      finishPendingDragUsage(event.generation, event.accepted);
+    })
   ]);
   return () => {
     outboundSubscribed = false;
@@ -446,6 +449,16 @@ export async function prepareDragFiles(
 ): Promise<string[]> {
   if (!isTauri() || attachments.length === 0) return [];
   const eager = Boolean(opts?.eager);
+  if (!eager) {
+    const offline = attachments.filter(a => a.source_offline);
+    if (offline.length) {
+      throw new Error(
+        offline.length === attachments.length
+          ? 'These files are offline.'
+          : `${offline.length === 1 ? 'One selected file is' : `${offline.length} selected files are`} offline. Reconnect the source drive before dragging.`
+      );
+    }
+  }
   const files = attachments.filter(a => !a.source_offline && (!eager || (a.size_bytes ?? 0) <= EAGER_PREWARM_MAX_BYTES));
   if (!files.length) return [];
 
@@ -500,19 +513,20 @@ export async function startNativeDrag(
   paths: string[],
   iconPath?: string | null,
   items?: DragAttachment[] | null
-): Promise<void> {
+): Promise<number | undefined> {
   if (!isTauri() || !paths.length) throw new Error('Desktop drag unavailable.');
-  if (!outboundSubscribed) void subscribeNativeOutboundDragEvents();
+  if (!outboundSubscribed && getTauriListen()) await subscribeNativeOutboundDragEvents();
   stopDragPreview();
   markOutboundDragStart();
   const session = nativeSession;
   try {
     // On macOS, start_native_drag returns when NSDraggingSession begins; wzyrm://outbound-drag-end clears the guard on drop/cancel.
-    await invokeTauri<void>('start_native_drag', {
+    const generation = await invokeTauri<number | void>('start_native_drag', {
       paths,
       iconPath: iconPath ?? null,
       items: items ?? null
     });
+    return typeof generation === 'number' ? generation : undefined;
   } catch (err) {
     if (session === nativeSession) markOutboundDragEnd();
     throw err;
@@ -520,16 +534,63 @@ export async function startNativeDrag(
 }
 
 const dragListeners = new Set<(files: readonly Attachment[]) => void>();
+const pendingDragUsage = new Map<number, { files: Attachment[]; library: string | null }>();
+const completedDragAccepted = new Map<number, boolean>();
+
+function finishPendingDragUsage(generation: number, accepted?: boolean) {
+  if (typeof accepted !== 'boolean') {
+    pendingDragUsage.delete(generation);
+    return;
+  }
+  const pending = pendingDragUsage.get(generation);
+  if (pending) {
+    pendingDragUsage.delete(generation);
+    if (accepted) recordFiles('drag', pending.files, pending.library);
+    return;
+  }
+  completedDragAccepted.set(generation, accepted);
+  while (completedDragAccepted.size > 32) {
+    const oldest = completedDragAccepted.keys().next().value;
+    if (oldest === undefined) break;
+    completedDragAccepted.delete(oldest);
+  }
+}
 
 export function onFileDragStarted(listener: (files: readonly Attachment[]) => void) {
   dragListeners.add(listener);
   return () => dragListeners.delete(listener);
 }
 
-function recordDrag(files: Attachment[], library = getStoredLibraryId()) {
+function notifyDragStarted(files: Attachment[]) {
   // The result row can be replaced while the OS is preparing the drag.
   for (const listener of dragListeners) listener(files);
+}
+
+function recordDrag(files: Attachment[], library = getStoredLibraryId()) {
+  notifyDragStarted(files);
   recordFiles('drag', files, library);
+}
+
+function recordNativeDragUsage(files: Attachment[], library: string | null, generation?: number) {
+  notifyDragStarted(files);
+  if (typeof generation === 'number' && outboundSubscribed) {
+    if (completedDragAccepted.has(generation)) {
+      const accepted = completedDragAccepted.get(generation);
+      completedDragAccepted.delete(generation);
+      if (accepted) recordFiles('drag', files, library);
+      return;
+    }
+    pendingDragUsage.set(generation, { files, library });
+    while (pendingDragUsage.size > 32) {
+      const oldest = pendingDragUsage.keys().next().value;
+      if (oldest === undefined) break;
+      pendingDragUsage.delete(oldest);
+    }
+    return;
+  }
+  if (!outboundSubscribed) {
+    recordFiles('drag', files, library);
+  }
 }
 
 function interruptedDownload(error: unknown) {
@@ -548,9 +609,17 @@ export async function startNativeDragForAttachments(
   }
 ): Promise<boolean> {
   if (!isTauri()) return false;
+  if (!attachments.length) throw new Error('No files to drag.');
 
-  const valid = attachments.filter((a) => !a.source_offline);
-  if (!valid.length) throw new Error(attachments.length ? 'These files are offline.' : 'No files to drag.');
+  const offline = attachments.filter((a) => a.source_offline);
+  if (offline.length) {
+    throw new Error(
+      offline.length === attachments.length
+        ? 'These files are offline.'
+        : `${offline.length === 1 ? 'One selected file is' : `${offline.length} selected files are`} offline. Reconnect the source drive before dragging.`
+    );
+  }
+  const valid = attachments;
 
   const scope = currentDragScope();
   const dragItems = valid.map(toDragAttachment);
@@ -562,8 +631,9 @@ export async function startNativeDragForAttachments(
       return false;
     }
     opts?.onCommit?.();
+    let generation: number | undefined;
     try {
-      await startNativeDrag(paths, null, dragItems);
+      generation = await startNativeDrag(paths, null, dragItems);
     } catch (error) {
       // Rust can evict staged files while the window still remembers their paths.
       const message = error instanceof Error ? error.message : String(error);
@@ -578,7 +648,7 @@ export async function startNativeDragForAttachments(
         opts?.onPreparingChange?.(false);
       }
     }
-    recordDrag(valid, scope.library);
+    recordNativeDragUsage(valid, scope.library, generation);
     return true;
   };
   const cached = cachedPaths(valid);
@@ -847,6 +917,26 @@ export function exportWorkspaceFolder(title: string, entries: WorkspaceEntry[]) 
   });
 }
 
+// Strict files-only exact-order export bypassing workspaceExport grouping and rejecting offline/linked gaps.
+export function exportStrictFilesFolder(title: string, files: Attachment[], folderName?: string | null) {
+  if (!files.length) throw new Error('Choose at least one managed file to export.');
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    if (file.source_offline) {
+      throw new Error(`Item #${i + 1} (${file.filename}) is offline. Reconnect the source drive before exporting.`);
+    }
+    if (file.storage_mode === 'linked') {
+      throw new Error(`Item #${i + 1} (${file.filename}) is a linked file. Strict export requires managed originals.`);
+    }
+  }
+  return invokeTauri<WorkspaceExportResult | null>('export_workspace_folder', {
+    title,
+    entries: [],
+    strictFiles: files.map(originalAttachment),
+    strictFolderName: folderName ?? null
+  });
+}
+
 export async function revealInFinder(path: string): Promise<void> {
   if (!isTauri()) return;
   await invokeTauri<void>('reveal_in_finder', { path });
@@ -1011,30 +1101,182 @@ export async function setQuickFindShortcut(shortcut: string): Promise<string> {
   return isTauri() ? invokeTauri<string>('set_quick_find_shortcut', { shortcut }) : shortcut;
 }
 
-export type QuickFindResult = { kind: 'item'; id: string } | { kind: 'channel'; slug: string };
-
-type QuickFindMatch = { id: string; libraryId: string | null; match?: MatchContext };
-const matchEvent = 'wzyrm://quick-find-match';
-
-// The window command carries only the destination. Keep the passage transient and scoped to the main window.
-export async function openQuickFindResult(result: QuickFindResult, match?: MatchContext): Promise<void> {
-  if (result.kind === 'item') {
-    const w = window as Window & { __TAURI__?: { event?: { emitTo?: (target: string, event: string, data: QuickFindMatch) => Promise<void> } } };
-    await w.__TAURI__?.event?.emitTo?.('main', matchEvent, { id: result.id, libraryId: getStoredLibraryId(), match }).catch(() => {});
-  }
-  await invokeTauri<void>('open_quick_find_result', { result });
+export interface QuickFindTarget {
+  child_id?: string;
+  attachment_id?: string;
+  link_id?: string;
+  source?: MatchContext['source'];
+  field?: string;
+  version?: string;
+  timestamp_ms?: number;
 }
 
-export async function listenQuickFindResults(handler: (result: QuickFindResult, match?: MatchContext) => void) {
-  let pending: QuickFindMatch | undefined;
-  const offMatch = await listenTauriEvent<QuickFindMatch>(matchEvent, data => pending = data);
-  const offResult = await listenTauriEvent<QuickFindResult>('wzyrm://quick-find-result', result => {
-    const data = pending;
-    pending = undefined;
-    const same = result.kind === 'item' && data?.id === result.id && data.libraryId === getStoredLibraryId();
-    handler(result, same ? data?.match : undefined);
+export type QuickFindResult =
+  | {
+      kind: 'item';
+      id: string;
+      operation_id?: string;
+      library_id?: string | null;
+      target?: QuickFindTarget;
+      expects_match?: boolean;
+    }
+  | {
+      kind: 'channel';
+      slug: string;
+      operation_id?: string;
+      library_id?: string | null;
+    };
+
+export interface QuickFindResultMeta {
+  operationId?: string;
+  libraryId?: string | null;
+  target?: QuickFindTarget;
+  correlationFailed: boolean;
+}
+
+type QuickFindMatchContext = MatchContext & { field?: string; version?: string };
+type QuickFindMatchEnvelope = {
+  operation_id: string;
+  id: string;
+  library_id: string | null;
+  target?: QuickFindTarget;
+  match?: QuickFindMatchContext;
+};
+
+const matchEvent = 'wzyrm://quick-find-match';
+const MAX_PENDING_QUICK_FIND_MATCHES = 16;
+let quickFindOpSeq = 0;
+
+function nextQuickFindOperationId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `qf-${Date.now()}-${++quickFindOpSeq}`;
+}
+
+function deriveQuickFindTarget(match?: QuickFindMatchContext): QuickFindTarget | undefined {
+  if (!match) return undefined;
+  const child_id = match.attachment_id || match.link_id || undefined;
+  return {
+    ...(child_id ? { child_id } : {}),
+    ...(match.attachment_id ? { attachment_id: match.attachment_id } : {}),
+    ...(match.link_id ? { link_id: match.link_id } : {}),
+    source: match.source,
+    field: match.field ?? match.source,
+    ...(match.version ? { version: match.version } : {}),
+    ...(match.timestamp_ms != null ? { timestamp_ms: match.timestamp_ms } : {})
+  };
+}
+
+function quickFindTargetsMatch(a?: QuickFindTarget, b?: QuickFindTarget): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (a.child_id ?? '') === (b.child_id ?? '')
+    && (a.attachment_id ?? '') === (b.attachment_id ?? '')
+    && (a.link_id ?? '') === (b.link_id ?? '')
+    && (a.source ?? '') === (b.source ?? '')
+    && (a.field ?? '') === (b.field ?? '')
+    && (a.version ?? '') === (b.version ?? '')
+    && (a.timestamp_ms ?? null) === (b.timestamp_ms ?? null);
+}
+
+// Carry operation_id, library_id, and exact target through the window command so a failed IPC can never pair a stale match.
+export async function openQuickFindResult(result: QuickFindResult, match?: QuickFindMatchContext): Promise<void> {
+  const operation_id = result.operation_id || nextQuickFindOperationId();
+  const library_id = result.library_id !== undefined ? result.library_id : getStoredLibraryId();
+  if (result.kind === 'item') {
+    const target = result.target ?? deriveQuickFindTarget(match);
+    const expects_match = result.expects_match ?? Boolean(match);
+    const payload: QuickFindResult = {
+      ...result,
+      operation_id,
+      library_id,
+      ...(target ? { target } : {}),
+      expects_match
+    };
+    if (match) {
+      const w = window as Window & {
+        __TAURI__?: { event?: { emitTo?: (target: string, event: string, data: QuickFindMatchEnvelope) => Promise<void> } };
+      };
+      await w.__TAURI__?.event?.emitTo?.('main', matchEvent, {
+        operation_id,
+        id: result.id,
+        library_id,
+        ...(target ? { target } : {}),
+        match
+      }).catch(() => {});
+    }
+    await invokeTauri<void>('open_quick_find_result', { result: payload });
+    return;
+  }
+  await invokeTauri<void>('open_quick_find_result', {
+    result: { ...result, operation_id, library_id }
   });
-  return () => { offMatch(); offResult(); };
+}
+
+export async function listenQuickFindResults(
+  handler: (result: QuickFindResult, match: QuickFindMatchContext | undefined, meta: QuickFindResultMeta) => void
+) {
+  const pending = new Map<string, QuickFindMatchEnvelope>();
+  const offMatch = await listenTauriEvent<QuickFindMatchEnvelope>(matchEvent, data => {
+    if (!data?.operation_id) return;
+    pending.delete(data.operation_id);
+    pending.set(data.operation_id, data);
+    while (pending.size > MAX_PENDING_QUICK_FIND_MATCHES) {
+      const oldest = pending.keys().next().value;
+      if (oldest === undefined) break;
+      pending.delete(oldest);
+    }
+  });
+  const offResult = await listenTauriEvent<QuickFindResult>('wzyrm://quick-find-result', result => {
+    const currentLibrary = getStoredLibraryId();
+    const resultLibrary = result.library_id;
+    const libraryMismatch = resultLibrary !== undefined && resultLibrary !== currentLibrary;
+
+    if (result.kind === 'channel') {
+      handler(result, undefined, {
+        operationId: result.operation_id,
+        libraryId: resultLibrary,
+        correlationFailed: libraryMismatch
+      });
+      return;
+    }
+
+    const opId = result.operation_id;
+    const data = opId ? pending.get(opId) : undefined;
+    if (opId) pending.delete(opId);
+
+    const expectsMatch = Boolean(result.expects_match);
+    const target = result.target ?? data?.target;
+    let matched: QuickFindMatchContext | undefined;
+    let correlationFailed = libraryMismatch;
+
+    if (!libraryMismatch && data) {
+      const sameOp = data.operation_id === opId;
+      const sameItem = data.id === result.id;
+      const sameLib = data.library_id === currentLibrary && (resultLibrary === undefined || data.library_id === resultLibrary);
+      const sameTarget = result.target ? quickFindTargetsMatch(result.target, data.target) : true;
+      if (sameOp && sameItem && sameLib && sameTarget) {
+        matched = data.match;
+      } else if (expectsMatch) {
+        correlationFailed = true;
+      }
+    } else if (expectsMatch) {
+      correlationFailed = true;
+    }
+
+    handler(result, correlationFailed ? undefined : matched, {
+      operationId: opId,
+      libraryId: resultLibrary,
+      target,
+      correlationFailed
+    });
+  });
+  return () => {
+    pending.clear();
+    offMatch();
+    offResult();
+  };
 }
 
 export async function copyNativeAttachments(attachments: Attachment[]): Promise<void> {
@@ -1245,7 +1487,7 @@ export async function pickFolder(title?: string | null): Promise<string | null> 
     const res = await invokeTauri<string | null>('pick_folder', {
       title: title ?? null
     });
-    return typeof res === 'string' && res.trim() ? res.trim() : null;
+    return typeof res === 'string' && res.length > 0 ? res : null;
   } catch {
     return null;
   }

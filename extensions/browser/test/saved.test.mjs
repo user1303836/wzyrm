@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { buildPageBody, buildTabDumpPayload, loadConfig, lookupLink, missingUrls, pageLookupUrl, saveConfig } from '../lib/api.js';
-import { createPageBadges, renderSavedPage } from '../lib/saved.js';
+import { createPageBadges, renderSavedPage, savedMatchLabel, savedPageStatus } from '../lib/saved.js';
 
 const hubUrl = 'https://hub.test';
 const url = 'https://video.test/watch?v=123&feature=demo';
@@ -224,12 +224,13 @@ test('popup renders dates, notes, tags and a token-free item link without inject
   next.querySelector = () => card.querySelector('.saved-next span');
   next.setAttribute = (name, value) => { next[name] = value; };
   const matches = [
-    { item_id: 'abc', channel_slug: 'reference', created_at: date,
+    { item_id: 'abc', channel_slug: 'reference', created_at: date, readable_copy: true,
       tags: ['layouts', 'print'], body: buildPageBody({ title: 'Page', url, note }), url },
-    { item_id: 'def', channel_slug: 'notes', created_at: date, body: url, url }
+    { item_id: 'def', channel_slug: 'notes', created_at: date, readable_copy: false, body: url, url }
   ];
   renderSavedPage(card, config, matches, Date.parse(date) + 7200000);
   assert.equal(card.hidden, false);
+  assert.equal(nodes.get('strong').textContent, 'Readable copy saved');
   assert.equal(nodes.get('time').textContent, '2 hr ago');
   assert.equal(nodes.get('time').title, new Date(date).toLocaleString());
   assert.equal(nodes.get('.saved-channel').textContent, '#reference');
@@ -239,15 +240,52 @@ test('popup renders dates, notes, tags and a token-free item link without inject
   assert.equal(next.hidden, false);
   assert.equal(nodes.get('.saved-next span').textContent, '1 of 2');
   next.onclick();
+  assert.equal(nodes.get('strong').textContent, 'Link saved');
   assert.equal(nodes.get('.saved-note').textContent, '');
   assert.equal(nodes.get('.saved-tags').textContent, '');
   assert.equal(nodes.get('a').href, hubUrl + '/#channel/notes/item/def');
   next.onclick();
+  assert.equal(nodes.get('strong').textContent, 'Readable copy saved');
   assert.equal(nodes.get('.saved-note').textContent, note);
   renderSavedPage(card, config, matches.slice(0, 1));
   assert.equal(next.hidden, true);
   renderSavedPage(card, config, null);
   assert.equal(card.hidden, true);
+});
+
+test('page badges and status distinguish Link saved from Readable copy saved (#238)', async t => {
+  assert.equal(savedPageStatus(null), 'unsaved');
+  assert.equal(savedPageStatus({ saved: false }), 'unsaved');
+  assert.equal(savedPageStatus({ saved: true, readable_copy: false, matches: [{ readable_copy: false }] }), 'link');
+  assert.equal(savedPageStatus({ saved: true, readable_copy: true, matches: [{ readable_copy: true }] }), 'readable');
+  assert.equal(savedPageStatus({ saved: true, matches: [{ readable_copy: false }, { readable_copy: true }] }), 'readable');
+  assert.equal(savedMatchLabel({ readable_copy: false }), 'Link saved');
+  assert.equal(savedMatchLabel({ readable_copy: true }), 'Readable copy saved');
+
+  const { ext, active, badges } = badgeFixture(t);
+  const colors = new Map();
+  const titles = new Map();
+  ext.action.setBadgeBackgroundColor = ({ tabId, color }) => colors.set(tabId, color);
+  ext.action.setTitle = ({ tabId, title }) => titles.set(tabId, title);
+
+  let mode = 'link';
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ saved: true, readable_copy: mode === 'readable', matches: [{ readable_copy: mode === 'readable' }] })
+  );
+
+  ext.tabs.onActivated.emit({ tabId: active.id });
+  await setImmediate();
+  assert.equal(badges.get(active.id), '1');
+  assert.equal(titles.get(active.id), 'Link saved');
+  const linkColor = colors.get(active.id);
+
+  mode = 'readable';
+  active.url = 'https://docs.test/archived-copy';
+  ext.tabs.onUpdated.emit(active.id, { status: 'complete', url: active.url }, active);
+  await setImmediate();
+  assert.equal(badges.get(active.id), '1');
+  assert.equal(titles.get(active.id), 'Readable copy saved');
+  assert.notEqual(colors.get(active.id), linkColor);
 });
 
 test('resume compares all windows and deduplicates the same pages as capture', () => {

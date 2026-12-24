@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use tauri::AppHandle;
 
 const DEFAULT_PICKER_TITLE: &str = "Choose a folder";
@@ -18,24 +19,45 @@ pub fn normalize_picker_title(title: Option<&str>) -> String {
 }
 
 pub fn parse_picker_stdout(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    // Strip only a single process stdout line terminator; never trim folder whitespace.
+    let stripped = raw
+        .strip_suffix("\r\n")
+        .or_else(|| raw.strip_suffix('\n'))
+        .unwrap_or(raw);
+    if stripped.is_empty() {
         None
     } else {
-        Some(trimmed.to_string())
+        Some(stripped.to_string())
     }
 }
 
-#[tauri::command]
-pub async fn pick_folder(
+#[cfg(target_os = "macos")]
+pub(crate) fn nsurl_to_path(url: &objc2_foundation::NSURL) -> Option<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    if !url.isFileURL() {
+        return None;
+    }
+    let ptr = url.fileSystemRepresentation();
+    // Safety: NSURL.fileSystemRepresentation returns a NUL-terminated POSIX path valid for the autorelease pool.
+    let bytes = unsafe { CStr::from_ptr(ptr.as_ptr()) }.to_bytes();
+    if bytes.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(OsStr::from_bytes(bytes)))
+    }
+}
+
+pub async fn pick_folder_path(
     app: AppHandle,
     title: Option<String>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<PathBuf>, String> {
     let safe_title = normalize_picker_title(title.as_deref());
 
     #[cfg(target_os = "macos")]
     {
-        let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+        let (tx, rx) = tokio::sync::oneshot::channel::<Option<PathBuf>>();
         app.run_on_main_thread(move || {
             let selected = objc2::rc::autoreleasepool(|_| {
                 // Safety: `run_on_main_thread` executes on AppKit's main thread.
@@ -52,10 +74,7 @@ pub async fn pick_folder(
                 panel.setPrompt(Some(&prompt));
 
                 if panel.runModal() == objc2_app_kit::NSModalResponseOK {
-                    panel
-                        .URL()
-                        .and_then(|url| url.path())
-                        .and_then(|p| parse_picker_stdout(&p.to_string()))
+                    panel.URL().and_then(|url| nsurl_to_path(&url))
                 } else {
                     None
                 }
@@ -107,7 +126,7 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
                 return Ok(None);
             }
             let text = String::from_utf8_lossy(&output.stdout);
-            Ok(parse_picker_stdout(&text))
+            Ok(parse_picker_stdout(&text).map(PathBuf::from))
         })
         .await
         .map_err(|e| format!("folder picker failed: {e}"))?
@@ -126,7 +145,10 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
             {
                 Ok(out) => {
                     if out.status.success() {
-                        return Ok(parse_picker_stdout(&String::from_utf8_lossy(&out.stdout)));
+                        return Ok(
+                            parse_picker_stdout(&String::from_utf8_lossy(&out.stdout))
+                                .map(PathBuf::from),
+                        );
                     }
                     return Ok(None);
                 }
@@ -141,7 +163,10 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
                 .output()
             {
                 if out.status.success() {
-                    return Ok(parse_picker_stdout(&String::from_utf8_lossy(&out.stdout)));
+                    return Ok(
+                        parse_picker_stdout(&String::from_utf8_lossy(&out.stdout))
+                            .map(PathBuf::from),
+                    );
                 }
             }
 
@@ -150,6 +175,20 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         .await
         .map_err(|e| format!("folder picker failed: {e}"))?
     }
+}
+
+#[tauri::command]
+pub async fn pick_folder(
+    app: AppHandle,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
+    let Some(path) = pick_folder_path(app, title).await? else {
+        return Ok(None);
+    };
+    path.into_os_string()
+        .into_string()
+        .map(Some)
+        .map_err(|_| "Selected folder path is not valid UTF-8.".to_string())
 }
 
 #[cfg(test)]
@@ -169,12 +208,51 @@ mod tests {
     }
 
     #[test]
-    fn parse_picker_stdout_trims_and_filters_empty() {
+    fn parse_picker_stdout_preserves_folder_whitespace_and_strips_single_newline() {
         assert_eq!(parse_picker_stdout(""), None);
-        assert_eq!(parse_picker_stdout("   \r\n "), None);
+        assert_eq!(parse_picker_stdout("\n"), None);
+        assert_eq!(parse_picker_stdout("\r\n"), None);
         assert_eq!(
             parse_picker_stdout("/Volumes/Home NAS/wzyrm\n").as_deref(),
             Some("/Volumes/Home NAS/wzyrm")
         );
+        let distinct = [
+            "/tmp/Mix",
+            "/tmp/Mix ",
+            "/tmp/Mix\u{00A0}",
+            "/tmp/Mix\u{3000}",
+            "/tmp/Mix\t",
+        ];
+        let parsed: std::collections::HashSet<String> = distinct
+            .iter()
+            .map(|p| parse_picker_stdout(&format!("{p}\n")).unwrap())
+            .collect();
+        assert_eq!(parsed.len(), 5);
+        for expected in distinct {
+            assert!(parsed.contains(expected), "lost distinct path {expected:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn nsurl_filesystem_representation_keeps_whitespace_distinct_folders() {
+        let distinct = [
+            "/tmp/Mix",
+            "/tmp/Mix ",
+            "/tmp/Mix\u{00A0}",
+            "/tmp/Mix\u{3000}",
+            "/tmp/Mix\t",
+        ];
+        let resolved: std::collections::HashSet<PathBuf> = distinct
+            .iter()
+            .map(|raw| {
+                let url = objc2_foundation::NSURL::from_file_path(raw).unwrap();
+                nsurl_to_path(&url).unwrap()
+            })
+            .collect();
+        assert_eq!(resolved.len(), 5);
+        for expected in distinct {
+            assert!(resolved.contains(&PathBuf::from(expected)));
+        }
     }
 }

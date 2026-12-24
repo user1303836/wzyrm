@@ -458,11 +458,45 @@ pub fn set_quick_find_shortcut(app: AppHandle, shortcut: String) -> Result<Strin
     QuickWindow::Find.bind(&app, &shortcut, true)
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct QuickFindTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum QuickFindResult {
-    Item { id: String },
-    Channel { slug: String },
+    Item {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<QuickFindTarget>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expects_match: Option<bool>,
+    },
+    Channel {
+        slug: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library_id: Option<String>,
+    },
 }
 
 #[tauri::command]
@@ -972,6 +1006,47 @@ mod tests {
         assert_eq!(
             build_channel_items_url("http://127.0.0.1:7433/", "my mix?a#b/c").unwrap(),
             "http://127.0.0.1:7433/api/v1/channels/my%20mix%3Fa%23b%2Fc/items"
+        );
+    }
+
+    #[test]
+    fn quick_find_result_preserves_correlation_fields_and_legacy_payloads() {
+        let correlated: QuickFindResult = serde_json::from_str(
+            r#"{
+                "kind":"item",
+                "id":"item_1",
+                "operation_id":"op-42",
+                "library_id":"lib-7",
+                "expects_match":true,
+                "target":{
+                    "child_id":"att_b",
+                    "attachment_id":"att_b",
+                    "source":"filename",
+                    "field":"filename",
+                    "version":"v2",
+                    "timestamp_ms":1250
+                }
+            }"#,
+        )
+        .unwrap();
+        let encoded = serde_json::to_value(&correlated).unwrap();
+        assert_eq!(encoded["operation_id"], "op-42");
+        assert_eq!(encoded["library_id"], "lib-7");
+        assert_eq!(encoded["expects_match"], true);
+        assert_eq!(encoded["target"]["child_id"], "att_b");
+        assert_eq!(encoded["target"]["timestamp_ms"], 1250);
+
+        let legacy: QuickFindResult =
+            serde_json::from_str(r#"{"kind":"item","id":"item_legacy"}"#).unwrap();
+        assert_eq!(
+            legacy,
+            QuickFindResult::Item {
+                id: "item_legacy".into(),
+                operation_id: None,
+                library_id: None,
+                target: None,
+                expects_match: None,
+            }
         );
     }
 }

@@ -184,6 +184,35 @@ export function copyableText(body: string, link?: Archive) {
   return articleContent(link).text || note;
 }
 
+export type ArticleRepresentationKind = 'markdown' | 'saved_text';
+
+export interface ArticleRepresentation {
+  kind: ArticleRepresentationKind;
+  copyLabel: 'Copy Markdown' | 'Copy Saved Text';
+  copyText: string;
+  hasMarkdown: boolean;
+  hasSavedText: boolean;
+  canToggleSavedText: boolean;
+}
+
+export function articleRepresentation(link?: Archive, preferSavedText = false): ArticleRepresentation {
+  const savedText = link?.article_text?.trim() ? link.article_text : '';
+  const content = link ? articleContent(link) : null;
+  const markdown = content?.markdown ?? '';
+  const hasMarkdown = Boolean(markdown.trim());
+  const hasSavedText = Boolean(savedText);
+  const showingSavedText = preferSavedText && hasSavedText;
+  const kind: ArticleRepresentationKind = showingSavedText || !hasMarkdown ? 'saved_text' : 'markdown';
+  return {
+    kind,
+    copyLabel: kind === 'markdown' ? 'Copy Markdown' : 'Copy Saved Text',
+    copyText: kind === 'markdown' ? markdown : (savedText || content?.text || ''),
+    hasMarkdown,
+    hasSavedText,
+    canToggleSavedText: hasMarkdown && hasSavedText
+  };
+}
+
 const genericFigureAlt = /^(?:image|img|photo|picture|diagram|figure|graphic|illustration|chart|screenshot|untitled|cover|banner|thumbnail|icon|logo|placeholder|\d+)$/i;
 const bareImageFilename = /^[\w.-]+\.(?:png|jpe?g|webp|gif|avif|svg)$/i;
 

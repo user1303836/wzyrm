@@ -200,10 +200,17 @@ test('invalid provenance cannot draw a crop or seek outside a valid range', () =
   ]) assert.equal(provenance(saved(movie, kind, props)), null);
 });
 
-test('quote offsets survive inline nodes, block whitespace and repeated passages', () => {
+test('quote offsets survive inline nodes, block whitespace and repeated passages without erasing word boundaries', () => {
   const text = 'Past the trees.  Past\nthe  trees.';
   assert.deepEqual(quoteOffsets(text, 'Past the trees.', 17), { start: 17, end: text.length });
-  assert.deepEqual(quoteOffsets('ahelloworldb', 'hello\n\nworld'), { start: 1, end: 11 });
+  assert.equal(quoteOffsets('ahelloworldb', 'hello\n\nworld'), null);
+  assert.deepEqual(quoteOffsets('ahello\nworldb', 'hello\n\nworld'), { start: 1, end: 12 });
+  assert.deepEqual(
+    quoteOffsets('The files are nowhere. The files are now here.', 'The files are now here.'),
+    { start: 23, end: 46 }
+  );
+  assert.equal(quoteOffsets('The files are nowhere.', 'now here'), null);
+  assert.equal(quoteOffsets('The files are nowhere.', 'now\nhere'), null);
   assert.equal(quoteOffsets(text, 'absent'), null);
   assert.equal(quoteOffsets(text, '\n'), null);
 });

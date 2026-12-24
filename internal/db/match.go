@@ -87,15 +87,31 @@ func (t searchTerm) matches(words []searchWord) bool {
 type termHit struct{ start, end, term int }
 
 type passage struct {
-	context             model.MatchContext
-	text                string
-	hits                []termHit
-	count, start, width int
+	context                       model.MatchContext
+	text                          string
+	hits                          []termHit
+	count, priority, start, width int
 }
 
+const (
+	prioFileTag       = 5
+	prioDerivedMeta   = 8
+	prioBody          = 10
+	prioTag           = 11
+	prioLinkMeta      = 12
+	prioLinkDesc      = 14
+	prioFilename      = 15
+	prioOCR           = 20
+	prioLinkTitle     = 30
+	prioLinkArticle   = 32
+	prioTranscript    = 35
+	prioFilteredFile  = 40
+	prioExactFilename = 50
+)
+
 // FTS ranks the whole item. Prefer the tightest passage covering the most distinct terms.
-func (best *passage) consider(terms []searchTerm, text, source, label, attachmentID, linkID string) {
-	if text == "" || (len(terms) == 1 && best.count == 1) {
+func (best *passage) consider(terms []searchTerm, text, source, label, attachmentID, linkID string, priority int) {
+	if text == "" || (len(terms) == 1 && best.count == 1 && priority <= best.priority) {
 		return
 	}
 	// Keep only the lookahead needed for a phrase, even in a long article.
@@ -146,10 +162,11 @@ func (best *passage) consider(terms []searchTerm, text, source, label, attachmen
 				first++
 			}
 			start := hits[first].start
-			if distinct > best.count || (distinct == best.count && distinct > 1 && end-start < best.width) {
+			if distinct > best.count ||
+				(distinct == best.count && (priority > best.priority || (priority == best.priority && distinct > 1 && end-start < best.width))) {
 				chosen = true
 				*best = passage{context: model.MatchContext{Source: source, Label: label, AttachmentID: attachmentID, LinkID: linkID},
-					text: text, count: distinct, start: start, width: end - start}
+					text: text, count: distinct, priority: priority, start: start, width: end - start}
 			}
 		}
 		words = words[:copy(words, words[1:])]
@@ -213,19 +230,52 @@ func (p *passage) excerpt() *model.MatchContext {
 	return m
 }
 
+func isYouTubeURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "youtu.be" || host == "youtube.com" || strings.HasSuffix(host, ".youtube.com")
+}
+
 func transcriptLink(links []model.LinkEmbed) string {
 	for _, link := range links {
-		for _, raw := range []string{link.URL, link.CanonicalURL} {
-			u, err := url.Parse(raw)
-			if err == nil && (u.Scheme == "https" || u.Scheme == "http") {
-				host := strings.ToLower(u.Hostname())
-				if host == "youtu.be" || host == "youtube.com" || strings.HasSuffix(host, ".youtube.com") {
-					return link.ID
-				}
-			}
+		if isYouTubeURL(link.URL) || isYouTubeURL(link.CanonicalURL) {
+			return link.ID
 		}
 	}
 	return ""
+}
+
+func transcriptLinkForAttachment(a model.Attachment, links []model.LinkEmbed) string {
+	if sourceLinkID, _ := a.Metadata["source_link_id"].(string); sourceLinkID != "" {
+		for _, link := range links {
+			if link.ID == sourceLinkID && (isYouTubeURL(link.URL) || isYouTubeURL(link.CanonicalURL)) {
+				return link.ID
+			}
+		}
+		return ""
+	}
+	if platform, _ := a.Metadata["source_platform"].(string); platform != "" {
+		if strings.EqualFold(platform, "youtube") {
+			return transcriptLink(links)
+		}
+		return ""
+	}
+	// Local audio attachments without YouTube provenance must never bind a sibling YouTube link.
+	if a.Kind == "audio" {
+		return ""
+	}
+	return transcriptLink(links)
+}
+
+func exactFilenameMatch(filename, rawQuery string) bool {
+	clean := strings.TrimSpace(rawQuery)
+	if len(clean) >= 2 && clean[0] == '"' && clean[len(clean)-1] == '"' {
+		clean = strings.TrimSpace(clean[1 : len(clean)-1])
+	}
+	return clean != "" && strings.EqualFold(filename, clean)
 }
 
 func firstFileTag(postTags []model.Tag, requested []string) string {
@@ -250,59 +300,71 @@ func matchAttachmentTag(item *model.Item, requested []string) {
 }
 
 func matchItem(item *model.Item, terms []searchTerm, cues map[string][]model.TranscriptCue) {
+	matchItemQuery(item, terms, "", cues)
+}
+
+func matchItemQuery(item *model.Item, terms []searchTerm, rawQuery string, cues map[string][]model.TranscriptCue) int {
 	var best passage
 	files := item.Attachments
 	if item.LastUsed != nil && len(item.MatchedAttachmentIDs) == 0 {
 		files = nil
 	}
+	fileFiltered := len(item.MatchedAttachmentIDs) > 0
 	for _, a := range files {
-		if len(item.MatchedAttachmentIDs) > 0 && !slices.Contains(item.MatchedAttachmentIDs, a.ID) {
+		if fileFiltered && !slices.Contains(item.MatchedAttachmentIDs, a.ID) {
 			continue
+		}
+		textPrio, namePrio, transcriptPrio := prioOCR, prioFilename, prioTranscript
+		if fileFiltered {
+			textPrio, namePrio, transcriptPrio = prioFilteredFile, prioFilteredFile-2, prioFilteredFile+2
+		}
+		if exactFilenameMatch(a.Filename, rawQuery) {
+			namePrio = prioExactFilename
 		}
 		if a.ExtractedText != "" {
 			switch {
 			case a.Kind == "video" || a.Kind == "audio" || len(cues[a.ID]) > 0:
-				best.consider(terms, a.ExtractedText, "transcript", "Transcript", a.ID, transcriptLink(item.Links))
+				best.consider(terms, a.ExtractedText, "transcript", "Transcript", a.ID, transcriptLinkForAttachment(a, item.Links), transcriptPrio)
 			case a.Kind == "image":
-				best.consider(terms, a.ExtractedText, "ocr", "Text in image", a.ID, "")
+				best.consider(terms, a.ExtractedText, "ocr", "Text in image", a.ID, "", textPrio)
 			default:
-				best.consider(terms, a.ExtractedText, "ocr", "Document text", a.ID, "")
+				best.consider(terms, a.ExtractedText, "ocr", "Document text", a.ID, "", textPrio)
 			}
 		}
-		best.consider(terms, a.Filename, "filename", "Filename", a.ID, "")
+		best.consider(terms, a.Filename, "filename", "Filename", a.ID, "", namePrio)
 	}
 	for _, link := range item.Links {
-		best.consider(terms, link.Title, "title", "Title", "", link.ID)
-		best.consider(terms, link.ArticleText, "article", "Article", "", link.ID)
-		best.consider(terms, link.Description, "link", "Link", "", link.ID)
+		best.consider(terms, link.ArticleText, "article", "Article", "", link.ID, prioLinkArticle)
+		best.consider(terms, link.Title, "title", "Title", "", link.ID, prioLinkTitle)
+		best.consider(terms, link.Description, "link", "Link", "", link.ID, prioLinkDesc)
 		for _, value := range []string{link.URL, link.CanonicalURL, link.Domain} {
-			best.consider(terms, value, "link", "Link", "", link.ID)
+			best.consider(terms, value, "link", "Link", "", link.ID, prioLinkMeta)
 		}
 	}
 	for _, tag := range item.Tags {
-		best.consider(terms, "#"+tag.Name, "tag", "Tag", "", "")
+		best.consider(terms, "#"+tag.Name, "tag", "Tag", "", "", prioTag)
 	}
-	best.consider(terms, item.Body, "body", "#"+item.ChannelSlug, "", "")
+	best.consider(terms, item.Body, "body", "#"+item.ChannelSlug, "", "", prioBody)
 	if name, ok := item.Metadata["source_filename"].(string); ok {
-		best.consider(terms, name, "filename", "Source filename", "", "")
+		best.consider(terms, name, "filename", "Source filename", "", "", prioDerivedMeta)
 	}
 	if item.Metadata["derived_kind"] == "tab_collection" {
-		best.consider(terms, "Tab Dump", "title", "Title", "", "")
+		best.consider(terms, "Tab Dump", "title", "Title", "", "", prioDerivedMeta)
 	}
 	if best.count == 0 {
 		for _, a := range files {
-			if len(item.MatchedAttachmentIDs) > 0 && !slices.Contains(item.MatchedAttachmentIDs, a.ID) {
+			if fileFiltered && !slices.Contains(item.MatchedAttachmentIDs, a.ID) {
 				continue
 			}
 			for _, tag := range a.Tags {
-				best.consider(terms, "#"+tag.Name, "tag", "File tag", a.ID, "")
+				best.consider(terms, "#"+tag.Name, "tag", "File tag", a.ID, "", prioFileTag)
 			}
 		}
 	}
 	item.MatchContext = best.excerpt()
 	m := item.MatchContext
 	if m == nil || m.Source != "transcript" {
-		return
+		return best.count
 	}
 	pos := 0
 	for _, cue := range cues[m.AttachmentID] {
@@ -318,10 +380,11 @@ func matchItem(item *model.Item, terms []searchTerm, cues map[string][]model.Tra
 				m.Label = "YouTube"
 			}
 			m.Label += fmt.Sprintf(" · %d:%02d", sec/60, sec%60)
-			return
+			return best.count
 		}
 		pos += len(cue.Text)
 	}
+	return best.count
 }
 
 func (d *DB) attributeMatches(ctx context.Context, items []model.Item, text string) error {
@@ -366,7 +429,24 @@ func (d *DB) attributeMatches(ctx context.Context, items []model.Item, text stri
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		matchItem(&items[i], terms, cues)
+		count := matchItemQuery(&items[i], terms, text, cues)
+		if count < len(terms) {
+			// FTS matched across combined post fields without a single child covering all query terms.
+			if items[i].MatchContext != nil {
+				items[i].MatchContext.AttachmentID = ""
+				items[i].MatchContext.LinkID = ""
+				items[i].MatchContext.TimestampMs = nil
+				items[i].MatchContext.Source = "body"
+				items[i].MatchContext.Label = "Matched across post"
+			} else {
+				items[i].MatchContext = &model.MatchContext{
+					Source:     "body",
+					Label:      "Matched across post",
+					Snippet:    "",
+					Highlights: []model.Highlight{},
+				}
+			}
+		}
 	}
 	return nil
 }

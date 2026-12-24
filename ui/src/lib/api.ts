@@ -932,42 +932,6 @@ export function searchPage(query: string, limit = 60, signal?: AbortSignal, sort
   return reqJSON<SearchPage>(`/api/v1/search?${p}`, { signal });
 }
 
-export async function searchItems(query: string, limit = 60, signal?: AbortSignal, sort?: SearchSort): Promise<Item[]> {
-  const maxPage = 200;
-  if (!Number.isInteger(limit) || limit < 1 || limit > maxPage) limit = 60;
-  const read = async (offset: number, count: number) => {
-    const res = await searchPage(query, count, signal, sort, offset);
-    return res.results ?? [];
-  };
-  if (sort !== 'oldest') return read(0, limit);
-
-  // Hubs page newest-first without a total. Locate the final page with single-row probes.
-  const first = await read(0, limit);
-  if (first.length < limit) return first.reverse();
-  const hasPage = async (page: number) => {
-    const [hit] = await read(page * limit, 1);
-    return hit && hit.id !== first[0].id;
-  };
-  let last = 0, end = 1;
-  while (await hasPage(end)) {
-    last = end;
-    end *= 2;
-  }
-  while (end - last > 1) {
-    const mid = Math.floor((last + end) / 2);
-    if (await hasPage(mid)) last = mid;
-    else end = mid;
-  }
-  if (!last) return first.reverse();
-  if (last > 1 && 2 * limit <= maxPage) {
-    return (await read((last - 1) * limit, 2 * limit)).slice(-limit).reverse();
-  }
-  const tail = await read(last * limit, limit);
-  if (tail.length === limit) return tail.reverse();
-  const previous = last === 1 ? first : await read((last - 1) * limit, limit);
-  return previous.concat(tail).slice(-limit).reverse();
-}
-
 export function searchSimilar(source: string | File | ImageSignature, query: string, signal: AbortSignal, offset = 0, limit = 40) {
   const params = new URLSearchParams({ page: '1', q: query, limit: String(limit), offset: String(offset) });
   if (typeof source === 'string') {

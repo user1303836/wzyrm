@@ -201,8 +201,20 @@
     const source = att;
     void capturePng(image, piece.crop).then((blob) => {
       if (cancelled) return;
-      file = { ...source, content_url: URL.createObjectURL(blob), thumb_url: undefined, preview_url: undefined, mime_type: 'image/png',
-        filename: pieceFilename(source, piece), width: piece.crop.w, height: piece.crop.h, size_bytes: blob.size };
+      file = {
+        id: source.id,
+        item_id: source.item_id,
+        kind: 'image',
+        storage_mode: 'managed',
+        storage_backend: 'local',
+        content_url: URL.createObjectURL(blob),
+        mime_type: 'image/png',
+        filename: `crop_${piece.crop.w}x${piece.crop.h}.png`,
+        width: piece.crop.w,
+        height: piece.crop.h,
+        size_bytes: blob.size,
+        created_at: source.created_at
+      };
       rendered = { blob, file, piece };
     }).catch(() => { if (!cancelled) tell('Could not render this crop.'); });
     return () => {

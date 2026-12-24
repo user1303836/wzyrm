@@ -96,3 +96,54 @@ func TestLookupLink(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestLookupLinkDistinguishesReadableCopyFromBareLink(t *testing.T) {
+	srv, d := newTestServer(t)
+	h := srv.Handler()
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const bareURL = "https://example.org/bare-only"
+	if _, _, err := d.CreateItem(ctx, db.CreateItemInput{
+		ChannelID:    ch.ID,
+		Body:         bareURL,
+		ArchivedLink: &model.LinkEmbed{URL: bareURL, Title: "Paywalled page"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const archivedURL = "https://example.org/full-article"
+	if _, _, err := d.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      archivedURL,
+		ArchivedLink: &model.LinkEmbed{
+			URL:         archivedURL,
+			Title:       "Archived guide",
+			ArticleText: "Full readable text saved locally.",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(raw string, wantSaved, wantReadable bool) {
+		t.Helper()
+		rec := doReq(h, "GET", "/api/v1/links/lookup?url="+url.QueryEscape(raw), nil, workspaceHeaders(t, d, "items:read"))
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d %s", raw, rec.Code, rec.Body)
+		}
+		var data struct {
+			Saved        bool           `json:"saved"`
+			ReadableCopy bool           `json:"readable_copy"`
+			Matches      []db.LinkMatch `json:"matches"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &data); err != nil {
+			t.Fatal(err)
+		}
+		if data.Saved != wantSaved || data.ReadableCopy != wantReadable || len(data.Matches) != 1 || data.Matches[0].ReadableCopy != wantReadable {
+			t.Fatalf("%s: got %+v, want saved=%v readable=%v", raw, data, wantSaved, wantReadable)
+		}
+	}
+	check(bareURL, true, false)
+	check(archivedURL, true, true)
+}

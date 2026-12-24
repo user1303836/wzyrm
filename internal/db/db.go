@@ -336,8 +336,44 @@ func (d *DB) migrate(ctx context.Context) error {
 	if err := d.migrateFileIndex(ctx); err != nil {
 		return err
 	}
+	if err := d.normalizeLegacyExpiresAt(ctx); err != nil {
+		return err
+	}
 	_, err = d.sql.ExecContext(ctx, `UPDATE meta SET value='8' WHERE key='schema_version' AND value='7'`)
 	return err
+}
+
+func (d *DB) normalizeLegacyExpiresAt(ctx context.Context) error {
+	rows, err := d.sql.QueryContext(ctx, `SELECT id, expires_at FROM items WHERE expires_at IS NOT NULL AND expires_at != ''`)
+	if err != nil {
+		return fmt.Errorf("scan expires_at: %w", err)
+	}
+	type fix struct {
+		id, norm string
+	}
+	var fixes []fix
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		if t, ok := parseTimeStrict(raw); ok {
+			if norm := formatSortableTime(t); norm != raw {
+				fixes = append(fixes, fix{id: id, norm: norm})
+			}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, f := range fixes {
+		if _, err := d.sql.ExecContext(ctx, `UPDATE items SET expires_at = ? WHERE id = ?`, f.norm, f.id); err != nil {
+			return fmt.Errorf("normalize expires_at %s: %w", f.id, err)
+		}
+	}
+	return nil
 }
 
 func (d *DB) ensureLibraryID(ctx context.Context) error {
@@ -1034,11 +1070,33 @@ func parseTime(s string) time.Time {
 	return t
 }
 
+func parseTimeStrict(s string) (time.Time, bool) {
+	if s == "" || strings.TrimSpace(s) != s {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t.UTC(), true
+}
+
+func isItemExpiredAt(expiresAt sql.NullString, pinned bool, evalNow time.Time) bool {
+	if pinned || !expiresAt.Valid || expiresAt.String == "" {
+		return false
+	}
+	exp, ok := parseTimeStrict(expiresAt.String)
+	if !ok {
+		return true
+	}
+	return !exp.After(evalNow.UTC())
+}
+
 func formatTimePtr(t *time.Time) any {
 	if t == nil {
 		return nil
 	}
-	return t.UTC().Format(time.RFC3339Nano)
+	return formatSortableTime(*t)
 }
 
 func parseNullTime(ns sql.NullString) *time.Time {

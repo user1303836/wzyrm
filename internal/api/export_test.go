@@ -81,15 +81,15 @@ func TestExportBundle(t *testing.T) {
 	}
 	store := &exportStore{BlobStore: srv.store.Store}
 	srv.store.Store = store
-	file := exportTarget{first.ID, first.Attachments[0].ID}
-	post := exportTarget{second.ID, ""}
-	note := exportTarget{offline.ID, ""}
+	file := exportTarget{ItemID: first.ID, AttachmentID: first.Attachments[0].ID}
+	post := exportTarget{ItemID: second.ID}
+	note := exportTarget{ItemID: offline.ID}
 	for _, scopes := range [][]string{{"items:read:general"}, {"channels:read:notes"}, {"channels:read", "items:read:general"}, {"items:write"}, {"attachments:read"}, {"channels:read"}} {
 		if rec := export(scopes, file, post, note); rec.Code != 403 || bytes.Contains(rec.Body.Bytes(), []byte("PK")) {
 			t.Fatalf("scopes %v returned %d", scopes, rec.Code)
 		}
 	}
-	for _, target := range []exportTarget{{first.ID, second.Attachments[0].ID}, {second.ID, "missing"}} {
+	for _, target := range []exportTarget{{ItemID: first.ID, AttachmentID: second.Attachments[0].ID}, {ItemID: second.ID, AttachmentID: "missing"}} {
 		if rec := export([]string{"items:read"}, file, post, target); rec.Code != 404 {
 			t.Fatalf("mismatched pair: %d", rec.Code)
 		}
@@ -170,5 +170,114 @@ func TestWorkspaceNames(t *testing.T) {
 	}
 	if got := workspaceFilename(strings.Repeat("写", 100) + ".png"); len(got) > 200 || !strings.HasSuffix(got, ".png") {
 		t.Fatal(got)
+	}
+}
+
+func TestExportBundleStrictOccurrenceValidationAndExpiry(t *testing.T) {
+	srv, d := newTestServer(t)
+	h := srv.Handler()
+	ctx := t.Context()
+
+	first := selectionFixture(t, h, "Private note A https://secret.example/a", "a.wav")
+	second := selectionFixture(t, h, "Private note B https://secret.example/b", "b.wav")
+	past := time.Now().UTC().Add(-time.Second)
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiredItem, _, err := d.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      "expired-post",
+		ExpiresAt: &past,
+		Attachments: []db.CreateAttachmentInput{
+			{Filename: "exp.wav", StorageMode: "managed", BlobHash: first.Attachments[0].BlobHash, SizeBytes: first.Attachments[0].SizeBytes, Kind: "audio"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinnedExpired, _, err := d.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      "pinned-post",
+		ExpiresAt: &past,
+		Attachments: []db.CreateAttachmentInput{
+			{Filename: "pin.wav", StorageMode: "managed", BlobHash: first.Attachments[0].BlobHash, SizeBytes: first.Attachments[0].SizeBytes, Kind: "audio"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinTrue := true
+	if _, _, err := d.UpdateItem(ctx, pinnedExpired.ID, db.UpdateItemInput{Pinned: &pinTrue}, "me"); err != nil {
+		t.Fatal(err)
+	}
+
+	store := &exportStore{BlobStore: srv.store.Store}
+	srv.store.Store = store
+
+	// 1. Expired unpinned item is rejected before any blob open.
+	body, _ := json.Marshal(map[string]any{
+		"title":   "Check",
+		"targets": []exportTarget{{ItemID: expiredItem.ID, AttachmentID: expiredItem.Attachments[0].ID}},
+	})
+	if rec := doReq(h, "POST", "/api/v1/export/bundle", bytes.NewReader(body), workspaceHeaders(t, d, "items:read")); rec.Code != 404 {
+		t.Fatalf("expired unpinned export = %d, want 404", rec.Code)
+	}
+	if store.opens != 0 {
+		t.Fatalf("opened %d blobs for expired target", store.opens)
+	}
+
+	// 2. Pinned item with past expires_at remains exportable.
+	body, _ = json.Marshal(map[string]any{
+		"title":   "Pinned",
+		"targets": []exportTarget{{ItemID: pinnedExpired.ID, AttachmentID: pinnedExpired.Attachments[0].ID}},
+	})
+	if rec := doReq(h, "POST", "/api/v1/export/bundle", bytes.NewReader(body), workspaceHeaders(t, d, "items:read")); rec.Code != 200 {
+		t.Fatalf("pinned expired export = %d, want 200", rec.Code)
+	}
+
+	// 3. Strict files-only order preserves [A, B, A] duplicates without leaking parent notes or INDEX.md.
+	strictBody, _ := json.Marshal(map[string]any{
+		"title":        "Exact Take",
+		"strict_order": true,
+		"targets": []exportTarget{
+			{ItemID: first.ID, AttachmentID: first.Attachments[0].ID, ExpectedHash: first.Attachments[0].BlobHash},
+			{ItemID: second.ID, AttachmentID: second.Attachments[0].ID, ExpectedHash: second.Attachments[0].BlobHash},
+			{ItemID: first.ID, AttachmentID: first.Attachments[0].ID, ExpectedHash: first.Attachments[0].BlobHash},
+		},
+	})
+	rec := doReq(h, "POST", "/api/v1/export/bundle", bytes.NewReader(strictBody), workspaceHeaders(t, d, "items:read"))
+	if rec.Code != 200 {
+		t.Fatalf("strict_order export = %d %s", rec.Code, rec.Body.String())
+	}
+	z, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range z.File {
+		names = append(names, path.Base(f.Name))
+		if strings.Contains(f.Name, "INDEX.md") {
+			t.Fatalf("strict files-only export unexpectedly included %s", f.Name)
+		}
+	}
+	if want := []string{"01-a.wav", "02-b.wav", "03-a.wav"}; strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("strict_order zip entries = %v, want %v", names, want)
+	}
+
+	// 4. Wrong expected hash fails closed before any blob open.
+	opensBefore := store.opens
+	badHashBody, _ := json.Marshal(map[string]any{
+		"title":        "Bad Hash",
+		"strict_order": true,
+		"targets": []exportTarget{
+			{ItemID: first.ID, AttachmentID: first.Attachments[0].ID, ExpectedHash: strings.Repeat("0", 64)},
+		},
+	})
+	if rec := doReq(h, "POST", "/api/v1/export/bundle", bytes.NewReader(badHashBody), workspaceHeaders(t, d, "items:read")); rec.Code != 404 {
+		t.Fatalf("mismatched hash = %d, want 404", rec.Code)
+	}
+	if store.opens != opensBefore {
+		t.Fatalf("opened blobs on hash mismatch")
 	}
 }

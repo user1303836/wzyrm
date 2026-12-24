@@ -22,24 +22,40 @@ import (
 )
 
 type exportTarget struct {
-	ItemID       string `json:"item_id"`
-	AttachmentID string `json:"attachment_id,omitempty"`
+	ItemID          string `json:"item_id"`
+	AttachmentID    string `json:"attachment_id,omitempty"`
+	ExpectedChannel string `json:"expected_channel,omitempty"`
+	ExpectedSeq     int64  `json:"expected_seq,omitempty"`
+	ExpectedHash    string `json:"expected_hash,omitempty"`
+	ExpectedSize    *int64 `json:"expected_size,omitempty"`
+	RequireManaged  bool   `json:"require_managed,omitempty"`
+}
+
+func liveScopeFromAuth(a AuthInfo) db.LiveScope {
+	return db.LiveScope{
+		LocalOwner: a.LocalOwner,
+		IsToken:    a.IsToken,
+		TokenID:    a.TokenID,
+		IsDevice:   a.IsDevice,
+		DeviceID:   a.DeviceID,
+		Scopes:     a.Scopes,
+	}
 }
 
 func (s *Server) handleExportBundle(w http.ResponseWriter, r *http.Request) {
-	channels, ok := readableChannels(w, r)
-	if !ok {
+	if _, ok := readableChannels(w, r); !ok {
 		return
 	}
 	var req struct {
-		Title   string         `json:"title"`
-		Targets []exportTarget `json:"targets"`
+		Title       string         `json:"title"`
+		Targets     []exportTarget `json:"targets"`
+		StrictOrder bool           `json:"strict_order,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || len(req.Targets) == 0 || len(req.Targets) > 2000 || len(req.Title) > 1024 {
 		writeError(w, http.StatusBadRequest, "expected a title and 1 to 2000 export targets")
 		return
 	}
-	items, err := s.exportItems(r, req.Targets, channels)
+	items, orderedFiles, err := s.exportItems(r, req.Targets, req.StrictOrder)
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -54,30 +70,68 @@ func (s *Server) handleExportBundle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": folder + ".zip"}))
 	w.Header().Set("Cache-Control", "private, no-store")
 	archive := zip.NewWriter(w)
-	if err := s.writeWorkspace(r, archive, items, folder, title, date); err != nil || archive.Close() != nil {
+	var writeErr error
+	if req.StrictOrder {
+		writeErr = s.writeStrictOrderedFiles(r, archive, orderedFiles, folder)
+	} else {
+		writeErr = s.writeWorkspace(r, archive, items, folder, title, date)
+	}
+	if writeErr != nil || archive.Close() != nil {
 		// Do not finalize or report success for a truncated original.
 		panic(http.ErrAbortHandler)
 	}
 }
 
-func (s *Server) exportItems(r *http.Request, targets []exportTarget, channels []string) ([]model.Item, error) {
+func (s *Server) exportItems(r *http.Request, targets []exportTarget, strictOrder bool) ([]model.Item, []model.Attachment, error) {
+	refs := make([]db.LiveRef, len(targets))
 	var ids []string
-	byID := make(map[string]model.Item)
-	for _, target := range targets {
+	seenItem := make(map[string]bool, len(targets))
+	for i, target := range targets {
 		if target.ItemID == "" {
-			return nil, db.ErrInvalidInput
+			return nil, nil, db.ErrInvalidInput
 		}
-		if _, seen := byID[target.ItemID]; !seen {
+		if !seenItem[target.ItemID] {
+			seenItem[target.ItemID] = true
 			ids = append(ids, target.ItemID)
-			byID[target.ItemID] = model.Item{}
+		}
+		refs[i] = db.LiveRef{
+			ItemID:          target.ItemID,
+			AttachmentID:    target.AttachmentID,
+			ExpectedChannel: target.ExpectedChannel,
+			ExpectedSeq:     target.ExpectedSeq,
+			ExpectedHash:    target.ExpectedHash,
+			ExpectedSize:    target.ExpectedSize,
+			RequireManaged:  target.RequireManaged || strictOrder,
 		}
 	}
-	items, err := s.db.WorkspaceItems(r.Context(), ids, channels)
+	scope := liveScopeFromAuth(authFromCtx(r.Context()))
+	resolved, _, err := s.db.ResolveWorkspaceItems(r.Context(), scope, time.Now().UTC(), refs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	for _, item := range items {
+	byID := make(map[string]model.Item, len(resolved))
+	for _, item := range resolved {
 		byID[item.ID] = item
+	}
+
+	if strictOrder {
+		var ordered []model.Attachment
+		for _, target := range targets {
+			files := byID[target.ItemID].Attachments
+			if id := target.AttachmentID; id != "" {
+				i := slices.IndexFunc(files, func(a model.Attachment) bool { return a.ID == id })
+				if i < 0 {
+					return nil, nil, db.ErrNotFound
+				}
+				ordered = append(ordered, files[i])
+			} else {
+				if len(files) == 0 {
+					return nil, nil, db.ErrNotFound
+				}
+				ordered = append(ordered, files...)
+			}
+		}
+		return nil, ordered, nil
 	}
 
 	// Resolve every pair before opening the first stream, including targets
@@ -89,7 +143,7 @@ func (s *Server) exportItems(r *http.Request, targets []exportTarget, channels [
 		if id := target.AttachmentID; id != "" {
 			i := slices.IndexFunc(files, func(a model.Attachment) bool { return a.ID == id })
 			if i < 0 {
-				return nil, db.ErrNotFound
+				return nil, nil, db.ErrNotFound
 			}
 			files = files[i : i+1]
 		}
@@ -100,15 +154,12 @@ func (s *Server) exportItems(r *http.Request, targets []exportTarget, channels [
 			}
 		}
 	}
-	scopes := authFromCtx(r.Context()).Scopes
-	if len(seen) > 0 && channels == nil && !db.TokenHasScope(scopes, "items:read:*") && !db.TokenHasScope(scopes, "attachments:read") {
-		return nil, db.ErrForbidden
-	}
+	items := make([]model.Item, len(ids))
 	for i, id := range ids {
 		items[i] = byID[id]
 		items[i].Attachments = selected[id]
 	}
-	return items, nil
+	return items, nil, nil
 }
 
 func workspaceSlug(title string) string {
@@ -311,4 +362,41 @@ func (s *Server) writeWorkspace(r *http.Request, archive *zip.Writer, items []mo
 	}
 	_, err = io.WriteString(index, summary+"\n"+body.String())
 	return err
+}
+
+func (s *Server) writeStrictOrderedFiles(r *http.Request, archive *zip.Writer, files []model.Attachment, folder string) error {
+	width := len(fmt.Sprintf("%d", len(files)))
+	if width < 2 {
+		width = 2
+	}
+	for idx, file := range files {
+		if err := r.Context().Err(); err != nil {
+			return err
+		}
+		if file.StorageMode == "linked" || file.BlobHash == "" {
+			return fmt.Errorf("strict export requires managed original for %s", file.ID)
+		}
+		src, size, err := s.store.OpenAttachment(r.Context(), file.StorageMode, file.BlobHash, file.LinkedPath)
+		if err != nil {
+			return err
+		}
+		name := fmt.Sprintf("%0*d-%s", width, idx+1, workspaceFilename(file.Filename))
+		dest, err := archive.CreateHeader(&zip.FileHeader{Name: folder + "/" + name, Method: zip.Store, Modified: file.CreatedAt})
+		if err == nil {
+			digest := sha256.New()
+			var written int64
+			written, err = io.Copy(io.MultiWriter(dest, digest), src)
+			if err == nil && size >= 0 && written != size {
+				err = io.ErrUnexpectedEOF
+			}
+			if err == nil && !strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), file.BlobHash) {
+				err = fmt.Errorf("checksum mismatch exporting attachment %s", file.ID)
+			}
+		}
+		src.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

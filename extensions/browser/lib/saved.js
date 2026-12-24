@@ -1,5 +1,18 @@
 import { loadConfig, lookupLink, pageLookupUrl } from './api.js';
 
+export function savedMatchLabel(match) {
+  return match?.readable_copy === true ? 'Readable copy saved' : 'Link saved';
+}
+
+export function savedPageStatus(data) {
+  if (!data || data.saved !== true) return 'unsaved';
+  const readable = data.readable_copy === true || Boolean(data.matches?.some(match => match?.readable_copy === true));
+  return readable ? 'readable' : 'link';
+}
+
+const BADGE_READABLE_COLOR = '#2b4bf2';
+const BADGE_LINK_ONLY_COLOR = '#64748b';
+
 export function createPageBadges(ext) {
   const pending = new Map();
   const cache = new Map();
@@ -12,14 +25,18 @@ export function createPageBadges(ext) {
     timers.delete(id);
   }
 
-  function paint(id, text, color = '#2b4bf2') {
+  function paint(id, text, color = BADGE_READABLE_COLOR, title) {
     if (id == null) return;
     // Closing or replacing a tab invalidates its badge handle.
-    void Promise.all([
+    const ops = [
       ext.action.setBadgeBackgroundColor({ tabId: id, color }),
       ext.action.setBadgeTextColor?.({ tabId: id, color: '#ffffff' }),
       ext.action.setBadgeText({ tabId: id, text })
-    ]).catch(() => {});
+    ];
+    if (title !== undefined && ext.action.setTitle) {
+      ops.push(ext.action.setTitle({ tabId: id, title }));
+    }
+    void Promise.all(ops).catch(() => {});
   }
 
   async function refresh(id, tab) {
@@ -34,19 +51,22 @@ export function createPageBadges(ext) {
         cacheConfig = config;
       }
       const url = current.active && !current.incognito && config.configured && pageLookupUrl(current.url, config.hubUrl);
-      if (!url) return paint(id, '');
+      if (!url) return paint(id, '', BADGE_READABLE_COLOR, '');
       let entry = cache.get(url);
       if (!entry || entry.expires <= Date.now()) {
-        const saved = lookupLink(config, url).then(data => data?.saved === true);
-        entry = { saved, expires: Date.now() + 30000 };
+        const status = lookupLink(config, url).then(savedPageStatus);
+        entry = { status, expires: Date.now() + 30000 };
         cache.set(url, entry);
         if (cache.size > 64) cache.delete(cache.keys().next().value);
-        saved.catch(() => { if (cache.get(url) === entry) cache.delete(url); });
+        status.catch(() => { if (cache.get(url) === entry) cache.delete(url); });
       }
-      const saved = await entry.saved;
-      if (pending.get(id) === request) paint(id, saved ? '1' : '');
+      const status = await entry.status;
+      if (pending.get(id) !== request) return;
+      if (status === 'readable') paint(id, '1', BADGE_READABLE_COLOR, 'Readable copy saved');
+      else if (status === 'link') paint(id, '1', BADGE_LINK_ONLY_COLOR, 'Link saved');
+      else paint(id, '', BADGE_READABLE_COLOR, '');
     } catch {
-      if (pending.get(id) === request) paint(id, '');
+      if (pending.get(id) === request) paint(id, '', BADGE_READABLE_COLOR, '');
     } finally {
       if (pending.get(id) === request) pending.delete(id);
     }
@@ -109,6 +129,10 @@ export function renderSavedPage(card, config, matches, now = Date.now()) {
 }
 
 function showSavedMatch(card, config, match, now) {
+  const label = savedMatchLabel(match);
+  const heading = card.querySelector('strong');
+  if (heading) heading.textContent = label;
+  card.setAttribute?.('aria-label', label);
   const date = new Date(match.created_at);
   const age = Math.max(0, (now - date.getTime()) / 1000);
   const time = card.querySelector('time');

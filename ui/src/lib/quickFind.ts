@@ -6,7 +6,7 @@ import { parseMarkdown, type Inline } from './markdown.ts';
 import { detectDefaultDevice } from './format.ts';
 import { clipboardFiles, isStagedImage } from './stagedFiles.ts';
 import { matchedAttachments, taggedItem } from './tags.ts';
-import { quoteOffsets, renderedText } from './quoteRange.ts';
+import { allQuoteOffsets, quoteOffsets, renderedText } from './quoteRange.ts';
 import type { AssetUsage, Attachment, Item, LinkEmbed, MatchContext, UsageAction } from './types';
 import type { SearchPage } from './api';
 
@@ -155,6 +155,87 @@ export function searchTerms(query: string) {
   return freeWords(parseSearchFilters(query, undefined, true).text);
 }
 
+export interface QuickFindTarget {
+  child_id?: string;
+  attachment_id?: string;
+  link_id?: string;
+  source?: MatchContext['source'];
+  field?: string;
+  version?: string;
+  timestamp_ms?: number;
+}
+
+export type BoundMatchContext = MatchContext & {
+  field?: string;
+  version?: string;
+  aggregate?: boolean;
+};
+
+export interface ResolvedQuickFindEvidence {
+  attachment?: Attachment;
+  link?: Partial<LinkEmbed> & Pick<LinkEmbed, 'url' | 'domain'>;
+  match?: BoundMatchContext;
+  target: QuickFindTarget;
+  aggregate: boolean;
+}
+
+function fingerprintText(value: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+}
+
+export function isAggregatePostMatch(match?: MatchContext): boolean {
+  return Boolean(match && !match.attachment_id && !match.link_id &&
+    (match.label === 'Matched across post' || (match as BoundMatchContext).aggregate));
+}
+
+export function evidenceFieldVersion(
+  item: Item,
+  match?: MatchContext,
+  attachment?: Attachment,
+  link?: Partial<LinkEmbed>
+): string {
+  const att = attachment ?? (match?.attachment_id ? item.attachments?.find(a => a.id === match.attachment_id) : undefined);
+  if (att) {
+    switch (match?.source) {
+      case 'filename':
+        return `att:${att.id}:filename:${fingerprintText(att.filename ?? '')}`;
+      case 'ocr':
+        return `att:${att.id}:ocr:${fingerprintText(att.extracted_text ?? '')}`;
+      case 'transcript':
+        return `att:${att.id}:transcript:${fingerprintText(att.extracted_text ?? '')}:${match.timestamp_ms ?? ''}`;
+      case 'tag':
+        return `att:${att.id}:tag:${fingerprintText((att.tags ?? []).map(t => t.name).sort().join(','))}`;
+      default:
+        return `att:${att.id}:file:${att.blob_hash ?? ''}:${fingerprintText(att.filename ?? '')}`;
+    }
+  }
+  const resolvedLink = link ?? (match?.link_id ? item.links?.find(l => l.id === match.link_id) : undefined);
+  if (resolvedLink && (match?.link_id || resolvedLink.id)) {
+    const linkKey = resolvedLink.id ?? match?.link_id ?? '';
+    switch (match?.source) {
+      case 'article':
+        return `link:${linkKey}:article:${fingerprintText(resolvedLink.article_text ?? '')}:${fingerprintText(resolvedLink.article_markdown ?? '')}`;
+      case 'title':
+        return `link:${linkKey}:title:${fingerprintText(resolvedLink.title ?? '')}`;
+      case 'link':
+        return `link:${linkKey}:link:${fingerprintText(resolvedLink.url ?? '')}:${fingerprintText(resolvedLink.canonical_url ?? '')}:${fingerprintText(resolvedLink.description ?? '')}`;
+      default:
+        return `link:${linkKey}:${fingerprintText(resolvedLink.url ?? '')}`;
+    }
+  }
+  if (match?.source === 'body' && !isAggregatePostMatch(match)) {
+    return `item:${item.id}:body:${fingerprintText(item.body ?? '')}`;
+  }
+  return `item:${item.id}:seq:${item.seq ?? 0}:${item.updated_at ?? ''}`;
+}
+
 // The search API ranks whole items. Resolve the matching file before rendering any actions.
 export function matchingAttachments(item: Item, query: string): Attachment[] {
   if (item.last_used) return item.attachments?.filter(file => file.id === item.last_used?.attachment_id) ?? [];
@@ -170,6 +251,15 @@ export function matchingAttachments(item: Item, query: string): Attachment[] {
     else if (kind === 'url') url = true;
   }
   if (url && !kinds.length && !extensions.length && !item.matched_attachment_ids?.length) return [];
+  const hasFileFilters = Boolean(kinds.some(kind => !['link', 'note', 'tab_dump'].includes(kind)) || extensions.length || item.matched_attachment_ids?.length);
+  const filename = text.trim().replace(/^"|"$/g, '').toLowerCase();
+  if (!hasFileFilters && !tags.length && !item.similarity?.attachment_id) {
+    if (isAggregatePostMatch(item.match_context)) return [];
+    if (item.match_context?.link_id && !item.match_context.attachment_id && ['article', 'title', 'link'].includes(item.match_context.source)) {
+      const exact = filename ? attachments.filter(file => file.filename.toLowerCase() === filename) : [];
+      if (!exact.length) return [];
+    }
+  }
   const matchesKind = (file: Attachment) => kinds.includes(file.kind) ||
     (kinds.includes('media') && ['image', 'video'].includes(file.kind));
   const matchesExtension = (file: Attachment) => extensions.some(ext => file.filename.toLowerCase().endsWith(`.${ext}`));
@@ -184,7 +274,6 @@ export function matchingAttachments(item: Item, query: string): Attachment[] {
   }
   if (extensions.length) attachments = attachments.filter(matchesExtension);
   if (attachments.length <= 1) return attachments;
-  const filename = text.trim().replace(/^"|"$/g, '').toLowerCase();
   if (filename && !item.similarity) {
     const exact = attachments.filter(file => file.filename.toLowerCase() === filename);
     if (exact.length) return exact;
@@ -219,6 +308,161 @@ export function matchingAttachments(item: Item, query: string): Attachment[] {
     if (score === high) best.push(attachment);
   }
   return best;
+}
+
+export function resolveQuickFindEvidence(
+  item: Item,
+  query: string,
+  explicitAttachmentId?: string
+): ResolvedQuickFindEvidence {
+  const { filters, text } = parseSearchFilters(query, undefined, true);
+  const hasFileFilters = Boolean(
+    filters.some(f => (f.kind === 'type' && !['link', 'note', 'tab_dump'].includes(f.value)) || f.kind === 'ext') ||
+    item.matched_attachment_ids?.length
+  );
+  const rawMatch = item.match_context;
+  const aggregate = isAggregatePostMatch(rawMatch) && !explicitAttachmentId && !hasFileFilters;
+  const candidates = query ? matchingAttachments(item, query) : matchedAttachments(item);
+  const attachment = explicitAttachmentId
+    ? candidates.find(file => file.id === explicitAttachmentId) ?? item.attachments?.find(file => file.id === explicitAttachmentId)
+    : aggregate ? undefined : candidates[0];
+
+  const cleanFilename = text.trim().replace(/^"|"$/g, '').toLowerCase();
+  let match: BoundMatchContext | undefined;
+
+  if (attachment) {
+    if (rawMatch?.attachment_id === attachment.id) {
+      match = {
+        ...rawMatch,
+        field: rawMatch.source,
+        version: evidenceFieldVersion(item, rawMatch, attachment)
+      };
+    } else if (cleanFilename && attachment.filename.toLowerCase() === cleanFilename) {
+      const synthesized: MatchContext = {
+        source: 'filename',
+        label: 'Filename',
+        snippet: attachment.filename,
+        highlights: [{ start: 0, end: Array.from(attachment.filename).length }],
+        attachment_id: attachment.id
+      };
+      match = {
+        ...synthesized,
+        field: 'filename',
+        version: evidenceFieldVersion(item, synthesized, attachment)
+      };
+    }
+  } else if (aggregate && rawMatch) {
+    const postMatch: MatchContext = {
+      source: 'body',
+      label: 'Matched across post',
+      snippet: rawMatch.snippet ?? '',
+      highlights: rawMatch.highlights ?? []
+    };
+    match = {
+      ...postMatch,
+      aggregate: true,
+      field: 'post',
+      version: evidenceFieldVersion(item, postMatch)
+    };
+  } else if (rawMatch && !rawMatch.attachment_id) {
+    const linked = rawMatch.link_id ? item.links?.find(l => l.id === rawMatch.link_id) : undefined;
+    if (!rawMatch.link_id || linked) {
+      match = {
+        ...rawMatch,
+        field: rawMatch.source,
+        version: evidenceFieldVersion(item, rawMatch, undefined, linked)
+      };
+    }
+  }
+
+  const link = attachment ? undefined : matchedLink(item);
+  const target: QuickFindTarget = {
+    child_id: attachment?.id ?? match?.link_id,
+    attachment_id: attachment?.id ?? match?.attachment_id,
+    link_id: attachment ? (match?.source === 'transcript' ? match.link_id : undefined) : match?.link_id,
+    source: match?.source,
+    field: match?.field ?? (attachment ? 'file' : match?.source ?? 'post'),
+    version: match?.version ?? evidenceFieldVersion(item, match, attachment, link),
+    timestamp_ms: match?.timestamp_ms
+  };
+  return { attachment, link, match, target, aggregate };
+}
+
+export function verifyQuickFindTarget(item: Item, target?: QuickFindTarget, match?: MatchContext): boolean {
+  const attId = target?.attachment_id ?? match?.attachment_id;
+  if (attId) {
+    const att = item.attachments?.find(a => a.id === attId);
+    if (!att) return false;
+    if (target?.attachment_id && match?.attachment_id && target.attachment_id !== match.attachment_id) return false;
+    const expectedVersion = target?.version ?? (match as BoundMatchContext | undefined)?.version;
+    if (expectedVersion) {
+      const basis: MatchContext | undefined = match ?? (target?.source
+        ? { source: target.source, label: '', snippet: '', highlights: [], attachment_id: att.id, timestamp_ms: target.timestamp_ms }
+        : undefined);
+      if (evidenceFieldVersion(item, basis, att) !== expectedVersion) return false;
+    }
+    return true;
+  }
+  const linkId = target?.link_id ?? match?.link_id;
+  if (linkId) {
+    const link = item.links?.find(l => l.id === linkId);
+    if (!link) return false;
+    if (target?.link_id && match?.link_id && target.link_id !== match.link_id) return false;
+    const expectedVersion = target?.version ?? (match as BoundMatchContext | undefined)?.version;
+    if (expectedVersion) {
+      const basis: MatchContext | undefined = match ?? (target?.source
+        ? { source: target.source, label: '', snippet: '', highlights: [], link_id: link.id }
+        : undefined);
+      if (evidenceFieldVersion(item, basis, undefined, link) !== expectedVersion) return false;
+    }
+    return true;
+  }
+  const expectedVersion = target?.version ?? (match as BoundMatchContext | undefined)?.version;
+  if (expectedVersion && (target?.source === 'body' || match?.source === 'body') && !isAggregatePostMatch(match)) {
+    const basis: MatchContext = match ?? { source: 'body', label: '', snippet: '', highlights: [] };
+    if (evidenceFieldVersion(item, basis) !== expectedVersion) return false;
+  }
+  return true;
+}
+
+export function localAudioSeekTarget(item: Item, match?: MatchContext): { attachment: Attachment; seconds?: number } | null {
+  if (!match?.attachment_id) return null;
+  const att = item.attachments?.find(a => a.id === match.attachment_id);
+  if (!att || att.kind !== 'audio') return null;
+  if (
+    match.source === 'transcript' &&
+    typeof match.timestamp_ms === 'number' &&
+    Number.isFinite(match.timestamp_ms) &&
+    match.timestamp_ms >= 0 &&
+    (att.duration_ms == null || match.timestamp_ms <= att.duration_ms)
+  ) {
+    return { attachment: att, seconds: match.timestamp_ms / 1000 };
+  }
+  return { attachment: att };
+}
+
+export function hasNestedQuickFindPanel(
+  root: Element | null | undefined,
+  target: EventTarget | null,
+  flags: { sharing?: boolean; aroundAnchor?: unknown; doc?: ParentNode | null } = {}
+): boolean {
+  if (flags.sharing || flags.aroundAnchor) return true;
+  const doc = flags.doc ?? (typeof document !== 'undefined' ? document : null);
+  if (doc?.querySelector('[data-wzyrm-context-menu], dialog[open], [data-qf-nested-panel]')) return true;
+  if (target && typeof (target as Element).closest === 'function') {
+    const el = target as Element;
+    if (el.closest('[data-qf-nested-panel]')) return true;
+    const dialog = el.closest('[role="dialog"], [aria-modal="true"]');
+    if (dialog && root && dialog !== root) return true;
+  }
+  if (doc && root) {
+    for (const dialog of doc.querySelectorAll('[role="dialog"], [aria-modal="true"]')) {
+      if (dialog === root) continue;
+      if (typeof root.contains === 'function' && root.contains(dialog)) return true;
+      if (typeof root.compareDocumentPosition === 'function' && (root.compareDocumentPosition(dialog) & 4)) return true;
+    }
+  }
+  return false;
 }
 
 export function matchedLink(item: Item): (Partial<LinkEmbed> & Pick<LinkEmbed, 'url' | 'domain'>) | undefined {
@@ -317,6 +561,12 @@ export function matchParts(match: MatchContext) {
 
 export function youtubeAt(item: Item, match: MatchContext) {
   if (match.timestamp_ms == null || match.source !== 'transcript') return;
+  if (match.attachment_id) {
+    const att = item.attachments?.find(a => a.id === match.attachment_id);
+    if (att?.kind === 'audio' && att.metadata?.source_platform !== 'youtube' && att.metadata?.source_link_id !== match.link_id) {
+      return;
+    }
+  }
   const link = item.links?.find(l => l.id === match.link_id);
   for (const raw of [link?.canonical_url, link?.url]) {
     if (!raw || !URL.canParse(raw)) continue;
@@ -327,24 +577,61 @@ export function youtubeAt(item: Item, match: MatchContext) {
   }
 }
 
-// Highlight the rendered text, including passages split across Markdown elements.
-export function highlightPassage(root: HTMLElement, match: MatchContext, scroller: HTMLElement | undefined, name: string) {
+export type PassageVerification =
+  | { status: 'verified'; excerpt: { start: number; end: number }; ranges: { start: number; end: number }[] }
+  | { status: 'missing' | 'ambiguous' };
+
+export function verifyPassageInText(text: string, match: MatchContext): PassageVerification {
   const parts = matchParts(match);
+  if (parts.length < 3) return { status: 'missing' };
   parts[0] = parts[0].replace(/^…/, '');
   parts[parts.length - 1] = parts.at(-1)!.replace(/…$/, '');
-  const { text, range: makeRange } = renderedText(root);
-  const excerpt = quoteOffsets(text, parts.join('')) ?? quoteOffsets(text, parts.slice(1, -1).join(''));
-  const ranges: Range[] = [];
-  let offset = excerpt?.start ?? 0;
+  const fullSnippet = parts.join('').trim();
+  const spanSnippet = parts.slice(1, -1).join('').trim();
+  if (!fullSnippet || !spanSnippet) return { status: 'missing' };
+
+  let candidates = allQuoteOffsets(text, fullSnippet, { wordBoundary: true, maxMatches: 2 });
+  if (!candidates.length && fullSnippet.includes('\n')) {
+    const leftTail = parts[0].split('\n').at(-1) ?? '';
+    const rightHead = parts.at(-1)!.split('\n')[0] ?? '';
+    const sameLine = (leftTail + spanSnippet + rightHead).trim();
+    if (sameLine && sameLine !== fullSnippet && (leftTail.trim() || rightHead.trim() || fullSnippet === spanSnippet)) {
+      candidates = allQuoteOffsets(text, sameLine, { wordBoundary: true, maxMatches: 2 });
+    }
+  }
+  if (candidates.length > 1) return { status: 'ambiguous' };
+  if (candidates.length !== 1) return { status: 'missing' };
+
+  const excerpt = candidates[0];
+  const ranges: { start: number; end: number }[] = [];
+  let offset = excerpt.start;
   for (let i = 1; i < parts.length; i += 2) {
     const word = parts[i];
-    const relative = quoteOffsets(text.slice(offset, excerpt?.end), word);
-    if (!relative) continue;
-    const range = makeRange(offset + relative.start, offset + relative.end);
-    if (range) ranges.push(range);
+    if (!word.trim()) continue;
+    const relative = quoteOffsets(text.slice(offset, excerpt.end), word, 0, { wordBoundary: true });
+    if (!relative) return { status: 'missing' };
+    ranges.push({ start: offset + relative.start, end: offset + relative.end });
     offset += relative.end;
   }
-  if (!ranges.length) return;
+  return ranges.length ? { status: 'verified', excerpt, ranges } : { status: 'missing' };
+}
+
+export function highlightPassageChecked(
+  root: HTMLElement,
+  match: MatchContext,
+  scroller: HTMLElement | undefined,
+  name: string
+): { status: 'verified' | 'missing' | 'ambiguous'; clear?: () => void } {
+  const { text, range: makeRange } = renderedText(root);
+  const verified = verifyPassageInText(text, match);
+  if (verified.status !== 'verified') return { status: verified.status };
+  const ranges: Range[] = [];
+  for (const span of verified.ranges) {
+    const range = makeRange(span.start, span.end);
+    if (!range) return { status: 'missing' };
+    ranges.push(range);
+  }
+  if (!ranges.length) return { status: 'missing' };
   const range = ranges[0];
   if (CSS.highlights && typeof Highlight !== 'undefined') {
     CSS.highlights.set(name, new Highlight(...ranges));
@@ -368,9 +655,17 @@ export function highlightPassage(root: HTMLElement, match: MatchContext, scrolle
       scroller.scrollTop += bounds.top - viewport.top - (viewport.height - bounds.height) / 2;
     }
   }
-  return () => {
-    CSS.highlights?.delete(name);
-    const selection = window.getSelection();
-    if (selection?.rangeCount && selection.getRangeAt(0) === range) selection.removeAllRanges();
+  return {
+    status: 'verified',
+    clear: () => {
+      CSS.highlights?.delete(name);
+      const selection = window.getSelection();
+      if (selection?.rangeCount && selection.getRangeAt(0) === range) selection.removeAllRanges();
+    }
   };
+}
+
+// Highlight the rendered text only when the exact matched passage is uniquely verified.
+export function highlightPassage(root: HTMLElement, match: MatchContext, scroller: HTMLElement | undefined, name: string) {
+  return highlightPassageChecked(root, match, scroller, name).clear;
 }
