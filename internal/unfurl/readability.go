@@ -1068,6 +1068,57 @@ func countSVGPrimitives(svg *html.Node) (prims int, hasText bool) {
 	return prims, hasText
 }
 
+func parseSVGViewBox(raw string) (minX, minY, w, h float64) {
+	parts := strings.Fields(strings.ReplaceAll(raw, ",", " "))
+	if len(parts) != 4 {
+		return 0, 0, 0, 0
+	}
+	x, err1 := strconv.ParseFloat(parts[0], 64)
+	y, err2 := strconv.ParseFloat(parts[1], 64)
+	vw, err3 := strconv.ParseFloat(parts[2], 64)
+	vh, err4 := strconv.ParseFloat(parts[3], 64)
+	if err1 != nil || err2 != nil || err3 != nil || err4 != nil || vw <= 0 || vh <= 0 || vw >= 100000 || vh >= 100000 {
+		return 0, 0, 0, 0
+	}
+	return x, y, vw, vh
+}
+
+func extractInlineSVGAlt(svg *html.Node) string {
+	if label := strings.Join(strings.Fields(getAttr(svg, "aria-label")), " "); label != "" {
+		return label
+	}
+	for c := svg.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && strings.EqualFold(c.Data, "title") {
+			if txt := strings.Join(strings.Fields(collectPlainNodeText(c)), " "); txt != "" {
+				return txt
+			}
+		}
+	}
+	return ""
+}
+
+func collectPlainNodeText(n *html.Node) string {
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(cur *html.Node) {
+		if cur.Type == html.TextNode {
+			b.WriteString(cur.Data)
+			return
+		}
+		if cur.Type == html.ElementNode {
+			tag := strings.ToLower(cur.Data)
+			if tag == "script" || tag == "style" {
+				return
+			}
+		}
+		for c := cur.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return b.String()
+}
+
 func (w *articleWriter) renderCanvas(n *html.Node) {
 	if strings.EqualFold(getAttr(n, "aria-hidden"), "true") || hasAttr(n, "hidden") {
 		return
