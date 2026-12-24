@@ -214,7 +214,9 @@
   );
   const omissionSummary = $derived(summarizeArticleOmissions(omissions));
   const hasMissingInlineDiagram = $derived(
-    omissions.some((om) => om.kind === 'svg_failed' && isInlineFigureUrl(om.source_url))
+    omissions.some(
+      (om) => om.reason === 'archived_asset_missing' || (om.kind === 'svg_failed' && isInlineFigureUrl(om.source_url))
+    )
   );
 
   async function copyText(event: MouseEvent, text?: string) {

@@ -7,6 +7,8 @@ import {
   articleImageUrls,
   articleNeedsMediaHydration,
   articleOmissions,
+  cleanExternalFigureUrl,
+  formatOmissionReason,
   isInlineFigureUrl,
   mediaNeedsMat,
   shouldShowAltAsCaption,
@@ -275,6 +277,103 @@ test('omissions parse strictly, ignore fences and escaped lookalikes, reject uns
     summarizeArticleOmissions([{ id: '1', kind: 'truncated' }]),
     'Archived copy was truncated at the size limit'
   );
+});
+
+test('cross-layer Go/UI omission reconciliation never collapses shared page URLs or double-counts missing #wzyrm-figure blobs', () => {
+  const pageUrl = 'https://example.org/post';
+
+  // Case 1: 2 distinct [!OMITTED:svg_failed] blocks sharing the article page URL from Go MUST stay count 2.
+  const multiSvgMd = [
+    '> [!OMITTED:svg_failed id=om-1] Chart A',
+    '',
+    '> [!OMITTED:svg_failed id=om-2] Chart B'
+  ].join('\n');
+  const multiSvg = articleOmissions({
+    url: pageUrl,
+    canonical_url: pageUrl,
+    status: 'ready',
+    media_hydrated: true,
+    article_markdown: multiSvgMd,
+    omissions: [
+      { id: 'om-1', kind: 'svg_failed', label: 'Chart A', source_url: pageUrl },
+      { id: 'om-2', kind: 'svg_failed', label: 'Chart B', source_url: pageUrl }
+    ]
+  });
+  assert.equal(multiSvg.length, 2);
+  assert.deepEqual(multiSvg.map((o) => o.id), ['om-1', 'om-2']);
+  assert.equal(summarizeArticleOmissions(multiSvg), '2 diagrams weren’t archived offline');
+
+  // Explicit omission blocks without id= in Markdown also reconcile cleanly against Go's auto-assigned IDs.
+  const noIdMd = '> [!OMITTED:svg_failed] Chart A\n\n> [!OMITTED:svg_failed] Chart B';
+  const noIdReconciled = articleOmissions({
+    url: pageUrl,
+    status: 'ready',
+    article_markdown: noIdMd,
+    omissions: [
+      { id: 'om-1', kind: 'svg_failed', label: 'Chart A', source_url: pageUrl },
+      { id: 'om-2', kind: 'svg_failed', label: 'Chart B', source_url: pageUrl }
+    ]
+  });
+  assert.equal(noIdReconciled.length, 2);
+
+  // Case 2: 1 missing #wzyrm-figure-* blob + Go stripped-fragment archived_asset_missing MUST stay count 1 (not 2!).
+  const fig1 = `${pageUrl}#wzyrm-figure-${'1'.repeat(64)}`;
+  const fig2 = `${pageUrl}#wzyrm-figure-${'2'.repeat(64)}`;
+  const singleMissing = articleOmissions({
+    url: pageUrl,
+    canonical_url: pageUrl,
+    status: 'ready',
+    media_hydrated: true,
+    media: [],
+    article_markdown: `![Cycle](${fig1})`,
+    omissions: [
+      { id: 'om-svg-1', kind: 'svg_failed', label: 'Cycle', source_url: pageUrl, reason: 'archived_asset_missing' }
+    ]
+  });
+  assert.equal(singleMissing.length, 1);
+  assert.equal(singleMissing[0].id, 'om-svg-1');
+  assert.equal(singleMissing[0].reason, 'archived_asset_missing');
+  assert.equal(isInlineFigureUrl(singleMissing[0].source_url), true);
+  assert.equal(summarizeArticleOmissions(singleMissing), '1 diagram wasn’t archived offline');
+
+  // 2 distinct missing #wzyrm-figure-* blobs + 2 Go archived_asset_missing records -> exact count 2.
+  const doubleMissing = articleOmissions({
+    url: pageUrl,
+    canonical_url: pageUrl,
+    status: 'ready',
+    media_hydrated: true,
+    media: [],
+    article_markdown: `![Cycle](${fig1})\n\n![Flow](${fig2})`,
+    omissions: [
+      { id: 'om-svg-1', kind: 'svg_failed', label: 'Cycle', source_url: pageUrl, reason: 'archived_asset_missing' },
+      { id: 'om-svg-2', kind: 'svg_failed', label: 'Flow', source_url: pageUrl, reason: 'archived_asset_missing' }
+    ]
+  });
+  assert.equal(doubleMissing.length, 2);
+  assert.deepEqual(doubleMissing.map((o) => o.id), ['om-svg-1', 'om-svg-2']);
+
+  // Mixed: 2 explicit svg_failed + 1 missing #wzyrm-figure-* all referencing pageUrl -> exact count 3.
+  const mixedSvg = articleOmissions({
+    url: pageUrl,
+    status: 'ready',
+    media_hydrated: true,
+    media: [],
+    article_markdown: `${multiSvgMd}\n\n![Cycle](${fig1})`,
+    omissions: [
+      { id: 'om-1', kind: 'svg_failed', label: 'Chart A', source_url: pageUrl },
+      { id: 'om-2', kind: 'svg_failed', label: 'Chart B', source_url: pageUrl },
+      { id: 'om-svg-3', kind: 'svg_failed', label: 'Cycle', source_url: pageUrl, reason: 'archived_asset_missing' }
+    ]
+  });
+  assert.equal(mixedSvg.length, 3);
+
+  // Machine snake_case reason codes always render as calm English copy; external inline figure URLs strip internal fragments.
+  assert.equal(formatOmissionReason('svg_failed', 'archived_asset_missing'), 'Archived diagram unavailable offline');
+  assert.equal(formatOmissionReason('image_failed', 'remote_image_unavailable'), 'Image wasn’t archived offline');
+  assert.equal(formatOmissionReason('embed', 'future_snake_code'), 'External embed wasn’t archived offline');
+  assert.equal(formatOmissionReason('canvas', 'Custom human explanation'), 'Custom human explanation');
+  assert.equal(cleanExternalFigureUrl(fig1, pageUrl), pageUrl);
+  assert.equal(cleanExternalFigureUrl(`https://inline.invalid/#wzyrm-figure-${'a'.repeat(64)}`, pageUrl), pageUrl);
 });
 
 test('Repair 1 highlight auto-opens closed <details>, horizontally reveals wide table cells, and ignores [data-search-ignore] chrome', () => {

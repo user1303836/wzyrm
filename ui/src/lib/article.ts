@@ -9,6 +9,27 @@ export function isInlineFigureUrl(url?: string): boolean {
   return Boolean(url && inlineFigureFragment.test(url.trim()));
 }
 
+function stripUrlFragment(raw?: string): string {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) return '';
+  const hash = trimmed.indexOf('#');
+  return hash >= 0 ? trimmed.slice(0, hash) : trimmed;
+}
+
+export function cleanExternalFigureUrl(raw?: string, fallback = ''): string {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) return fallback;
+  if (!isInlineFigureUrl(trimmed)) return trimmed;
+  const stripped = stripUrlFragment(trimmed);
+  try {
+    const parsed = new URL(stripped);
+    if (parsed.hostname.toLowerCase().endsWith('.invalid')) return fallback;
+  } catch {
+    return fallback;
+  }
+  return stripped || fallback;
+}
+
 export function mediaNeedsMat(media?: Pick<LinkMedia, 'transparent' | 'mime_type'> | null): boolean {
   if (!media) return false;
   if (typeof media.transparent === 'boolean') return media.transparent;
@@ -348,35 +369,74 @@ export function articleOmissions(
   failedBlobUrls?: ReadonlySet<string>
 ): ArticleOmission[] {
   const parsedBlocks = blocks ?? (link ? articleContent(link).blocks : []);
-  const byId = new Map<string, ArticleOmission>();
-  const apiById = new Map<string, ArticleOmission>();
-  const seenUrls = new Set<string>();
   const out: ArticleOmission[] = [];
+  const byId = new Map<string, ArticleOmission>();
+  const apiEntries = link?.omissions ?? [];
+  const apiById = new Map<string, ArticleOmission>();
+  const consumedApi = new Set<ArticleOmission>();
 
-  for (const entry of link?.omissions ?? []) {
-    if (entry.id) apiById.set(entry.id, entry);
+  for (const entry of apiEntries) {
+    if (entry.id && !apiById.has(entry.id)) apiById.set(entry.id, entry);
   }
 
-  let seq = 0;
-  function pushUnique(om: ArticleOmission) {
+  const pageUrls = new Set<string>();
+  const canonicalBase = stripUrlFragment(link?.canonical_url);
+  const rawBase = stripUrlFragment(link?.url);
+  if (canonicalBase) pageUrls.add(canonicalBase);
+  if (rawBase) pageUrls.add(rawBase);
+  const defaultSource = canonicalBase || rawBase;
+
+  function isSpecificAssetUrl(raw?: string): boolean {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) return false;
+    if (isInlineFigureUrl(trimmed)) return true;
+    return !pageUrls.has(stripUrlFragment(trimmed));
+  }
+
+  const reportedRemoteUrls = new Set<string>();
+  const explicitRemoteUrls = new Set<string>();
+
+  function pushById(om: ArticleOmission) {
     if (om.id && byId.has(om.id)) return;
-    if (om.source_url && seenUrls.has(om.source_url) && (om.kind === 'image_failed' || om.kind === 'svg_failed')) return;
     if (om.id) byId.set(om.id, om);
-    if (om.source_url) seenUrls.add(om.source_url);
     out.push(om);
   }
 
+  let seq = 0;
+
+  // Step 1: Explicit Markdown omission blocks (`> [!OMITTED:...]`).
+  // Never collapse distinct omission blocks that share the article page URL.
   function visitBlocks(list: Block[]) {
     for (const block of list) {
       if (block.kind === 'omission') {
-        const matched = block.id ? apiById.get(block.id) : undefined;
-        pushUnique({
+        let matched = block.id ? apiById.get(block.id) : undefined;
+        if (matched && consumedApi.has(matched)) matched = undefined;
+        if (!matched && !block.id) {
+          const blockLabel = (block.label ?? '').trim();
+          matched = apiEntries.find(
+            (entry) =>
+              !consumedApi.has(entry) &&
+              !entry.reason &&
+              entry.kind === block.omissionKind &&
+              (entry.label ?? '').trim() === blockLabel &&
+              (!block.sourceUrl || !entry.source_url || entry.source_url === block.sourceUrl)
+          );
+        }
+        if (matched) consumedApi.add(matched);
+
+        const kind = matched?.kind ?? block.omissionKind;
+        const sourceUrl = block.sourceUrl || matched?.source_url;
+        pushById({
           id: block.id ?? matched?.id ?? `om-md-${++seq}`,
-          kind: matched?.kind ?? block.omissionKind,
+          kind,
           label: block.label || matched?.label,
-          source_url: block.sourceUrl || matched?.source_url,
+          source_url: sourceUrl,
           reason: matched?.reason
         });
+        if (kind === 'image_failed' && sourceUrl && isSpecificAssetUrl(sourceUrl) && !isInlineFigureUrl(sourceUrl)) {
+          explicitRemoteUrls.add(sourceUrl);
+          reportedRemoteUrls.add(sourceUrl);
+        }
       } else if (block.kind === 'quote' || block.kind === 'callout' || block.kind === 'details') {
         visitBlocks(block.blocks);
       } else if (block.kind === 'deflist') {
@@ -394,27 +454,93 @@ export function articleOmissions(
   }
   visitBlocks(parsedBlocks);
 
-  // Merge any backend-provided omission entries not explicitly embedded as blocks (e.g. unbacked images / truncation).
-  for (const entry of link?.omissions ?? []) {
-    pushUnique(entry);
+  // Step 2: Partition remaining backend omissions.
+  // Backend `archived_asset_missing` entries strip `#wzyrm-figure-*` to the page URL, so hold them in a
+  // 1-to-1 reconciliation pool for missing inline figure slots in Step 3.
+  const backendMissingInline: ArticleOmission[] = [];
+  for (const entry of apiEntries) {
+    if (consumedApi.has(entry)) continue;
+    if (entry.reason === 'archived_asset_missing') {
+      backendMissingInline.push(entry);
+      continue;
+    }
+    if (
+      entry.kind === 'image_failed' &&
+      entry.source_url &&
+      isSpecificAssetUrl(entry.source_url) &&
+      explicitRemoteUrls.has(entry.source_url)
+    ) {
+      consumedApi.add(entry);
+      continue;
+    }
+    consumedApi.add(entry);
+    pushById(entry);
+    if (
+      (entry.kind === 'image_failed' || entry.kind === 'svg_failed') &&
+      entry.source_url &&
+      !isInlineFigureUrl(entry.source_url) &&
+      isSpecificAssetUrl(entry.source_url)
+    ) {
+      reportedRemoteUrls.add(entry.source_url);
+    }
   }
 
-  // Detect uncached or runtime-failed images without double-counting backend records or pending requests.
+  // Step 3: Reconcile image slots in parsedBlocks against cached media and runtime failures.
   const media = linkMediaMap(link?.media);
   const hydrated = Boolean(link?.media_hydrated);
+  const consumedInline = new Set<ArticleOmission>();
+
+  function takeBackendInline(url: string): ArticleOmission | undefined {
+    const stripped = stripUrlFragment(url);
+    const preferred = backendMissingInline.find(
+      (entry) =>
+        !consumedInline.has(entry) &&
+        (!entry.source_url || entry.source_url === stripped || (defaultSource !== '' && entry.source_url === defaultSource))
+    );
+    const chosen = preferred ?? backendMissingInline.find((entry) => !consumedInline.has(entry));
+    if (chosen) consumedInline.add(chosen);
+    return chosen;
+  }
+
   for (const url of articleImageUrls(parsedBlocks)) {
     const inline = isInlineFigureUrl(url);
     const hit = media.get(url);
     const runtimeFailed = Boolean(hit && failedBlobUrls?.has(hit.blob_url));
-    const missingInline = inline && !hit;
+    const missingInline = inline && !hit && link?.status !== 'pending';
     const missingHydratedRemote = !inline && hydrated && !hit;
-    if (runtimeFailed || missingInline || missingHydratedRemote) {
-      pushUnique({
-        id: `om-img-${++seq}`,
-        kind: inline || hit?.mime_type === 'image/svg+xml' ? 'svg_failed' : 'image_failed',
+
+    if (missingInline) {
+      const matched = takeBackendInline(url);
+      pushById({
+        id: matched?.id ?? `om-img-${++seq}`,
+        kind: 'svg_failed',
+        label: matched?.label,
         source_url: url,
-        reason: missingInline ? 'Archived diagram unavailable' : 'Image could not be cached offline'
+        reason: matched?.reason || 'archived_asset_missing'
       });
+    } else if (inline && runtimeFailed) {
+      pushById({
+        id: `om-img-${++seq}`,
+        kind: 'svg_failed',
+        source_url: url,
+        reason: 'archived_asset_missing'
+      });
+    } else if (!inline && (runtimeFailed || missingHydratedRemote)) {
+      if (reportedRemoteUrls.has(url)) continue;
+      reportedRemoteUrls.add(url);
+      pushById({
+        id: `om-img-${++seq}`,
+        kind: hit?.mime_type === 'image/svg+xml' ? 'svg_failed' : 'image_failed',
+        source_url: url,
+        reason: 'remote_image_unavailable'
+      });
+    }
+  }
+
+  // Step 4: Preserve any unmatched backend `archived_asset_missing` entries so nothing is silently dropped.
+  for (const entry of backendMissingInline) {
+    if (!consumedInline.has(entry)) {
+      pushById(entry);
     }
   }
 
@@ -456,6 +582,26 @@ export function omissionKindReason(kind: ArticleOmissionKind): string {
     case 'image_failed': return 'Image wasn’t archived offline';
     case 'truncated': return 'Archive reached the offline size limit — full text continues on source';
   }
+}
+
+const OMISSION_REASON_COPY: Record<string, string> = {
+  archived_asset_missing: 'Archived diagram unavailable offline',
+  remote_image_unavailable: 'Image wasn’t archived offline',
+  svg_compile_failed: 'Diagram couldn’t be archived offline',
+  svg_unsafe: 'Diagram wasn’t archived offline',
+  size_limit: 'Archive reached the offline size limit — full text continues on source'
+};
+
+export function formatOmissionReason(kind: ArticleOmissionKind, reason?: string): string {
+  const trimmed = reason?.trim() ?? '';
+  if (!trimmed) return omissionKindReason(kind);
+  const mapped = OMISSION_REASON_COPY[trimmed.toLowerCase()];
+  if (mapped) return mapped;
+  // Never surface raw machine snake_case codes directly in the UI.
+  if (/^[a-z0-9]+(?:_[a-z0-9]+)+$/i.test(trimmed)) {
+    return omissionKindReason(kind);
+  }
+  return trimmed;
 }
 
 export function summarizeArticleOmissions(omissions: ArticleOmission[]): string {

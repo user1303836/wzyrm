@@ -6,11 +6,12 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { resolveAssetUrl } from '../lib/api';
   import {
+    cleanExternalFigureUrl,
+    formatOmissionReason,
     isInlineFigureUrl,
     isMeaningfulFigureCaption,
     linkMediaMap,
     mediaNeedsMat,
-    omissionKindReason,
     omissionKindTitle,
     shouldShowAltAsCaption
   } from '../lib/article';
@@ -135,7 +136,8 @@
     const hit = mediaByUrl?.get(target) ?? mediaByUrl?.get(found.href);
     const failed = Boolean(hit && failedMedia.has(hit.blob_url));
     if (!inline && !mediaHydrated && !failed) return undefined;
-    const href = safeExternalLink(found.href) ? found.href : safeArticleHref;
+    const cleaned = cleanExternalFigureUrl(found.href, safeArticleHref);
+    const href = cleaned && safeExternalLink(cleaned) ? cleaned : safeArticleHref;
     return { node: found, isInline: inline, href };
   }
 
@@ -233,7 +235,7 @@
       <Icon name={omissionIcon(kind)} size={14} class="omission-icon" />
       <div class="omission-copy">
         <span class="omission-title">{label || omissionKindTitle(kind)}</span>
-        <span class="omission-reason">{reason || omissionKindReason(kind)}</span>
+        <span class="omission-reason">{formatOmissionReason(kind, reason)}</span>
       </div>
     </div>
     <div class="omission-actions">
@@ -311,7 +313,7 @@
           class:has-mat={needsMat}
           data-article-figure-inline
           aria-label={isMeaningfulFigureCaption(node.value) ? `Inspect ${node.value}` : 'Inspect image'}
-          onclick={() => { zoomed = { media: cached, alt: node.value, sourceUrl: node.href }; }}
+          onclick={() => { zoomed = { media: cached, alt: node.value, sourceUrl: cleanExternalFigureUrl(node.href, safeArticleHref) }; }}
         >
           <img
             src={resolveAssetUrl(cached.blob_url)}
@@ -326,9 +328,14 @@
           />
         </button>
       {:else}
-        <a class="figure" href={node.href} target="_blank" rel="noopener noreferrer">
-          <Icon name="image" size={14} />{node.value || 'View image'}
-        </a>
+        {@const cleanInlineHref = cleanExternalFigureUrl(node.href, safeArticleHref)}
+        {#if cleanInlineHref && safeExternalLink(cleanInlineHref)}
+          <a class="figure" href={cleanInlineHref} target="_blank" rel="noopener noreferrer">
+            <Icon name="image" size={14} />{node.value || 'View image'}
+          </a>
+        {:else}
+          <span class="figure"><Icon name="image" size={14} />{node.value || 'Image unavailable'}</span>
+        {/if}
       {/if}
     {:else if node.kind === 'link' || node.kind === 'url'}
       {@const href = node.kind === 'link' ? node.href : node.value}
@@ -376,7 +383,7 @@
           class:has-mat={needsMat}
           class:is-svg-unknown-size={fig.media.mime_type === 'image/svg+xml' && !hasDims}
           aria-label={isMeaningfulFigureCaption(fig.node.value) ? `Inspect ${fig.node.value}` : 'Inspect figure'}
-          onclick={() => { zoomed = { media: fig.media, alt: fig.node.value, sourceUrl: fig.node.href }; }}
+          onclick={() => { zoomed = { media: fig.media, alt: fig.node.value, sourceUrl: cleanExternalFigureUrl(fig.node.href, safeArticleHref) }; }}
         >
           <img
             src={resolveAssetUrl(fig.media.blob_url)}
@@ -398,19 +405,25 @@
       {@render omissionStrip(
         missingFig.isInline ? 'svg_failed' : 'image_failed',
         isMeaningfulFigureCaption(missingFig.node.value) ? missingFig.node.value.trim() : '',
-        missingFig.isInline ? 'Archived diagram unavailable offline' : 'Image wasn’t archived offline',
+        formatOmissionReason(
+          missingFig.isInline ? 'svg_failed' : 'image_failed',
+          missingFig.isInline ? 'archived_asset_missing' : 'remote_image_unavailable'
+        ),
         missingFig.href,
         missingFig.isInline
       )}
     {:else if block.kind === 'omission'}
       {@const matched = block.id ? omissionsById.get(block.id) : undefined}
-      {@const targetHref = (block.sourceUrl && safeExternalLink(block.sourceUrl) ? block.sourceUrl : '') || (matched?.source_url && safeExternalLink(matched.source_url) ? matched.source_url : '') || safeArticleHref}
+      {@const kind = matched?.kind ?? block.omissionKind}
+      {@const rawTarget = (block.sourceUrl && safeExternalLink(block.sourceUrl) ? block.sourceUrl : '') || (matched?.source_url && safeExternalLink(matched.source_url) ? matched.source_url : '') || safeArticleHref}
+      {@const cleanHref = cleanExternalFigureUrl(rawTarget, safeArticleHref)}
+      {@const targetHref = cleanHref && safeExternalLink(cleanHref) ? cleanHref : safeArticleHref}
       {@render omissionStrip(
-        matched?.kind ?? block.omissionKind,
+        kind,
         block.label || matched?.label || '',
-        matched?.reason || omissionKindReason(matched?.kind ?? block.omissionKind),
+        formatOmissionReason(kind, matched?.reason),
         targetHref,
-        block.omissionKind === 'svg_failed' && isInlineFigureUrl(targetHref)
+        matched?.reason === 'archived_asset_missing' || (kind === 'svg_failed' && isInlineFigureUrl(rawTarget))
       )}
     {:else if block.kind === 'table'}
       <div class="article-table-wrap" data-article-table-scroll>
