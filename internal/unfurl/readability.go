@@ -611,6 +611,7 @@ type articleWriter struct {
 	leading            bool
 	heading            bool
 	listItem           bool
+	inInline           bool
 	inCaption          bool
 	inTableCell        bool
 	inFootnoteSection  bool
@@ -622,6 +623,7 @@ func (w *articleWriter) sub() articleWriter {
 	return articleWriter{
 		base:              w.base,
 		state:             w.state,
+		inInline:          w.inInline,
 		inCaption:         w.inCaption,
 		inTableCell:       w.inTableCell,
 		inFootnoteSection: w.inFootnoteSection,
@@ -666,6 +668,14 @@ func escapeAuthoredOmissionDirectives(s string) string {
 	return omittedDirectiveAnyRe.ReplaceAllStringFunc(s, func(match string) string {
 		return `\` + match
 	})
+}
+
+func escapeAuthoredBlockProse(s string) string {
+	md := escapeAuthoredOmissionDirectives(s)
+	if strings.HasPrefix(md, ">") {
+		md = `\` + md
+	}
+	return md
 }
 
 func (w *articleWriter) escapeSplitOmissionBoundary(next string) {
@@ -753,7 +763,13 @@ func (w *articleWriter) render(n *html.Node) {
 		}
 		if s := strings.Join(strings.Fields(n.Data), " "); s != "" {
 			w.escapeSplitOmissionBoundary(s)
-			w.write(escapeAuthoredOmissionDirectives(s), s)
+			md := escapeAuthoredOmissionDirectives(s)
+			if !w.inInline && !w.heading && !w.inCaption && !w.inTableCell && !w.listItem &&
+				(w.md.Len() == 0 || strings.HasSuffix(w.sep, "\n")) &&
+				strings.HasPrefix(md, ">") {
+				md = `\` + md
+			}
+			w.write(md, s)
 		}
 		if unicode.IsSpace(last) {
 			w.space()
@@ -948,6 +964,7 @@ func (w *articleWriter) render(n *html.Node) {
 func (w *articleWriter) inline(n *html.Node) {
 	inner := w.sub()
 	inner.heading = w.heading
+	inner.inInline = true
 	inner.children(n)
 	if inner.leading {
 		w.space()
@@ -1293,7 +1310,11 @@ func (w *articleWriter) renderCanvas(n *html.Node) {
 	fallback := strings.Join(strings.Fields(collectPlainNodeText(n)), " ")
 	w.emitOmission("canvas", label, "")
 	if fallback != "" && !genericJSOnlyRe.MatchString(fallback) && !loadingOnlyRe.MatchString(fallback) {
-		w.block(escapeAuthoredOmissionDirectives(fallback), fallback)
+		mdFallback := escapeAuthoredBlockProse(fallback)
+		if w.inTableCell {
+			mdFallback = escapeAuthoredOmissionDirectives(fallback)
+		}
+		w.block(mdFallback, fallback)
 	}
 }
 
@@ -1426,7 +1447,11 @@ func (w *articleWriter) renderNoscript(n *html.Node) {
 		}
 	}
 	if cleaned != "" {
-		w.block(escapeAuthoredOmissionDirectives(cleaned), cleaned)
+		mdCleaned := escapeAuthoredBlockProse(cleaned)
+		if w.inTableCell {
+			mdCleaned = escapeAuthoredOmissionDirectives(cleaned)
+		}
+		w.block(mdCleaned, cleaned)
 	}
 }
 
@@ -1568,7 +1593,11 @@ func (w *articleWriter) renderChartMountOmission(n *html.Node) {
 		w.emitOmission("interactive_chart", label, "")
 	}
 	for _, prose := range fallbackProse {
-		w.block(escapeAuthoredOmissionDirectives(prose), prose)
+		mdProse := escapeAuthoredBlockProse(prose)
+		if w.inTableCell {
+			mdProse = escapeAuthoredOmissionDirectives(prose)
+		}
+		w.block(mdProse, prose)
 	}
 }
 
@@ -1726,6 +1755,7 @@ func (w *articleWriter) renderDefinitionList(n *html.Node) {
 		switch c.Data {
 		case "dt":
 			inner := w.sub()
+			inner.inInline = true
 			inner.children(c)
 			m := strings.Join(strings.Fields(inner.md.String()), " ")
 			p := strings.Join(strings.Fields(inner.plain.String()), " ")
@@ -1739,6 +1769,7 @@ func (w *articleWriter) renderDefinitionList(n *html.Node) {
 			}
 		case "dd":
 			inner := w.sub()
+			inner.inInline = true
 			inner.children(c)
 			m := strings.TrimSpace(inner.md.String())
 			p := strings.TrimSpace(inner.plain.String())
@@ -1797,6 +1828,7 @@ func (w *articleWriter) renderLegend(n *html.Node) {
 			continue
 		}
 		inner := w.sub()
+		inner.inInline = true
 		inner.children(c)
 		m := strings.Join(strings.Fields(inner.md.String()), " ")
 		p := strings.Join(strings.Fields(inner.plain.String()), " ")

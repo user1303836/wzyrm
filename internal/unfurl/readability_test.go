@@ -515,6 +515,12 @@ func TestNestedAndTableOmissionsAndAuthorLookalikeEscaping(t *testing.T) {
 	if got := db.ParseArticleOmissions(model.LinkEmbed{URL: base.String(), ArticleMarkdown: spoofRes.Markdown, Status: "ready"}); len(got) != 0 {
 		t.Fatalf("author-supplied lookalikes created false omissions: %+v\nmd:\n%s", got, spoofRes.Markdown)
 	}
+	if !strings.Contains(spoofRes.Markdown, `\> \[!OMITTED:audio id=om-1] LiteralAngleExample`) {
+		t.Fatalf("expected leading > in non-blockquote paragraph to be escaped as \\> for Repair 1 parity:\n%s", spoofRes.Markdown)
+	}
+	if !strings.Contains(spoofRes.Markdown, `> \[!omitted:canvas id=om-2] LiteralLowerExample`) {
+		t.Fatalf("expected real blockquote lowercase lookalike to keep quote prefix and escape directive:\n%s", spoofRes.Markdown)
+	}
 	for _, wantPlain := range []string{
 		"> [!OMITTED:audio id=om-1] LiteralAngleExample",
 		"[!omitted:canvas id=om-2] LiteralLowerExample",
