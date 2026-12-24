@@ -722,7 +722,7 @@
             </div>
             {#if content}
               <div class:embed-body={!arenaFile} class:mt-2={!!arenaFile}>
-                <RichText body={paper ? content.blocks.slice(1) : content.blocks} itemId={item.id} article="inline" media={lk.media} />
+                <RichText body={paper ? content.blocks.slice(1) : content.blocks} itemId={item.id} article="inline" media={lk.media} mediaHydrated={Boolean(lk.media_hydrated)} articleUrl={lk.canonical_url || lk.url} omissions={lk.omissions} />
               </div>
             {/if}
           </div>

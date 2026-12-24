@@ -1762,6 +1762,13 @@ export async function cacheLinkMedia(linkId: string): Promise<{ link: LinkEmbed;
   );
 }
 
+export async function refreshLinkArticle(linkId: string): Promise<{ link: LinkEmbed; item: Item }> {
+  return reqJSON<{ link: LinkEmbed; item: Item }>(
+    `/api/v1/links/${encodeURIComponent(linkId)}/refresh`,
+    { method: 'POST' }
+  );
+}
+
 export interface TakeAttachment {
   id: string;
   item_id: string;

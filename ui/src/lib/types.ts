@@ -108,6 +108,24 @@ export interface LinkMedia {
   transparent?: boolean;
 }
 
+export type ArticleOmissionKind =
+  | 'canvas'
+  | 'interactive_chart'
+  | 'embed'
+  | 'video'
+  | 'audio'
+  | 'svg_failed'
+  | 'image_failed'
+  | 'truncated';
+
+export interface ArticleOmission {
+  id: string;
+  kind: ArticleOmissionKind;
+  label?: string;
+  source_url?: string;
+  reason?: string;
+}
+
 export interface LinkEmbed {
   id: string;
   item_id: string;
@@ -123,6 +141,7 @@ export interface LinkEmbed {
   article_text?: string;
   media?: LinkMedia[];
   media_hydrated?: boolean;
+  omissions?: ArticleOmission[];
   status: 'pending' | 'ready' | 'failed';
   created_at: string;
 }

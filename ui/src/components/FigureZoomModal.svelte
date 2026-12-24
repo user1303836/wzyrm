@@ -1,6 +1,6 @@
 <script lang="ts">
   import { resolveAssetUrl } from '../lib/api';
-  import { isMeaningfulFigureCaption } from '../lib/article';
+  import { isMeaningfulFigureCaption, mediaNeedsMat } from '../lib/article';
   import { safeExternalLink } from '../lib/externalLink';
   import { escape, showDialog } from '../lib/focus';
   import type { LinkMedia } from '../lib/types';
@@ -21,16 +21,31 @@
   let actualSize = $state(false);
   let naturalWidth = $state(0);
   let naturalHeight = $state(0);
+  let matOverride = $state<'light' | 'dark' | null>(null);
 
   const src = $derived(resolveAssetUrl(media.blob_url));
-  const needsMat = $derived(Boolean(media.transparent || media.mime_type === 'image/svg+xml'));
+  const isSvg = $derived(media.mime_type === 'image/svg+xml');
+  const canToggleMat = $derived(Boolean(isSvg || media.transparent));
+  const activeMat = $derived<'light' | 'dark' | 'none'>(
+    matOverride ?? (mediaNeedsMat(media) ? 'light' : 'none')
+  );
   const title = $derived(isMeaningfulFigureCaption(alt) ? alt.trim() : 'Figure');
   const dims = $derived.by(() => {
     const w = media.width || naturalWidth;
     const h = media.height || naturalHeight;
     return w > 0 && h > 0 ? `${w} × ${h}` : '';
   });
+  const svgZoomStyle = $derived.by(() => {
+    if (!actualSize || !isSvg) return undefined;
+    const baseW = media.width || naturalWidth || 720;
+    const targetW = Math.min(1800, Math.max(baseW, Math.round(baseW * 1.75)));
+    return `width: ${targetW}px; height: auto;`;
+  });
   const safeSource = $derived(sourceUrl && safeExternalLink(sourceUrl) ? sourceUrl : '');
+
+  function toggleMat() {
+    matOverride = activeMat === 'dark' ? 'light' : 'dark';
+  }
 </script>
 
 <dialog
@@ -53,15 +68,27 @@
         {/if}
       </div>
       <div class="actions">
+        {#if canToggleMat}
+          <button
+            type="button"
+            class="action-btn"
+            aria-pressed={activeMat === 'dark'}
+            onclick={toggleMat}
+            title={activeMat === 'dark' ? 'Switch backing to light mat' : 'Switch backing to dark mat'}
+          >
+            <Icon name={activeMat === 'dark' ? 'sun' : 'moon'} size={13} />
+            <span>{activeMat === 'dark' ? 'Light mat' : 'Dark mat'}</span>
+          </button>
+        {/if}
         <button
           type="button"
           class="action-btn"
           aria-pressed={actualSize}
           onclick={() => { actualSize = !actualSize; }}
-          title={actualSize ? 'Fit to window' : 'View actual size'}
+          title={actualSize ? 'Fit to window' : isSvg ? 'Zoom vector diagram' : 'View actual size'}
         >
           <Icon name={actualSize ? 'zoom-out' : 'zoom-in'} size={13} />
-          <span>{actualSize ? 'Fit' : '100%'}</span>
+          <span>{actualSize ? 'Fit' : isSvg ? 'Zoom' : '100%'}</span>
         </button>
         {#if safeSource}
           <a
@@ -91,14 +118,16 @@
       <button
         type="button"
         class="stage-frame"
-        class:has-mat={needsMat}
+        class:has-mat={activeMat === 'light'}
+        class:has-dark-mat={activeMat === 'dark'}
         class:actual={actualSize}
         onclick={() => { actualSize = !actualSize; }}
-        aria-label={actualSize ? 'Fit image to window' : 'Zoom image to actual size'}
+        aria-label={actualSize ? 'Fit image to window' : 'Zoom image'}
       >
         <img
           {src}
           alt={alt || ''}
+          style={svgZoomStyle}
           draggable="false"
           onload={(e) => {
             const el = e.currentTarget as HTMLImageElement;
@@ -236,6 +265,10 @@
   }
   .stage-frame.has-mat {
     background: var(--figure-mat);
+    padding: 14px;
+  }
+  .stage-frame.has-dark-mat {
+    background: var(--bg-media);
     padding: 14px;
   }
   .stage-frame img {

@@ -477,6 +477,8 @@ function noteTitle(body: string) {
   function label(nodes: Inline[]): string {
     return nodes.map(node => {
       if (node.kind === 'spoiler') return 'Spoiler';
+      if (node.kind === 'break') return ' ';
+      if (node.kind === 'footnoteRef') return `[${node.label}]`;
       if ('children' in node) return label(node.children);
       return (node.kind === 'tag' || node.kind === 'channel' ? '#' : '') + node.value;
     }).join('');
@@ -488,7 +490,17 @@ function noteTitle(body: string) {
     const language = languageLabel(block.language);
     return language ? language + ' code' : 'Code';
   }
-  if (!block || block.kind === 'rule') return first;
+  if (!block || block.kind === 'rule' || block.kind === 'omission') return first;
+  if (block.kind === 'math') return block.value.replace(/\s+/g, ' ');
+  if (block.kind === 'table') return block.header.map(cell => label(cell)).join(' ').replace(/\s+/g, ' ');
+  if (block.kind === 'callout') {
+    if (block.title) return block.title;
+    const inner = block.blocks[0];
+    return inner && 'children' in inner ? label(inner.children).replace(/\s+/g, ' ') : first;
+  }
+  if (block.kind === 'details') return label(block.summary).replace(/\s+/g, ' ');
+  if (block.kind === 'deflist') return label(block.items[0]?.term ?? []).replace(/\s+/g, ' ');
+  if (block.kind === 'footnotes') return first;
   return label(block.kind === 'list' ? block.items[0].children : block.children).replace(/\s+/g, ' ');
 }
 
@@ -616,6 +628,37 @@ export function verifyPassageInText(text: string, match: MatchContext): PassageV
   return ranges.length ? { status: 'verified', excerpt, ranges } : { status: 'missing' };
 }
 
+function openAncestorDetails(node: Node | null | undefined) {
+  let cur: Element | null = node && node.nodeType === 1 ? (node as Element) : node?.parentElement ?? null;
+  while (cur) {
+    if (cur.tagName === 'DETAILS' && !(cur as HTMLDetailsElement).open) {
+      (cur as HTMLDetailsElement).open = true;
+    }
+    cur = cur.parentElement;
+  }
+}
+
+export function revealHighlightedRange(range: Range, scroller?: HTMLElement) {
+  openAncestorDetails(range.startContainer);
+  openAncestorDetails(range.endContainer);
+  if (typeof range.getBoundingClientRect !== 'function') return;
+  const hScroll = range.startContainer.parentElement?.closest?.('pre, [data-article-table-scroll]') as HTMLElement | null | undefined;
+  if (hScroll && hScroll.scrollWidth > hScroll.clientWidth) {
+    const bounds = range.getBoundingClientRect();
+    const viewport = hScroll.getBoundingClientRect();
+    if (bounds.left < viewport.left || bounds.right > viewport.right) {
+      hScroll.scrollLeft += bounds.left - viewport.left - Math.max(0, (viewport.width - bounds.width) / 2);
+    }
+  }
+  if (scroller) {
+    const bounds = range.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    if (bounds.top < viewport.top || bounds.bottom > viewport.bottom) {
+      scroller.scrollTop += bounds.top - viewport.top - Math.max(12, (viewport.height - bounds.height) / 2);
+    }
+  }
+}
+
 export function highlightPassageChecked(
   root: HTMLElement,
   match: MatchContext,
@@ -633,32 +676,18 @@ export function highlightPassageChecked(
   }
   if (!ranges.length) return { status: 'missing' };
   const range = ranges[0];
-  if (CSS.highlights && typeof Highlight !== 'undefined') {
+  if (typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight !== 'undefined') {
     CSS.highlights.set(name, new Highlight(...ranges));
   } else {
     const selection = window.getSelection();
     selection?.removeAllRanges();
     selection?.addRange(range);
   }
-  const code = range.startContainer.parentElement?.closest('pre');
-  if (code && code.scrollWidth > code.clientWidth) {
-    const bounds = range.getBoundingClientRect();
-    const viewport = code.getBoundingClientRect();
-    if (bounds.left < viewport.left || bounds.right > viewport.right) {
-      code.scrollLeft += bounds.left - viewport.left - Math.max(0, (viewport.width - bounds.width) / 2);
-    }
-  }
-  if (scroller) {
-    const bounds = range.getBoundingClientRect();
-    const viewport = scroller.getBoundingClientRect();
-    if (bounds.top < viewport.top || bounds.bottom > viewport.bottom) {
-      scroller.scrollTop += bounds.top - viewport.top - (viewport.height - bounds.height) / 2;
-    }
-  }
+  revealHighlightedRange(range, scroller);
   return {
     status: 'verified',
     clear: () => {
-      CSS.highlights?.delete(name);
+      if (typeof CSS !== 'undefined') CSS.highlights?.delete(name);
       const selection = window.getSelection();
       if (selection?.rangeCount && selection.getRangeAt(0) === range) selection.removeAllRanges();
     }

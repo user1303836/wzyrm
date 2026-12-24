@@ -1,21 +1,58 @@
+<script module lang="ts">
+  let nextFootnoteScope = 0;
+</script>
+
 <script lang="ts">
   import { SvelteSet } from 'svelte/reactivity';
   import { resolveAssetUrl } from '../lib/api';
-  import { isMeaningfulFigureCaption, linkMediaMap } from '../lib/article';
+  import {
+    isInlineFigureUrl,
+    isMeaningfulFigureCaption,
+    linkMediaMap,
+    mediaNeedsMat,
+    omissionKindReason,
+    omissionKindTitle,
+    shouldShowAltAsCaption
+  } from '../lib/article';
+  import { copyTextWithFallback } from '../lib/assetActions';
   import { channelLabel } from '../lib/channels';
-  import { parseMarkdown, type Block, type Inline } from '../lib/markdown';
-  import type { LinkMedia } from '../lib/types';
+  import { safeExternalLink } from '../lib/externalLink';
+  import { parseMarkdown, type Block, type CalloutTone, type Inline } from '../lib/markdown';
+  import { parseTeXToMathML } from '../lib/math';
+  import type { ArticleOmission, ArticleOmissionKind, LinkMedia } from '../lib/types';
   import CodeBlock from './CodeBlock.svelte';
   import FigureZoomModal from './FigureZoomModal.svelte';
-  import Icon from './Icon.svelte';
+  import Icon, { type IconName } from './Icon.svelte';
+  import MathNode from './MathNode.svelte';
+  import MermaidBlock from './MermaidBlock.svelte';
   import TagLabel from './TagLabel.svelte';
 
-  let { body, itemId, compact = false, article, media, onClickTag, onJumpChannel }: {
+  let {
+    body,
+    itemId,
+    compact = false,
+    article,
+    media,
+    mediaHydrated = false,
+    articleUrl = '',
+    omissions,
+    preferSourceBlocks = false,
+    onFailedMediaChange,
+    onRefreshArticle,
+    onClickTag,
+    onJumpChannel
+  }: {
     body: string | Block[];
     itemId?: string;
     compact?: boolean;
     article?: 'inline' | 'reader' | 'preview';
     media?: LinkMedia[];
+    mediaHydrated?: boolean;
+    articleUrl?: string;
+    omissions?: ArticleOmission[];
+    preferSourceBlocks?: boolean;
+    onFailedMediaChange?: (failed: ReadonlySet<string>) => void;
+    onRefreshArticle?: () => void;
     onClickTag?: (name: string) => void;
     onJumpChannel?: (slug: string) => void;
   } = $props();
@@ -25,10 +62,36 @@
   const failedMedia = new SvelteSet<string>();
   const canRenderFigures = $derived(!compact && (article === 'reader' || article === 'inline'));
   const mediaByUrl = $derived(canRenderFigures && media?.length ? linkMediaMap(media) : null);
+  const omissionsById = $derived.by(() => {
+    const map = new Map<string, ArticleOmission>();
+    for (const entry of omissions ?? []) {
+      if (entry.id) map.set(entry.id, entry);
+    }
+    return map;
+  });
+  const safeArticleHref = $derived(articleUrl && safeExternalLink(articleUrl) ? articleUrl : '');
+  const fnScope = `wzyrm-fn-${++nextFootnoteScope}`;
 
+  let rootEl = $state<HTMLElement>();
   let zoomed = $state<{ media: LinkMedia; alt: string; sourceUrl: string } | null>(null);
+  let copiedMath = $state<string | null>(null);
+  let copyTimer: ReturnType<typeof setTimeout>;
+
+  $effect(() => {
+    void media;
+    failedMedia.clear();
+    onFailedMediaChange?.(failedMedia);
+  });
+
+  $effect(() => () => clearTimeout(copyTimer));
 
   type ImageInline = Extract<Inline, { kind: 'image' }>;
+
+  function recordFailedMedia(blobUrl: string) {
+    if (failedMedia.has(blobUrl)) return;
+    failedMedia.add(blobUrl);
+    onFailedMediaChange?.(new Set(failedMedia));
+  }
 
   function cachedFigure(node: ImageInline): LinkMedia | undefined {
     if (!mediaByUrl) return undefined;
@@ -38,8 +101,8 @@
     return hit;
   }
 
-  function standaloneFigure(block: Block): { node: ImageInline; media: LinkMedia } | undefined {
-    if (!mediaByUrl || block.kind !== 'paragraph') return undefined;
+  function standaloneImageNode(block: Block): ImageInline | undefined {
+    if (block.kind !== 'paragraph') return undefined;
     let found: ImageInline | undefined;
     for (const child of block.children) {
       if (child.kind === 'image') {
@@ -51,23 +114,180 @@
         return undefined;
       }
     }
+    return found;
+  }
+
+  function standaloneFigure(block: Block): { node: ImageInline; media: LinkMedia } | undefined {
+    if (!mediaByUrl) return undefined;
+    const found = standaloneImageNode(block);
     if (!found) return undefined;
     const hit = cachedFigure(found);
     return hit ? { node: found, media: hit } : undefined;
+  }
+
+  function standaloneMissingFigure(block: Block): { node: ImageInline; isInline: boolean; href: string } | undefined {
+    if (!canRenderFigures) return undefined;
+    const found = standaloneImageNode(block);
+    if (!found) return undefined;
+    if (cachedFigure(found)) return undefined;
+    const target = found.src ?? found.href;
+    const inline = isInlineFigureUrl(target);
+    const hit = mediaByUrl?.get(target) ?? mediaByUrl?.get(found.href);
+    const failed = Boolean(hit && failedMedia.has(hit.blob_url));
+    if (!inline && !mediaHydrated && !failed) return undefined;
+    const href = safeExternalLink(found.href) ? found.href : safeArticleHref;
+    return { node: found, isInline: inline, href };
+  }
+
+  function figureImgStyle(entry: LinkMedia): string | undefined {
+    if (entry.width && entry.height && entry.width > 0 && entry.height > 0) {
+      return `width: min(100%, ${entry.width}px); aspect-ratio: ${entry.width} / ${entry.height};`;
+    }
+    return undefined;
   }
 
   function isItalicCaptionBlock(block?: Block): boolean {
     if (!block || block.kind !== 'paragraph' || block.children.length !== 1) return false;
     return block.children[0].kind === 'em';
   }
+
+  function calloutLabel(tone: CalloutTone): string {
+    switch (tone) {
+      case 'tip': return 'Tip';
+      case 'important': return 'Important';
+      case 'warning': return 'Warning';
+      case 'caution': return 'Caution';
+      default: return 'Note';
+    }
+  }
+
+  function calloutIcon(tone: CalloutTone): IconName {
+    return tone === 'warning' || tone === 'caution' || tone === 'important' ? 'alert-circle' : 'info';
+  }
+
+  function omissionIcon(kind: ArticleOmissionKind): IconName {
+    switch (kind) {
+      case 'video': return 'video';
+      case 'audio': return 'waveform';
+      case 'image_failed':
+      case 'svg_failed': return 'image';
+      case 'truncated': return 'file-text';
+      default: return 'app-window';
+    }
+  }
+
+  function scrollToElement(id: string) {
+    const target = rootEl?.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
+    target?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  function isMathFence(block: Extract<Block, { kind: 'fence' }>): boolean {
+    return !compact && Boolean(article && article !== 'preview') && /^(?:math|latex|tex)$/i.test(block.language);
+  }
+
+  function isMermaidFence(block: Extract<Block, { kind: 'fence' }>): boolean {
+    return !compact && Boolean(article && article !== 'preview') && block.language.toLowerCase() === 'mermaid';
+  }
+
+  async function copyMath(event: MouseEvent, tex: string) {
+    event.stopPropagation();
+    const ok = await copyTextWithFallback(tex, itemId);
+    copiedMath = ok ? tex : null;
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { copiedMath = null; }, 1200);
+  }
 </script>
+
+{#snippet mathBlockView(tex: string)}
+  {@const parsed = !preferSourceBlocks ? parseTeXToMathML(tex) : null}
+  <div class="article-math-block" data-article-math>
+    {#if parsed}
+      <div class="article-math-scroll">
+        <math display="block">
+          {#each parsed as node}
+            <MathNode {node} />
+          {/each}
+        </math>
+      </div>
+      {#if !compact}
+        <button
+          type="button"
+          class="math-copy-btn"
+          data-search-ignore
+          aria-label="Copy TeX equation"
+          onclick={(e) => copyMath(e, tex)}
+        >
+          <Icon name={copiedMath === tex ? 'check' : 'copy'} size={12} />
+          <span>{copiedMath === tex ? 'Copied' : 'TeX'}</span>
+        </button>
+      {/if}
+    {:else}
+      <CodeBlock code={tex} language="tex" {itemId} compact={compact || article === 'preview'} />
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet omissionStrip(kind: ArticleOmissionKind, label: string, reason: string, href: string, showRefresh = false)}
+  <aside class="article-omission" data-article-omission={kind} data-search-ignore>
+    <div class="omission-main">
+      <Icon name={omissionIcon(kind)} size={14} class="omission-icon" />
+      <div class="omission-copy">
+        <span class="omission-title">{label || omissionKindTitle(kind)}</span>
+        <span class="omission-reason">{reason || omissionKindReason(kind)}</span>
+      </div>
+    </div>
+    <div class="omission-actions">
+      {#if showRefresh && onRefreshArticle}
+        <button type="button" class="omission-action-btn" onclick={onRefreshArticle}>
+          <Icon name="refresh" size={12} />
+          <span>Re-archive</span>
+        </button>
+      {/if}
+      {#if href}
+        <a class="omission-link" {href} target="_blank" rel="noopener noreferrer">
+          <span>Open original</span>
+          <Icon name="external-link" size={12} />
+        </a>
+      {/if}
+    </div>
+  </aside>
+{/snippet}
 
 {#snippet inline(nodes: Inline[], interactive: boolean)}
   {#each nodes as node}
     {#if node.kind === 'text'}
       {node.value}
+    {:else if node.kind === 'break'}
+      <br />
     {:else if node.kind === 'code'}
       <code>{node.value}</code>
+    {:else if node.kind === 'math'}
+      {@const parsed = !preferSourceBlocks && !compact ? parseTeXToMathML(node.value) : null}
+      {#if parsed}
+        <span class="article-math-inline" data-article-math-inline>
+          <math display="inline">
+            {#each parsed as m}
+              <MathNode node={m} />
+            {/each}
+          </math>
+        </span>
+      {:else}
+        <code class="math-inline-source">{node.value}</code>
+      {/if}
+    {:else if node.kind === 'footnoteRef'}
+      {#if interactive}
+        <sup class="footnote-ref" id={`${fnScope}-ref-${node.id}`}>
+          <button
+            type="button"
+            aria-label={`Footnote ${node.label}`}
+            onclick={() => scrollToElement(`${fnScope}-def-${node.id}`)}
+          >
+            {node.label}
+          </button>
+        </sup>
+      {:else}
+        <sup class="footnote-ref">{node.label}</sup>
+      {/if}
     {:else if node.kind === 'tag'}
       {#if interactive && onClickTag}
         <button type="button" class="mention" onclick={() => onClickTag?.(node.value)}><TagLabel name={node.value} /></button>
@@ -84,7 +304,7 @@
     {:else if node.kind === 'image'}
       {@const cached = cachedFigure(node)}
       {#if cached}
-        {@const needsMat = Boolean(cached.transparent || cached.mime_type === 'image/svg+xml')}
+        {@const needsMat = mediaNeedsMat(cached)}
         <button
           type="button"
           class="inline-figure-frame"
@@ -98,10 +318,11 @@
             alt={node.value || ''}
             width={cached.width || undefined}
             height={cached.height || undefined}
+            style={figureImgStyle(cached)}
             loading="lazy"
             decoding="async"
             draggable="false"
-            onerror={() => failedMedia.add(cached.blob_url)}
+            onerror={() => recordFailedMedia(cached.blob_url)}
           />
         </button>
       {:else}
@@ -143,15 +364,17 @@
 {#snippet content(parts: Block[])}
   {#each parts as block, idx}
     {@const fig = standaloneFigure(block)}
+    {@const missingFig = !fig ? standaloneMissingFigure(block) : undefined}
     {#if fig}
-      {@const needsMat = Boolean(fig.media.transparent || fig.media.mime_type === 'image/svg+xml')}
-      {@const showCaption = isMeaningfulFigureCaption(fig.node.value) && !isItalicCaptionBlock(parts[idx + 1])}
+      {@const needsMat = mediaNeedsMat(fig.media)}
+      {@const hasDims = Boolean(fig.media.width && fig.media.height)}
+      {@const showCaption = shouldShowAltAsCaption(fig.node.value, isItalicCaptionBlock(parts[idx + 1]))}
       <figure class="article-figure" data-article-figure>
         <button
           type="button"
           class="article-figure-frame"
           class:has-mat={needsMat}
-          class:is-svg={fig.media.mime_type === 'image/svg+xml'}
+          class:is-svg-unknown-size={fig.media.mime_type === 'image/svg+xml' && !hasDims}
           aria-label={isMeaningfulFigureCaption(fig.node.value) ? `Inspect ${fig.node.value}` : 'Inspect figure'}
           onclick={() => { zoomed = { media: fig.media, alt: fig.node.value, sourceUrl: fig.node.href }; }}
         >
@@ -160,20 +383,124 @@
             alt={fig.node.value || ''}
             width={fig.media.width || undefined}
             height={fig.media.height || undefined}
+            style={figureImgStyle(fig.media)}
             loading="lazy"
             decoding="async"
             draggable="false"
-            onerror={() => failedMedia.add(fig.media.blob_url)}
+            onerror={() => recordFailedMedia(fig.media.blob_url)}
           />
         </button>
         {#if showCaption}
           <figcaption class="article-figcaption">{fig.node.value.trim()}</figcaption>
         {/if}
       </figure>
+    {:else if missingFig}
+      {@render omissionStrip(
+        missingFig.isInline ? 'svg_failed' : 'image_failed',
+        isMeaningfulFigureCaption(missingFig.node.value) ? missingFig.node.value.trim() : '',
+        missingFig.isInline ? 'Archived diagram unavailable offline' : 'Image wasn’t archived offline',
+        missingFig.href,
+        missingFig.isInline
+      )}
+    {:else if block.kind === 'omission'}
+      {@const matched = block.id ? omissionsById.get(block.id) : undefined}
+      {@const targetHref = (block.sourceUrl && safeExternalLink(block.sourceUrl) ? block.sourceUrl : '') || (matched?.source_url && safeExternalLink(matched.source_url) ? matched.source_url : '') || safeArticleHref}
+      {@render omissionStrip(
+        matched?.kind ?? block.omissionKind,
+        block.label || matched?.label || '',
+        matched?.reason || omissionKindReason(matched?.kind ?? block.omissionKind),
+        targetHref,
+        block.omissionKind === 'svg_failed' && isInlineFigureUrl(targetHref)
+      )}
+    {:else if block.kind === 'table'}
+      <div class="article-table-wrap" data-article-table-scroll>
+        <table class="article-table">
+          <thead>
+            <tr>
+              {#each block.header as cell, cIdx}
+                <th style:text-align={block.align[cIdx] ?? undefined}>{@render inline(cell, !compact)}</th>
+              {/each}
+            </tr>
+          </thead>
+          {#if block.rows.length}
+            <tbody>
+              {#each block.rows as row}
+                <tr>
+                  {#each row as cell, cIdx}
+                    <td style:text-align={block.align[cIdx] ?? undefined}>{@render inline(cell, !compact)}</td>
+                  {/each}
+                </tr>
+              {/each}
+            </tbody>
+          {/if}
+        </table>
+      </div>
+    {:else if block.kind === 'callout'}
+      <aside class="article-callout" data-callout-tone={block.tone}>
+        <div class="callout-header">
+          <span class="callout-icon" data-search-ignore><Icon name={calloutIcon(block.tone)} size={14} /></span>
+          {#if block.title}
+            <span class="callout-title">{block.title}</span>
+          {:else}
+            <span class="callout-title" data-search-ignore>{calloutLabel(block.tone)}</span>
+          {/if}
+        </div>
+        {#if block.blocks.length}
+          <div class="callout-body">{@render content(block.blocks)}</div>
+        {/if}
+      </aside>
+    {:else if block.kind === 'details'}
+      <details class="article-details">
+        <summary>
+          <span class="details-chevron" data-search-ignore><Icon name="chevron-right" size={13} /></span>
+          <span class="details-summary-text">{@render inline(block.summary, !compact)}</span>
+        </summary>
+        {#if block.blocks.length}
+          <div class="details-body">{@render content(block.blocks)}</div>
+        {/if}
+      </details>
+    {:else if block.kind === 'deflist'}
+      <dl class="article-dl">
+        {#each block.items as item}
+          <dt>{@render inline(item.term, !compact)}</dt>
+          {#each item.definitions as defBlocks}
+            <dd>{@render content(defBlocks)}</dd>
+          {/each}
+        {/each}
+      </dl>
+    {:else if block.kind === 'footnotes'}
+      <section class="article-footnotes" aria-label="Footnotes">
+        <ol>
+          {#each block.items as fn}
+            <li id={`${fnScope}-def-${fn.id}`}>
+              <div class="footnote-body">{@render content(fn.blocks)}</div>
+              {#if !compact}
+                <button
+                  type="button"
+                  class="footnote-back"
+                  data-search-ignore
+                  aria-label={`Back to footnote ${fn.label}`}
+                  onclick={() => scrollToElement(`${fnScope}-ref-${fn.id}`)}
+                >
+                  <Icon name="arrow-up" size={11} />
+                </button>
+              {/if}
+            </li>
+          {/each}
+        </ol>
+      </section>
+    {:else if block.kind === 'math'}
+      {@render mathBlockView(block.value)}
     {:else if block.kind === 'fence'}
-      {#key block.value}
-        <CodeBlock code={block.value} language={block.language} {itemId} compact={compact || article === 'preview'} />
-      {/key}
+      {#if isMathFence(block)}
+        {@render mathBlockView(block.value)}
+      {:else if isMermaidFence(block)}
+        <MermaidBlock code={block.value} {itemId} {compact} preferSource={preferSourceBlocks} />
+      {:else}
+        {#key block.value}
+          <CodeBlock code={block.value} language={block.language} {itemId} compact={compact || article === 'preview'} />
+        {/key}
+      {/if}
     {:else if block.kind === 'heading'}
       <svelte:element this={'h' + block.level} class="heading">{@render inline(block.children, !compact)}</svelte:element>
     {:else if block.kind === 'quote'}
@@ -200,7 +527,7 @@
   {/each}
 {/snippet}
 
-<div data-message-body={!article || undefined} data-article-body={article} class="message-body" class:compact>{@render content(blocks)}</div>
+<div bind:this={rootEl} data-message-body={!article || undefined} data-article-body={article} class="message-body" class:compact>{@render content(blocks)}</div>
 
 {#if zoomed}
   <FigureZoomModal
@@ -221,7 +548,7 @@
     overflow-wrap: anywhere;
     user-select: text;
   }
-  .message-body > :global(* + *), blockquote > :global(* + *) { margin-top: 6px; }
+  .message-body > :global(* + *), blockquote > :global(* + *), .callout-body > :global(* + *), .details-body > :global(* + *) { margin-top: 6px; }
   p, li, .heading { white-space: pre-wrap; }
   strong { font-weight: 600; }
   u { text-underline-offset: 2px; }
@@ -303,6 +630,7 @@
   [data-article-body] li + li, [data-article-body] li > :is(ul, ol) { margin-top: .35em; }
   [data-article-body] blockquote { padding-left: 1em; }
   [data-article-body] a { text-underline-offset: .18em; text-decoration: underline; }
+
   .figure {
     display: inline-flex;
     max-width: 100%;
@@ -356,7 +684,7 @@
   [data-article-body="reader"] .inline-figure-frame img {
     max-height: min(68vh, 620px);
   }
-  .article-figure-frame.is-svg img {
+  .article-figure-frame.is-svg-unknown-size img {
     min-width: min(260px, 100%);
   }
   .article-figcaption {
@@ -368,10 +696,329 @@
     overflow-wrap: anywhere;
   }
   [data-article-body] p:has(> .figure:only-child) + p:has(> em:only-child),
-  [data-article-body] .article-figure + p:has(> em:only-child) {
+  [data-article-body] .article-figure + p:has(> em:only-child),
+  [data-article-body] .article-omission + p:has(> em:only-child) {
     margin-top: .35em;
     color: var(--ink-muted);
     font-size: 12.5px;
     line-height: 1.45;
+  }
+
+  /* GFM Tables */
+  .article-table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    background: var(--bg-canvas);
+  }
+  .article-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+    line-height: 1.45;
+    overflow-wrap: normal;
+  }
+  .article-table th,
+  .article-table td {
+    padding: 8px 12px;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--border-hairline);
+    font-variant-numeric: tabular-nums;
+  }
+  .article-table thead th {
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    font-weight: 500;
+    border-bottom-color: var(--border-subtle);
+    white-space: nowrap;
+  }
+  .article-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .article-table td {
+    color: var(--ink-primary);
+  }
+
+  /* Callouts / Admonitions */
+  .article-callout {
+    padding: 10px 14px;
+    border-radius: var(--radius-card);
+    border-left: 3px solid var(--accent);
+    background: var(--accent-soft);
+    color: var(--ink-primary);
+  }
+  .article-callout[data-callout-tone='warning'],
+  .article-callout[data-callout-tone='important'] {
+    border-left-color: var(--status-warn);
+    background: var(--status-warn-soft);
+  }
+  .article-callout[data-callout-tone='caution'] {
+    border-left-color: var(--status-danger);
+    background: var(--status-danger-soft);
+  }
+  .callout-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--accent-hover-ink);
+    margin-bottom: 4px;
+  }
+  .article-callout[data-callout-tone='warning'] .callout-header,
+  .article-callout[data-callout-tone='important'] .callout-header {
+    color: var(--status-warn-ink);
+  }
+  .article-callout[data-callout-tone='caution'] .callout-header {
+    color: var(--status-danger-ink);
+  }
+  .callout-icon {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+  }
+  .callout-body {
+    font-size: 0.94em;
+    line-height: 1.55;
+  }
+
+  /* Disclosures (<details> / <summary>) */
+  .article-details {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    background: var(--bg-canvas);
+    overflow: hidden;
+  }
+  .article-details > summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 12px;
+    background: var(--bg-subtle);
+    color: var(--ink-primary);
+    font-size: 13.5px;
+    font-weight: 500;
+    line-height: 1.4;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+    transition: background-color 110ms ease;
+  }
+  .article-details > summary::-webkit-details-marker {
+    display: none;
+  }
+  .article-details > summary:hover {
+    background: var(--bg-hover);
+  }
+  .details-chevron {
+    display: inline-flex;
+    color: var(--ink-muted);
+    transition: transform 120ms ease;
+  }
+  .article-details[open] > summary .details-chevron {
+    transform: rotate(90deg);
+  }
+  .details-body {
+    padding: 12px 14px;
+    border-top: 1px solid var(--border-hairline);
+  }
+
+  /* Definition Lists */
+  .article-dl {
+    margin: 0;
+  }
+  .article-dl dt {
+    font-weight: 600;
+    color: var(--ink-primary);
+    margin-top: 0.7em;
+  }
+  .article-dl dt:first-child {
+    margin-top: 0;
+  }
+  .article-dl dd {
+    margin: 0.2em 0 0 1.25em;
+    color: var(--ink-secondary);
+  }
+
+  /* Footnotes */
+  .footnote-ref {
+    font-size: 0.74em;
+    line-height: 0;
+    font-variant-numeric: tabular-nums;
+    margin-inline: 1px;
+  }
+  .footnote-ref button {
+    padding: 0 3px;
+    border-radius: var(--radius-micro);
+    color: var(--accent);
+    font-weight: 500;
+    transition: background-color 110ms ease;
+  }
+  .footnote-ref button:hover {
+    background: var(--accent-soft);
+  }
+  .article-footnotes {
+    margin-top: 1.8em;
+    padding-top: 1em;
+    border-top: 1px solid var(--border-hairline);
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--ink-secondary);
+  }
+  .article-footnotes ol {
+    margin: 0;
+    padding-left: 1.6em;
+  }
+  .article-footnotes li {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    list-style-position: outside;
+  }
+  .footnote-body {
+    min-width: 0;
+    flex: 1;
+  }
+  .footnote-back {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 4px;
+    border-radius: var(--radius-micro);
+    color: var(--ink-muted);
+    flex: none;
+    transition: background-color 110ms ease, color 110ms ease;
+  }
+  .footnote-back:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  /* Math */
+  .article-math-block {
+    position: relative;
+    max-width: 100%;
+    border-radius: var(--radius-card);
+    background: var(--bg-subtle);
+    box-shadow: inset 0 0 0 1px var(--border-hairline);
+  }
+  .article-math-scroll {
+    padding: 12px 16px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    text-align: center;
+    font-size: 1.05em;
+  }
+  .math-copy-btn {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 6px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+    color: var(--ink-secondary);
+    font: 500 11px/1.2 var(--font-sans);
+    opacity: 0;
+    transition: opacity 110ms ease, color 110ms ease, border-color 110ms ease;
+  }
+  .article-math-block:hover .math-copy-btn,
+  .article-math-block:focus-within .math-copy-btn {
+    opacity: 1;
+  }
+  .math-copy-btn:hover {
+    color: var(--ink-primary);
+    border-color: var(--border-strong);
+  }
+  .article-math-inline {
+    display: inline-block;
+    vertical-align: baseline;
+  }
+
+  /* Calm Zero-Silent-Drop Omission Strip */
+  .article-omission {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    border-radius: var(--radius-card);
+    border: 1px dashed var(--border-strong);
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    font-size: 12.5px;
+    line-height: 1.4;
+  }
+  .omission-main {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    min-width: 0;
+    flex: 1 1 220px;
+  }
+  .omission-main :global(.omission-icon) {
+    color: var(--ink-muted);
+    margin-top: 2px;
+  }
+  .omission-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .omission-title {
+    color: var(--ink-primary);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .omission-reason {
+    color: var(--ink-muted);
+    font-size: 12px;
+  }
+  .omission-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+  }
+  .omission-action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-size: 12px;
+    font-weight: 500;
+    transition: border-color 110ms ease, background-color 110ms ease;
+  }
+  .omission-action-btn:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+  }
+  .omission-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--accent);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .omission-link:hover {
+    color: var(--accent-hover);
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
 </style>

@@ -1,6 +1,6 @@
 const wordChar = /[\p{L}\p{N}\p{M}]/u;
 const blockSelector =
-  'p,div,li,h1,h2,h3,h4,h5,h6,blockquote,pre,tr,td,th,dt,dd,figcaption,header,section,article,aside,footer,nav,main,ul,ol,table';
+  'p,div,li,h1,h2,h3,h4,h5,h6,blockquote,pre,tr,td,th,dt,dd,figcaption,details,summary,header,section,article,aside,footer,nav,main,ul,ol,table';
 
 export interface QuoteMatchOptions {
   wordBoundary?: boolean;

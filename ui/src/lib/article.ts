@@ -1,7 +1,19 @@
 import { fencedLineMask, parseInline, parseMarkdown, type Block, type Inline } from './markdown.ts';
-import type { LinkEmbed, LinkMedia } from './types';
+import type { ArticleOmission, ArticleOmissionKind, LinkEmbed, LinkMedia } from './types';
 
 type Archive = Partial<LinkEmbed>;
+
+const inlineFigureFragment = /#wzyrm-(?:figure|svg|inline-img)-[a-z0-9_-]+$/i;
+
+export function isInlineFigureUrl(url?: string): boolean {
+  return Boolean(url && inlineFigureFragment.test(url.trim()));
+}
+
+export function mediaNeedsMat(media?: Pick<LinkMedia, 'transparent' | 'mime_type'> | null): boolean {
+  if (!media) return false;
+  if (typeof media.transparent === 'boolean') return media.transparent;
+  return media.mime_type === 'image/svg+xml';
+}
 
 export function isSocialDomain(domain = '') {
   return /(?:^|\.)(?:(?:x|twitter|fxtwitter|vxtwitter|instagram|tiktok|youtube|soundcloud|reddit)\.com|bsky\.app|threads\.(?:net|com)|youtu\.be|redd\.it)$/i.test(domain);
@@ -21,13 +33,41 @@ function key(value: string) {
 }
 
 function inlineText(nodes: Inline[]): string {
-  return nodes.map(node => 'children' in node ? inlineText(node.children) : node.value).join('');
+  return nodes.map(node => {
+    if (node.kind === 'break') return '\n';
+    if (node.kind === 'footnoteRef') return `[${node.label}]`;
+    return 'children' in node ? inlineText(node.children) : node.value;
+  }).join('');
 }
 
 function blockText(block: Block): string {
-  if (block.kind === 'rule') return '';
-  if (block.kind === 'fence') return block.value;
+  if (block.kind === 'rule' || block.kind === 'omission') return '';
+  if (block.kind === 'fence' || block.kind === 'math') return block.value;
   if (block.kind === 'quote') return plainText(block.blocks);
+  if (block.kind === 'callout') {
+    const inner = plainText(block.blocks);
+    return block.title ? (inner ? `${block.title}\n${inner}` : block.title) : inner;
+  }
+  if (block.kind === 'details') {
+    const head = inlineText(block.summary);
+    const body = plainText(block.blocks);
+    return head && body ? `${head}\n${body}` : head || body;
+  }
+  if (block.kind === 'table') {
+    const header = block.header.map(cell => inlineText(cell).replace(/\n+/g, ' ')).join('\t');
+    const rows = block.rows.map(row => row.map(cell => inlineText(cell).replace(/\n+/g, ' ')).join('\t'));
+    return [header, ...rows].filter(Boolean).join('\n');
+  }
+  if (block.kind === 'deflist') {
+    return block.items.map(item => {
+      const term = inlineText(item.term);
+      const defs = item.definitions.map(d => plainText(d)).filter(Boolean).join('\n');
+      return defs ? `${term}\n${defs}` : term;
+    }).filter(Boolean).join('\n\n');
+  }
+  if (block.kind === 'footnotes') {
+    return block.items.map(fn => `[${fn.label}] ${plainText(fn.blocks)}`).join('\n');
+  }
   if (block.kind === 'list') {
     return block.items.map((row, i) => {
       const marker = block.start === undefined ? '- ' : (block.start + i) + '. ';
@@ -55,7 +95,7 @@ function withoutTitle(source: string, title = '') {
   const cover = /^(?:---\n+)?\[?!\[[^\n]+\n+(?:[^#\n][^\n]{0,160}\n+)?(?=#{1,6}[ \t])/.exec(source)?.[0] ?? '';
   const end = source.indexOf('\n', cover.length);
   const first = source.slice(cover.length, end < 0 ? undefined : end).trim();
-  if (/^(?:```|~~~|>|[-*+]\s|\d+[.)]\s|!\[)/.test(first)) return source;
+  if (/^(?:```|~~~|>|[-*+]\s|\d+[.)]\s|!\[|\||<details\b|\$\$)/i.test(first)) return source;
   const label = inlineText(parseInline(first.replace(/^#{1,6}\s+/, ''), true, 'article'));
   const name = key(title);
   if (!name || key(label) !== name) return source;
@@ -69,8 +109,9 @@ function recoverParagraphs(source: string) {
   const lines = source.split('\n');
   const fenced = source.includes('```') || source.includes('~~~') ? fencedLineMask(lines) : null;
   const prose = lines.map((line, idx) =>
-    !(fenced && fenced[idx]) && line.length >= 36 && !/^(?:\s|[#>]|[-+*]\s|\d+[.)]\s|!\[|https?:)/i.test(line)
-      && /[.!?。！？…][”’'")\]*]*$/u.test(line)
+    !(fenced && fenced[idx]) && line.length >= 36 &&
+    !/^(?:\s|[#>|:]|[-+*]\s|\d+[.)]\s|!\[|https?:|\$\$|<\/?(?:details|summary)\b|\[\^)/i.test(line) &&
+    /[.!?。！？…][”’'")\]*]*$/u.test(line)
   );
   if (prose.filter(Boolean).length < 2) return source;
   const result: string[] = [];
@@ -225,6 +266,15 @@ export function isMeaningfulFigureCaption(alt?: string): boolean {
   return true;
 }
 
+// Keep verbose multi-sentence screen-reader aria-label prose on <img alt> without rendering it as a visual caption.
+export function shouldShowAltAsCaption(alt?: string, hasAdjacentItalicCaption = false): boolean {
+  if (hasAdjacentItalicCaption) return false;
+  if (!isMeaningfulFigureCaption(alt)) return false;
+  const trimmed = alt!.trim();
+  if (trimmed.length > 140 && /[.!?]\s+\S/.test(trimmed)) return false;
+  return true;
+}
+
 export function articleImageUrls(blocks: Block[]): string[] {
   const urls: string[] = [];
   const seen = new Set<string>();
@@ -243,8 +293,23 @@ export function articleImageUrls(blocks: Block[]): string[] {
   }
   function visitBlocks(list: Block[]) {
     for (const block of list) {
-      if (block.kind === 'quote') visitBlocks(block.blocks);
-      else if (block.kind === 'list') {
+      if (block.kind === 'quote' || block.kind === 'callout') visitBlocks(block.blocks);
+      else if (block.kind === 'details') {
+        visitInline(block.summary);
+        visitBlocks(block.blocks);
+      } else if (block.kind === 'table') {
+        for (const cell of block.header) visitInline(cell);
+        for (const row of block.rows) {
+          for (const cell of row) visitInline(cell);
+        }
+      } else if (block.kind === 'deflist') {
+        for (const item of block.items) {
+          visitInline(item.term);
+          for (const def of item.definitions) visitBlocks(def);
+        }
+      } else if (block.kind === 'footnotes') {
+        for (const fn of block.items) visitBlocks(fn.blocks);
+      } else if (block.kind === 'list') {
         for (const item of block.items) {
           visitInline(item.children);
           if (item.blocks) visitBlocks(item.blocks);
@@ -271,8 +336,159 @@ export function articleNeedsMediaHydration(link?: Archive): boolean {
   if (!link?.id || link.media_hydrated || link.status !== 'ready' || !link.article_markdown?.includes('![')) {
     return false;
   }
-  const urls = articleImageUrls(articleContent(link).blocks);
+  const urls = articleImageUrls(articleContent(link).blocks).filter((u) => !isInlineFigureUrl(u));
   if (!urls.length) return false;
   const cached = linkMediaMap(link.media);
   return urls.some((u) => !cached.has(u));
+}
+
+export function articleOmissions(
+  link?: Archive | null,
+  blocks?: Block[],
+  failedBlobUrls?: ReadonlySet<string>
+): ArticleOmission[] {
+  const parsedBlocks = blocks ?? (link ? articleContent(link).blocks : []);
+  const byId = new Map<string, ArticleOmission>();
+  const apiById = new Map<string, ArticleOmission>();
+  const seenUrls = new Set<string>();
+  const out: ArticleOmission[] = [];
+
+  for (const entry of link?.omissions ?? []) {
+    if (entry.id) apiById.set(entry.id, entry);
+  }
+
+  let seq = 0;
+  function pushUnique(om: ArticleOmission) {
+    if (om.id && byId.has(om.id)) return;
+    if (om.source_url && seenUrls.has(om.source_url) && (om.kind === 'image_failed' || om.kind === 'svg_failed')) return;
+    if (om.id) byId.set(om.id, om);
+    if (om.source_url) seenUrls.add(om.source_url);
+    out.push(om);
+  }
+
+  function visitBlocks(list: Block[]) {
+    for (const block of list) {
+      if (block.kind === 'omission') {
+        const matched = block.id ? apiById.get(block.id) : undefined;
+        pushUnique({
+          id: block.id ?? matched?.id ?? `om-md-${++seq}`,
+          kind: matched?.kind ?? block.omissionKind,
+          label: block.label || matched?.label,
+          source_url: block.sourceUrl || matched?.source_url,
+          reason: matched?.reason
+        });
+      } else if (block.kind === 'quote' || block.kind === 'callout' || block.kind === 'details') {
+        visitBlocks(block.blocks);
+      } else if (block.kind === 'deflist') {
+        for (const item of block.items) {
+          for (const def of item.definitions) visitBlocks(def);
+        }
+      } else if (block.kind === 'footnotes') {
+        for (const fn of block.items) visitBlocks(fn.blocks);
+      } else if (block.kind === 'list') {
+        for (const item of block.items) {
+          if (item.blocks) visitBlocks(item.blocks);
+        }
+      }
+    }
+  }
+  visitBlocks(parsedBlocks);
+
+  // Merge any backend-provided omission entries not explicitly embedded as blocks (e.g. unbacked images / truncation).
+  for (const entry of link?.omissions ?? []) {
+    pushUnique(entry);
+  }
+
+  // Detect uncached or runtime-failed images without double-counting backend records or pending requests.
+  const media = linkMediaMap(link?.media);
+  const hydrated = Boolean(link?.media_hydrated);
+  for (const url of articleImageUrls(parsedBlocks)) {
+    const inline = isInlineFigureUrl(url);
+    const hit = media.get(url);
+    const runtimeFailed = Boolean(hit && failedBlobUrls?.has(hit.blob_url));
+    const missingInline = inline && !hit;
+    const missingHydratedRemote = !inline && hydrated && !hit;
+    if (runtimeFailed || missingInline || missingHydratedRemote) {
+      pushUnique({
+        id: `om-img-${++seq}`,
+        kind: inline || hit?.mime_type === 'image/svg+xml' ? 'svg_failed' : 'image_failed',
+        source_url: url,
+        reason: missingInline ? 'Archived diagram unavailable' : 'Image could not be cached offline'
+      });
+    }
+  }
+
+  return out;
+}
+
+const OMISSION_LABELS: Record<ArticleOmissionKind, [string, string]> = {
+  interactive_chart: ['interactive chart', 'interactive charts'],
+  canvas: ['canvas visual', 'canvas visuals'],
+  embed: ['embedded widget', 'embedded widgets'],
+  video: ['video', 'videos'],
+  audio: ['audio clip', 'audio clips'],
+  svg_failed: ['diagram', 'diagrams'],
+  image_failed: ['image', 'images'],
+  truncated: ['truncated section', 'truncated sections']
+};
+
+export function omissionKindTitle(kind: ArticleOmissionKind): string {
+  switch (kind) {
+    case 'interactive_chart': return 'Interactive chart';
+    case 'canvas': return 'Canvas visual';
+    case 'embed': return 'Embedded widget';
+    case 'video': return 'Video';
+    case 'audio': return 'Audio';
+    case 'svg_failed': return 'Diagram';
+    case 'image_failed': return 'Image';
+    case 'truncated': return 'Article truncated';
+  }
+}
+
+export function omissionKindReason(kind: ArticleOmissionKind): string {
+  switch (kind) {
+    case 'interactive_chart': return 'Interactive chart wasn’t archived offline';
+    case 'canvas': return 'Script-rendered canvas wasn’t archived offline';
+    case 'embed': return 'External embed wasn’t archived offline';
+    case 'video': return 'Video wasn’t archived offline';
+    case 'audio': return 'Audio wasn’t archived offline';
+    case 'svg_failed': return 'Diagram wasn’t archived offline';
+    case 'image_failed': return 'Image wasn’t archived offline';
+    case 'truncated': return 'Archive reached the offline size limit — full text continues on source';
+  }
+}
+
+export function summarizeArticleOmissions(omissions: ArticleOmission[]): string {
+  if (!omissions.length) return '';
+  const hasTruncated = omissions.some((o) => o.kind === 'truncated');
+  const counts = new Map<ArticleOmissionKind, number>();
+  for (const om of omissions) {
+    if (om.kind === 'truncated') continue;
+    counts.set(om.kind, (counts.get(om.kind) ?? 0) + 1);
+  }
+
+  const parts: string[] = [];
+  for (const [kind, n] of counts) {
+    const [singular, plural] = OMISSION_LABELS[kind];
+    parts.push(`${n} ${n === 1 ? singular : plural}`);
+  }
+
+  if (!parts.length && hasTruncated) {
+    return 'Archived copy was truncated at the size limit';
+  }
+
+  let phrase: string;
+  if (parts.length === 1) {
+    phrase = parts[0];
+  } else if (parts.length === 2) {
+    phrase = `${parts[0]} and ${parts[1]}`;
+  } else {
+    const total = [...counts.values()].reduce((a, b) => a + b, 0);
+    phrase = `${total} items`;
+  }
+
+  const totalNonTrunc = [...counts.values()].reduce((a, b) => a + b, 0);
+  const verb = totalNonTrunc === 1 ? 'wasn’t' : 'weren’t';
+  const base = `${phrase} ${verb} archived offline`;
+  return hasTruncated ? `${base} · copy truncated at size limit` : base;
 }
