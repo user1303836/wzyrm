@@ -2,6 +2,7 @@ package unfurl
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -21,15 +22,24 @@ import (
 	"github.com/user1303836/wzyrm/internal/storage"
 )
 
+const maxArticleHTMLBytes = 2 * 1024 * 1024
+
+var (
+	ErrUnfurlDisabled      = errors.New("link archiving is disabled")
+	ErrRefreshFetchFailed  = errors.New("could not fetch article from source")
+	ErrRefreshEmptyArticle = errors.New("refreshed page did not contain an extractable article")
+)
+
 type Worker struct {
-	db        *db.DB
-	store     *storage.Manager
-	bus       *events.Bus
-	client    *http.Client
-	fxAPIBase string
+	db           *db.DB
+	store        *storage.Manager
+	bus          *events.Bus
+	client       *http.Client
+	fxAPIBase    string
 	enabled      bool
 	notify       chan struct{}
 	hydrateGroup singleflight.Group
+	refreshGroup singleflight.Group
 }
 
 func NewWorker(enabled bool, database *db.DB, store *storage.Manager, bus *events.Bus) *Worker {
@@ -139,59 +149,32 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 		}
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.URL, nil)
+	fetched, isHTML, err := w.fetchAndExtractLink(ctx, l.URL)
 	if err != nil {
 		l.Status = "failed"
-		_, _ = w.db.FinishUnfurl(ctx, l)
-		return
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; wzyrm/1.0; +https://github.com/user1303836/wzyrm)")
-	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
-
-	resp, err := w.client.Do(req)
-	if err != nil || resp.StatusCode >= 400 {
-		if resp != nil {
-			resp.Body.Close()
-		}
-		l.Status = "failed"
 		ev, _ := w.db.FinishUnfurl(ctx, l)
 		w.bus.Publish(ev)
 		return
 	}
-	defer resp.Body.Close()
-
-	l.CanonicalURL, l.Domain, l.Status = resp.Request.URL.String(), cleanDomain(resp.Request.URL), "ready"
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	if !strings.Contains(ct, "text/html") && !strings.Contains(ct, "application/xhtml") {
+	l.CanonicalURL, l.Domain, l.Status = fetched.CanonicalURL, fetched.Domain, "ready"
+	if !isHTML {
 		ev, _ := w.db.FinishUnfurl(ctx, l)
 		w.bus.Publish(ev)
 		return
 	}
 
-	doc, err := html.Parse(io.LimitReader(resp.Body, 2*1024*1024))
-	if err != nil {
-		ev, _ := w.db.FinishUnfurl(ctx, l)
-		w.bus.Publish(ev)
-		return
-	}
-
-	meta := parseHTMLMetaNode(doc, resp.Request.URL)
-	if meta.CanonicalURL != "" {
-		l.CanonicalURL = meta.CanonicalURL
-	}
-
-	l.ArticleMarkdown, l.ArticleText = extractContentForURL(doc, req.URL, resp.Request.URL, &meta)
-	l.Title, l.Description = meta.Title, meta.Description
+	l.ArticleMarkdown, l.ArticleText = fetched.ArticleMarkdown, fetched.ArticleText
+	l.Title, l.Description = fetched.Title, fetched.Description
 
 	defer w.store.BeginIngest()()
-	if meta.ImageURL != "" {
-		l.ImageBlobHash = w.cacheRemoteImage(ctx, meta.ImageURL, 4*1024*1024)
+	if fetched.ImageURL != "" {
+		l.ImageBlobHash = w.cacheRemoteImage(ctx, fetched.ImageURL, 4*1024*1024)
 	}
-	if meta.FaviconURL != "" {
-		l.FaviconHash = w.cacheRemoteImage(ctx, meta.FaviconURL, 512*1024)
+	if fetched.FaviconURL != "" {
+		l.FaviconHash = w.cacheRemoteImage(ctx, fetched.FaviconURL, 512*1024)
 	}
-	if l.ArticleMarkdown != "" {
-		l.Media = w.cacheArticleImages(ctx, l.ArticleMarkdown)
+	if l.ArticleMarkdown != "" || len(fetched.InlineAssets) > 0 {
+		l.Media = w.archiveExtractedMedia(ctx, fetched.InlineAssets, l.ArticleMarkdown, nil)
 	}
 	l.MediaHydrated = true
 
@@ -201,9 +184,232 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 	}
 }
 
-func extractContentForURL(doc *html.Node, reqURL, finalURL *url.URL, meta *pageMeta) (articleMD, articleText string) {
+type fetchedPage struct {
+	CanonicalURL    string
+	Domain          string
+	Title           string
+	Description     string
+	ImageURL        string
+	FaviconURL      string
+	ArticleMarkdown string
+	ArticleText     string
+	InlineAssets    []InlineAsset
+}
+
+func (w *Worker) fetchAndExtractLink(ctx context.Context, rawURL string) (fetchedPage, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return fetchedPage{}, false, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; wzyrm/1.0; +https://github.com/user1303836/wzyrm)")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return fetchedPage{}, false, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(resp.Header.Get("Content-Range")) != "" {
+		return fetchedPage{}, false, errors.New("upstream HTTP error")
+	}
+
+	finalURL := resp.Request.URL
+	out := fetchedPage{
+		CanonicalURL: finalURL.String(),
+		Domain:       cleanDomain(finalURL),
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !strings.Contains(ct, "text/html") && !strings.Contains(ct, "application/xhtml") {
+		return out, false, nil
+	}
+
+	rawHTML, err := io.ReadAll(io.LimitReader(resp.Body, maxArticleHTMLBytes+1))
+	if err != nil {
+		return out, false, err
+	}
+	htmlTruncated := len(rawHTML) > maxArticleHTMLBytes
+	if htmlTruncated {
+		rawHTML = rawHTML[:maxArticleHTMLBytes]
+	} else if resp.ContentLength > 0 && int64(len(rawHTML)) != resp.ContentLength {
+		return out, false, errors.New("incomplete upstream HTML response")
+	}
+
+	doc, err := html.Parse(bytes.NewReader(rawHTML))
+	if err != nil {
+		return out, false, err
+	}
+
+	meta := parseHTMLMetaNode(doc, finalURL)
+	if meta.CanonicalURL != "" {
+		out.CanonicalURL = meta.CanonicalURL
+	}
+
+	extract := w.extractContentForURL(ctx, doc, req.URL, finalURL, &meta, htmlTruncated)
+	out.Title = meta.Title
+	out.Description = meta.Description
+	out.ImageURL = meta.ImageURL
+	out.FaviconURL = meta.FaviconURL
+	out.ArticleMarkdown = extract.Markdown
+	out.ArticleText = extract.PlainText
+	out.InlineAssets = extract.InlineAssets
+	return out, true, nil
+}
+
+func (w *Worker) archiveExtractedMedia(ctx context.Context, inlineAssets []InlineAsset, articleMD string, previousMedia []model.LinkMedia) []model.LinkMedia {
+	budgetCtx, cancel := context.WithTimeout(ctx, articleImageBudget)
+	defer cancel()
+
+	var merged []model.LinkMedia
+	seen := make(map[string]bool)
+	for _, m := range w.commitInlineAssets(budgetCtx, inlineAssets) {
+		if m.URL != "" && !seen[m.URL] {
+			seen[m.URL] = true
+			merged = append(merged, m)
+		}
+	}
+	referenced := make(map[string]bool)
+	if articleMD != "" {
+		for _, u := range ExtractMarkdownImageURLs(articleMD, maxArticleImages) {
+			referenced[u] = true
+		}
+		for _, m := range w.cacheArticleImages(budgetCtx, articleMD) {
+			if m.URL != "" && !seen[m.URL] {
+				seen[m.URL] = true
+				merged = append(merged, m)
+			}
+		}
+	}
+	// On refresh, retain verified existing cached blobs for unchanged, still-referenced
+	// remote URLs if their re-fetch temporarily failed, while dropping removed URLs.
+	if len(previousMedia) > 0 && w.store != nil {
+		for _, prev := range previousMedia {
+			if prev.URL == "" || prev.BlobHash == "" || seen[prev.URL] || !referenced[prev.URL] || db.IsReservedFigureURL(prev.URL) {
+				continue
+			}
+			if rc, _, err := w.store.Store.Open(budgetCtx, prev.BlobHash); err == nil {
+				_ = rc.Close()
+				seen[prev.URL] = true
+				merged = append(merged, prev)
+			}
+		}
+	}
+	return merged
+}
+
+// RefreshLink re-fetches and re-archives an existing saved link using the stored URL.
+// Fail-closed: network, HTTP, or empty-extraction errors leave the existing archive intact.
+// Callers MUST verify channel write authorization before invoking RefreshLink.
+func (w *Worker) RefreshLink(ctx context.Context, linkID, actorID string) (*model.LinkEmbed, error) {
+	if w == nil || w.db == nil || !w.enabled {
+		return nil, ErrUnfurlDisabled
+	}
+	res, err, _ := w.refreshGroup.Do(linkID, func() (any, error) {
+		opCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), articleImageBudget+15*time.Second)
+		defer cancel()
+
+		existing, err := w.db.GetLinkEmbed(opCtx, linkID)
+		if err != nil {
+			return nil, err
+		}
+		u, err := url.Parse(strings.TrimSpace(existing.URL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			return nil, ErrRefreshFetchFailed
+		}
+
+		fetched, isHTML, err := w.fetchAndExtractLink(opCtx, existing.URL)
+		if err != nil || !isHTML {
+			return nil, ErrRefreshFetchFailed
+		}
+
+		hadArticle := strings.TrimSpace(existing.ArticleMarkdown) != "" || strings.TrimSpace(existing.ArticleText) != ""
+		hasFreshArticle := strings.TrimSpace(fetched.ArticleMarkdown) != "" || strings.TrimSpace(fetched.ArticleText) != ""
+		if hadArticle && !hasFreshArticle {
+			return nil, ErrRefreshEmptyArticle
+		}
+		if !hasFreshArticle && strings.TrimSpace(fetched.Title) == "" && strings.TrimSpace(fetched.Description) == "" {
+			return nil, ErrRefreshEmptyArticle
+		}
+
+		defer w.store.BeginIngest()()
+		fresh := model.LinkEmbed{
+			ID:              existing.ID,
+			ItemID:          existing.ItemID,
+			URL:             existing.URL,
+			CanonicalURL:    fetched.CanonicalURL,
+			Domain:          fetched.Domain,
+			Title:           fetched.Title,
+			Description:     fetched.Description,
+			ArticleMarkdown: fetched.ArticleMarkdown,
+			ArticleText:     fetched.ArticleText,
+			MediaHydrated:   true,
+			Status:          "ready",
+		}
+		if fetched.ImageURL != "" {
+			fresh.ImageBlobHash = w.cacheRemoteImage(opCtx, fetched.ImageURL, 4*1024*1024)
+		}
+		if fetched.FaviconURL != "" {
+			fresh.FaviconHash = w.cacheRemoteImage(opCtx, fetched.FaviconURL, 512*1024)
+		}
+		if fresh.ArticleMarkdown != "" || len(fetched.InlineAssets) > 0 {
+			fresh.Media = w.archiveExtractedMedia(opCtx, fetched.InlineAssets, fresh.ArticleMarkdown, existing.Media)
+		}
+
+		updated, ev, err := w.db.RefreshLinkEmbed(opCtx, db.RefreshLinkInput{
+			LinkID:       existing.ID,
+			ExpectedItem: existing.ItemID,
+			ExpectedURL:  existing.URL,
+			ActorID:      actorID,
+			Link:         fresh,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if ev != nil {
+			w.publishLinkReadyAndUpdated(opCtx, ev, existing.ItemID)
+		}
+		return updated, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.(*model.LinkEmbed), nil
+}
+
+func (w *Worker) extractContentForURL(ctx context.Context, doc *html.Node, reqURL, finalURL *url.URL, meta *pageMeta, htmlTruncated bool) ArticleExtract {
 	if isYouTubeURL(reqURL) || isYouTubeURL(finalURL) {
 		// Never run HTML readability over YouTube's SPA shell (which only exposes footer chrome).
+		ytTitle, _, ytDesc, ytImg := extractYouTubeDetails(doc)
+		if ytTitle != "" {
+			meta.Title = ytTitle
+		}
+		if ytImg != "" && meta.ImageURL == "" {
+			meta.ImageURL = ytImg
+		}
+		if ytDesc != "" {
+			meta.Description = buildConcisePreview(ytDesc, 240)
+			return ArticleExtract{Markdown: ytDesc, PlainText: ytDesc}
+		}
+		return ArticleExtract{}
+	}
+
+	root := selectContentRoot(doc)
+	var styles *CompiledStyleSheet
+	if rootHasCandidateSVG(root) {
+		if sheets := collectDocumentStylesheets(ctx, doc, finalURL, w.client); len(sheets) > 0 {
+			styles = CompileDocumentStyles(sheets)
+		}
+	} else if sheets := collectDocumentStylesheets(ctx, doc, nil, nil); len(sheets) > 0 {
+		styles = CompileDocumentStyles(sheets)
+	}
+	return extractArticleRichFromNode(doc, finalURL, meta.Title, ExtractOptions{
+		Styles:        styles,
+		HTMLTruncated: htmlTruncated,
+	})
+}
+
+func extractContentForURL(doc *html.Node, reqURL, finalURL *url.URL, meta *pageMeta) (articleMD, articleText string) {
+	if isYouTubeURL(reqURL) || isYouTubeURL(finalURL) {
 		ytTitle, _, ytDesc, ytImg := extractYouTubeDetails(doc)
 		if ytTitle != "" {
 			meta.Title = ytTitle
@@ -221,7 +427,11 @@ func extractContentForURL(doc *html.Node, reqURL, finalURL *url.URL, meta *pageM
 }
 
 func (w *Worker) cacheRemoteImage(ctx context.Context, rawURL string, maxBytes int64) string {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return ""
 	}
@@ -231,7 +441,7 @@ func (w *Worker) cacheRemoteImage(ctx context.Context, rawURL string, maxBytes i
 		return ""
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxBytes {
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(resp.Header.Get("Content-Range")) != "" || resp.ContentLength > maxBytes {
 		return ""
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
@@ -240,8 +450,24 @@ func (w *Worker) cacheRemoteImage(ctx context.Context, rawURL string, maxBytes i
 	}
 	// A size breach must abort the write, not look like a successful EOF.
 	body := bufio.NewReader(http.MaxBytesReader(nil, resp.Body, maxBytes))
-	if _, err := body.Peek(1); err != nil {
+	head, peekErr := body.Peek(512)
+	if peekErr != nil && len(head) == 0 {
 		return ""
+	}
+	if strings.Contains(ct, "svg") || isSVGMagic(head) {
+		rawSVG, err := io.ReadAll(io.LimitReader(body, maxBytes+1))
+		if err != nil || len(rawSVG) == 0 || int64(len(rawSVG)) > maxBytes {
+			return ""
+		}
+		compiled, err := SanitizeStandaloneSVG(rawSVG, int(maxBytes))
+		if err != nil || len(compiled.Bytes) == 0 {
+			return ""
+		}
+		hash, _, err := w.store.Store.Put(ctx, bytes.NewReader(compiled.Bytes))
+		if err != nil {
+			return ""
+		}
+		return hash
 	}
 	hash, _, err := w.store.Store.Put(ctx, body)
 	if err != nil {

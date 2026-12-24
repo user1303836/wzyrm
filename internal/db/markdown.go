@@ -289,10 +289,19 @@ func findFenceClose(lines []string, tokens []fenceToken, openTokIdx int, budget 
 
 // FencedLineMask reports which lines belong to fenced code blocks, including nested Markdown fences.
 func FencedLineMask(lines []string) []bool {
+	mask, _ := FencedLineMaskAndOpenCloser(lines)
+	return mask
+}
+
+// FencedLineMaskAndOpenCloser reports which lines belong to fenced code blocks
+// and, if the final fenced block is unclosed at EOF, returns the exact closing
+// fence marker (matching opening character and run length) needed to close it.
+func FencedLineMaskAndOpenCloser(lines []string) ([]bool, string) {
 	mask := make([]bool, len(lines))
 	var tokens []fenceToken
 	tokenPos := 0
 	budget := 0
+	openCloser := ""
 	for i := 0; i < len(lines); {
 		if opener, ok := parseFenceLine(lines[i], i); ok && opener.validOpener {
 			if tokens == nil {
@@ -307,12 +316,15 @@ func FencedLineMask(lines []string) []bool {
 			for k := i; k <= end; k++ {
 				mask[k] = true
 			}
+			if closeLine >= len(lines) {
+				openCloser = strings.Repeat(string(opener.ch), opener.length)
+			}
 			i = closeLine + 1
 			continue
 		}
 		i++
 	}
-	return mask
+	return mask, openCloser
 }
 
 // Each quoted group has its own fence scope, including Discord's quote-to-end form.

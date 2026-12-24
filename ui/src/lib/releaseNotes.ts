@@ -55,7 +55,12 @@ function stripStandaloneHtmlComments(source: string): string {
 }
 
 function inlinePlainText(nodes: Inline[]): string {
-  return nodes.map(node => ('children' in node ? inlinePlainText(node.children) : node.value)).join('');
+  return nodes.map(node => {
+    if (node.kind === 'break') return '\n';
+    if (node.kind === 'footnoteRef') return `[${node.label}]`;
+    if (node.kind === 'omission') return '';
+    return 'children' in node ? inlinePlainText(node.children) : node.value;
+  }).join('');
 }
 
 function isRedundantVersionHeading(block: Block, version?: string | null): boolean {
@@ -89,6 +94,8 @@ function sanitizeInline(nodes: Inline[]): Inline[] {
     } else if (node.kind === 'image') {
       if (isSafeReleaseUrl(node.href)) result.push(node);
       else if (node.value) result.push({ kind: 'text', value: node.value });
+    } else if (node.kind === 'omission') {
+      continue;
     } else if ('children' in node) {
       result.push({ ...node, children: sanitizeInline(node.children) });
     } else {
@@ -104,6 +111,34 @@ function sanitizeBlocks(blocks: Block[]): Block[] {
     if (block.kind === 'quote') {
       const inner = sanitizeBlocks(block.blocks);
       if (inner.length) result.push({ kind: 'quote', blocks: inner });
+    } else if (block.kind === 'callout') {
+      const inner = sanitizeBlocks(block.blocks);
+      if (inner.length || block.title) result.push({ ...block, blocks: inner });
+    } else if (block.kind === 'details') {
+      const inner = sanitizeBlocks(block.blocks);
+      result.push({ kind: 'details', summary: sanitizeInline(block.summary), blocks: inner });
+    } else if (block.kind === 'table') {
+      result.push({
+        kind: 'table',
+        align: block.align,
+        header: block.header.map(sanitizeInline),
+        rows: block.rows.map(row => row.map(sanitizeInline))
+      });
+    } else if (block.kind === 'deflist') {
+      result.push({
+        kind: 'deflist',
+        items: block.items.map(item => ({
+          term: sanitizeInline(item.term),
+          definitions: item.definitions.map(sanitizeBlocks)
+        }))
+      });
+    } else if (block.kind === 'footnotes') {
+      result.push({
+        kind: 'footnotes',
+        items: block.items.map(fn => ({ ...fn, blocks: sanitizeBlocks(fn.blocks) }))
+      });
+    } else if (block.kind === 'omission') {
+      if (block.label) result.push({ kind: 'paragraph', children: [{ kind: 'text', value: block.label }] });
     } else if (block.kind === 'list') {
       const items = block.items.map(item => ({
         ...item,

@@ -83,7 +83,7 @@
   });
 </script>
 
-{#snippet renderInline(nodes: Inline[])}{#each nodes as node}{#if node.kind === 'text'}{node.value}{:else if node.kind === 'code'}<code class="rn-code">{node.value}</code>{:else if node.kind === 'strong'}<strong>{@render renderInline(node.children)}</strong>{:else if node.kind === 'em'}<em>{@render renderInline(node.children)}</em>{:else if node.kind === 'strike'}<s>{@render renderInline(node.children)}</s>{:else if node.kind === 'underline'}<u>{@render renderInline(node.children)}</u>{:else if node.kind === 'link' || node.kind === 'url'}{@const href = node.kind === 'link' ? node.href : node.value}{#if isSafeReleaseUrl(href)}<a class="rn-link" {href} title={node.kind === 'link' ? href : undefined} target="_blank" rel="noopener noreferrer" onclick={(e) => handleExternalLink(e, href)}>{#if node.kind === 'link'}{@render renderInline(node.children)}{:else}{node.value}{/if}</a>{:else if node.kind === 'link'}{@render renderInline(node.children)}{:else}{node.value}{/if}{:else if node.kind === 'image'}{#if isSafeReleaseUrl(node.href)}<a class="rn-link rn-figure" href={node.href} target="_blank" rel="noopener noreferrer" onclick={(e) => handleExternalLink(e, node.href)}><Icon name="image" size={12} /><span>{node.value || 'View image'}</span></a>{:else if node.value}{node.value}{/if}{:else if 'children' in node}{@render renderInline(node.children)}{:else}{node.value}{/if}{/each}{/snippet}
+{#snippet renderInline(nodes: Inline[])}{#each nodes as node}{#if node.kind === 'text'}{node.value}{:else if node.kind === 'break'}<br />{:else if node.kind === 'footnoteRef'}<sup>{node.label}</sup>{:else if node.kind === 'omission'}{:else if node.kind === 'code' || node.kind === 'math'}<code class="rn-code">{node.value}</code>{:else if node.kind === 'strong'}<strong>{@render renderInline(node.children)}</strong>{:else if node.kind === 'em'}<em>{@render renderInline(node.children)}</em>{:else if node.kind === 'strike'}<s>{@render renderInline(node.children)}</s>{:else if node.kind === 'underline'}<u>{@render renderInline(node.children)}</u>{:else if node.kind === 'link' || node.kind === 'url'}{@const href = node.kind === 'link' ? node.href : node.value}{#if isSafeReleaseUrl(href)}<a class="rn-link" {href} title={node.kind === 'link' ? href : undefined} target="_blank" rel="noopener noreferrer" onclick={(e) => handleExternalLink(e, href)}>{#if node.kind === 'link'}{@render renderInline(node.children)}{:else}{node.value}{/if}</a>{:else if node.kind === 'link'}{@render renderInline(node.children)}{:else}{node.value}{/if}{:else if node.kind === 'image'}{#if isSafeReleaseUrl(node.href)}<a class="rn-link rn-figure" href={node.href} target="_blank" rel="noopener noreferrer" onclick={(e) => handleExternalLink(e, node.href)}><Icon name="image" size={12} /><span>{node.value || 'View image'}</span></a>{:else if node.value}{node.value}{/if}{:else if 'children' in node}{@render renderInline(node.children)}{:else}{node.value}{/if}{/each}{/snippet}
 
 {#snippet renderBlocks(blocks: Block[], depth: number)}
   {#each blocks as block, i}
@@ -132,11 +132,22 @@
           {/each}
         </ol>
       {/if}
-    {:else if block.kind === 'fence'}
+    {:else if block.kind === 'fence' || block.kind === 'math'}
       <pre class="rn-pre"><code>{block.value}</code></pre>
-    {:else if block.kind === 'quote'}
+    {:else if block.kind === 'quote' || block.kind === 'callout'}
       <blockquote class="rn-quote">{@render renderBlocks(block.blocks, depth + 1)}</blockquote>
-    {:else if block.kind === 'rule'}
+    {:else if block.kind === 'details'}
+      <details><summary>{@render renderInline(block.summary)}</summary>{@render renderBlocks(block.blocks, depth + 1)}</details>
+    {:else if block.kind === 'table'}
+      <table>
+        <thead><tr>{#each block.header as cell}<th>{@render renderInline(cell)}</th>{/each}</tr></thead>
+        <tbody>{#each block.rows as row}<tr>{#each row as cell}<td>{@render renderInline(cell)}</td>{/each}</tr>{/each}</tbody>
+      </table>
+    {:else if block.kind === 'deflist'}
+      <dl>{#each block.items as item}<dt>{@render renderInline(item.term)}</dt>{#each item.definitions as defs}<dd>{@render renderBlocks(defs, depth + 1)}</dd>{/each}{/each}</dl>
+    {:else if block.kind === 'footnotes'}
+      <ol class="rn-ol">{#each block.items as fn}<li>{@render renderBlocks(fn.blocks, depth + 1)}</li>{/each}</ol>
+    {:else if block.kind === 'rule' || block.kind === 'omission'}
       <hr class="rn-rule" />
     {:else}
       <p

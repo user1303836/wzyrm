@@ -2,6 +2,7 @@ package unfurl
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/events"
+	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
 )
 
@@ -247,5 +249,344 @@ func TestUnfurlStoresArticleAndFTS5SearchesBodyText(t *testing.T) {
 		if len(results) != 1 || results[0].ID != item.ID {
 			t.Fatalf("expected FTS5 search for %q to match archived article, got %d results", term, len(results))
 		}
+	}
+}
+
+func TestExtractArticleRichTablesMathMermaidCalloutsDetailsOmissionsAndTruncation(t *testing.T) {
+	base, _ := url.Parse("https://notes.example.org/posts/holistic")
+	page := `<!doctype html><html><head><title>Holistic Extraction</title></head><body><article>
+		<p>Opening paragraph noting $5 vs $10 cost curves without triggering inline math while testing every modern rich article structure.</p>
+		<figure>
+			<div class="dolphin-bench-legend" aria-label="Series legend"><span>Raw logs</span><span>Bare ICL</span></div>
+			<svg viewBox="0 0 400 120" role="img" aria-label="Architecture diagram">
+				<rect x="4" y="4" width="392" height="112" fill="none" stroke="#222"/>
+				<text x="200" y="64">60<!-- -->%</text>
+			</svg>
+			<figcaption><p>Primary caption line.</p><div class="chart-sources">Sources: <a href="/src">Benchmark</a></div></figcaption>
+		</figure>
+		<button type="button"><svg width="18" height="18" viewBox="0 0 256 256" aria-hidden="true"><path d="M0 0h10"/></svg></button>
+		<table>
+			<thead><tr><th align="left">Metric</th><th style="text-align:right">Score</th></tr></thead>
+			<tbody>
+				<tr><td>A | B</td><td>99.1<br>verified</td></tr>
+				<tr><td colspan="2">Total summary</td></tr>
+			</tbody>
+		</table>
+		<p>Inline KaTeX <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>x</mi></mrow><annotation encoding="application/x-tex">x^2</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">x2</span></span> and raw MathML <math><mfrac><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mn>2</mn></mfrac></math>.</p>
+		<div class="mermaid">graph TD
+  A --> B</div>
+		<aside class="callout warning"><p>Verify contrast in dark mode.</p></aside>
+		<aside class="site-rail"><nav><a href="/other">Nav link</a></nav></aside>
+		<details><summary>Citation</summary><div class="docs-code-header"><span>BibTeX</span></div><pre><code>@article{a, year={2026}}</code></pre></details>
+		<dl><dt>FTS5</dt><dd>Full-text search index.</dd></dl>
+		<ul><li><input type="checkbox" checked> Done item</li><li><input type="checkbox"> Todo item</li></ul>
+		<blockquote><p>[!OMITTED:canvas id=om-99] Author quoted example</p></blockquote>
+		<figure><canvas width="400" height="200" aria-label="Live telemetry"></canvas><noscript><p>Fallback telemetry value 42.</p></noscript><figcaption>Telemetry caption.</figcaption></figure>
+		<iframe src="https://googletagmanager.com/ns.html" width="0" height="0"></iframe>
+		<iframe src="https://observablehq.com/embed/abc" width="600" height="300" title="Live Sim"></iframe>
+	</article></body></html>`
+
+	res := ExtractArticleWithOptions(strings.NewReader(page), base, ExtractOptions{})
+	if len(res.InlineAssets) != 1 {
+		t.Fatalf("expected exactly 1 inline SVG asset (decorative icon filtered), got %d", len(res.InlineAssets))
+	}
+	for _, want := range []string{
+		"Raw logs · Bare ICL",
+		"![Architecture diagram](https://notes.example.org/posts/holistic#wzyrm-figure-",
+		"*Primary caption line.\nSources: [Benchmark](https://notes.example.org/src)*",
+		"| Metric | Score |",
+		"| :--- | ---: |",
+		`| A \| B | 99.1<br>verified |`,
+		"| Total summary |  |",
+		"$x^2$",
+		`$\frac{a + b}{2}$`,
+		"```mermaid\ngraph TD\n  A --> B\n```",
+		"> [!WARNING]\n> Verify contrast in dark mode.",
+		"<details>\n<summary>Citation</summary>\n\n```bibtex\n@article{a, year={2026}}\n```\n\n</details>",
+		"**FTS5**\n: Full-text search index.",
+		"- [x] Done item\n- [ ] Todo item",
+		`> \[!OMITTED:canvas id=om-99] Author quoted example`,
+		"> [!OMITTED:canvas id=om-1] Live telemetry",
+		"Fallback telemetry value 42.",
+		"> [!OMITTED:embed id=om-2] Live Sim ([Open original](https://observablehq.com/embed/abc))",
+	} {
+		if !strings.Contains(res.Markdown, want) {
+			t.Errorf("markdown missing %q\nfull markdown:\n%s", want, res.Markdown)
+		}
+	}
+	if strings.Contains(res.Markdown, "Nav link") || strings.Contains(res.Markdown, "googletagmanager") {
+		t.Errorf("chrome or tracker leaked into markdown:\n%s", res.Markdown)
+	}
+	if strings.Contains(res.PlainText, "id=om-1") || strings.Contains(res.PlainText, "id=om-2") ||
+		!strings.Contains(res.PlainText, "Author quoted example") ||
+		!strings.Contains(res.PlainText, "Fallback telemetry value 42.") ||
+		!strings.Contains(res.PlainText, "Telemetry caption.") {
+		t.Errorf("plainText parity violated:\n%s", res.PlainText)
+	}
+
+	// Verify HTML truncation sentinel appends balanced truncation marker within caps.
+	trunc := ExtractArticleWithOptions(strings.NewReader(page), base, ExtractOptions{HTMLTruncated: true})
+	if !trunc.Truncated || !strings.Contains(trunc.Markdown, "> [!OMITTED:truncated ") || len(trunc.Markdown) > maxArticleMarkdown {
+		t.Fatalf("expected balanced truncation marker, got truncated=%v len=%d", trunc.Truncated, len(trunc.Markdown))
+	}
+}
+
+func TestTruncateMarkdownBalancedFourBacktickFenceAndNestedDetails(t *testing.T) {
+	base, _ := url.Parse("https://notes.example.org/posts/trunc")
+
+	// 1. 4-backtick code fence (triggered by literal mid-line ``` inside pre > code.language-md).
+	var codeBuf strings.Builder
+	codeBuf.WriteString("Example literal ``` marker mid-line\n")
+	for i := 0; i < 6600; i++ {
+		codeBuf.WriteString("Recorded entry plus a trace line.\n")
+	}
+	fencePage := `<!doctype html><html><head><title>Fence Trunc</title></head><body><article><p>Introductory paragraph with plenty of prose context for clean readability selection before the oversized fenced trace log begins.</p><pre><code class="language-md">` + codeBuf.String() + `</code></pre></article></body></html>`
+	res := ExtractArticleWithOptions(strings.NewReader(fencePage), base, ExtractOptions{})
+	if !res.Truncated {
+		t.Fatalf("expected markdown truncation on oversized 4-backtick code block")
+	}
+	if len(res.Markdown) > maxArticleMarkdown || !utf8.ValidString(res.Markdown) {
+		t.Fatalf("truncated markdown invalid or over cap: len=%d valid=%v", len(res.Markdown), utf8.ValidString(res.Markdown))
+	}
+	lines := strings.Split(res.Markdown, "\n")
+	mask := db.FencedLineMask(lines)
+	if mask[len(lines)-1] {
+		t.Fatalf("truncation notice trapped inside unclosed code fence! tail:\n%s", strings.Join(lines[max(0, len(lines)-6):], "\n"))
+	}
+	if !strings.Contains(res.Markdown, "\n````\n\n> [!OMITTED:truncated ") {
+		t.Fatalf("expected 4-backtick closer immediately before truncation notice; tail:\n%s", strings.Join(lines[max(0, len(lines)-6):], "\n"))
+	}
+	oms := db.ParseArticleOmissions(model.LinkEmbed{URL: base.String(), ArticleMarkdown: res.Markdown, Status: "ready"})
+	if len(oms) != 1 || oms[0].Kind != "truncated" {
+		t.Fatalf("expected exactly 1 truncated omission, got %+v", oms)
+	}
+	if strings.Contains(res.PlainText, "id=om-") || strings.Contains(res.PlainText, "[!OMITTED:") {
+		t.Fatalf("synthetic truncation notice leaked into plain text")
+	}
+
+	// 2. Two nested <details> blocks truncated mid-body must close BOTH disclosures before notice.
+	var detBuf strings.Builder
+	for i := 0; i < 2800; i++ {
+		fmt.Fprintf(&detBuf, "<p>Nested disclosure paragraph %d with sufficient repeatable text to cross the two hundred kilobyte markdown limit cleanly.</p>\n", i)
+	}
+	detailsPage := `<!doctype html><html><head><title>Nested Details</title></head><body><article><p>Opening prose explaining nested disclosures in this archived engineering document.</p><details><summary>Outer section</summary><details><summary>Inner section</summary>` + detBuf.String() + `</details></details></article></body></html>`
+	dRes := ExtractArticleWithOptions(strings.NewReader(detailsPage), base, ExtractOptions{})
+	if !dRes.Truncated || len(dRes.Markdown) > maxArticleMarkdown {
+		t.Fatalf("expected truncated nested details within cap, got truncated=%v len=%d", dRes.Truncated, len(dRes.Markdown))
+	}
+	if opens, closes := strings.Count(dRes.Markdown, "<details>"), strings.Count(dRes.Markdown, "</details>"); opens != 2 || closes != 2 {
+		t.Fatalf("nested details unbalanced: opens=%d closes=%d", opens, closes)
+	}
+	lastClose := strings.LastIndex(dRes.Markdown, "</details>")
+	noticeIdx := strings.Index(dRes.Markdown, "> [!OMITTED:truncated ")
+	if noticeIdx < 0 || noticeIdx < lastClose {
+		t.Fatalf("truncation notice must appear after both </details> closers (lastClose=%d noticeIdx=%d)", lastClose, noticeIdx)
+	}
+	dOms := db.ParseArticleOmissions(model.LinkEmbed{URL: base.String(), ArticleMarkdown: dRes.Markdown, Status: "ready"})
+	if len(dOms) != 1 || dOms[0].Kind != "truncated" {
+		t.Fatalf("expected 1 truncated omission for nested details, got %+v", dOms)
+	}
+}
+
+func TestShortSemanticArticlesWithFigureTableOrCanvasPreservedAndChromeRejected(t *testing.T) {
+	base, _ := url.Parse("https://notes.example.org/posts/short")
+
+	// 1. Short <article> with only an SVG figure + caption.
+	svgOnly := `<!doctype html><html><head><title>Rain</title></head><body><article><h1>Rain</h1><figure><svg width="300" height="120" viewBox="0 0 300 120" role="img" aria-label="Rain chart"><rect width="300" height="120" fill="#222"/><text x="20" y="60" fill="#fff">40mm</text></svg><figcaption>Annual rainfall</figcaption></figure></article></body></html>`
+	svgRes := ExtractArticleWithOptions(strings.NewReader(svgOnly), base, ExtractOptions{})
+	if len(svgRes.InlineAssets) != 1 || !strings.Contains(svgRes.Markdown, "![Rain chart]") || !strings.Contains(svgRes.Markdown, "Annual rainfall") {
+		t.Fatalf("short SVG article dropped: assets=%d md=%q", len(svgRes.InlineAssets), svgRes.Markdown)
+	}
+
+	// 2. Short <article> with only a 2-column table.
+	tblOnly := `<!doctype html><html><head><title>Rain</title></head><body><article><h1>Rain</h1><table><thead><tr><th>Month</th><th>Rain</th></tr></thead><tbody><tr><td>Jan</td><td>10mm</td></tr></tbody></table></article></body></html>`
+	tblRes := ExtractArticleWithOptions(strings.NewReader(tblOnly), base, ExtractOptions{})
+	if !strings.Contains(tblRes.Markdown, "| Month | Rain |") || !strings.Contains(tblRes.Markdown, "| Jan | 10mm |") {
+		t.Fatalf("short table article dropped: md=%q", tblRes.Markdown)
+	}
+
+	// 3. Short <article> with only a visible canvas + caption.
+	canvasOnly := `<!doctype html><html><head><title>Rain</title></head><body><article><h1>Rain</h1><figure><canvas width="400" height="200" aria-label="Temp graph"></canvas><figcaption>Temperature over time</figcaption></figure></article></body></html>`
+	canvasRes := ExtractArticleWithOptions(strings.NewReader(canvasOnly), base, ExtractOptions{})
+	if !strings.Contains(canvasRes.Markdown, "> [!OMITTED:canvas id=om-1] Temp graph") || !strings.Contains(canvasRes.PlainText, "Temperature over time") {
+		t.Fatalf("short canvas article dropped: md=%q plain=%q", canvasRes.Markdown, canvasRes.PlainText)
+	}
+
+	// 4. Negative control: chrome-only page with SVG in <header>, canvas in <footer>, and tiny <main> teaser MUST still be rejected.
+	chromeOnly := `<!doctype html><html><head><title>Nav</title></head><body>
+		<header><svg width="300" height="120" viewBox="0 0 300 120" role="img" aria-label="Logo"><rect width="300" height="120" fill="#111"/></svg></header>
+		<nav><a href="/a">Home</a><a href="/b">Docs</a><a href="/c">Pricing</a></nav>
+		<main><p>Short teaser.</p></main>
+		<footer><canvas width="300" height="100"></canvas></footer>
+	</body></html>`
+	chromeRes := ExtractArticleWithOptions(strings.NewReader(chromeOnly), base, ExtractOptions{})
+	if chromeRes.Markdown != "" || len(chromeRes.InlineAssets) != 0 {
+		t.Fatalf("chrome-only page must remain rejected, got md=%q assets=%d", chromeRes.Markdown, len(chromeRes.InlineAssets))
+	}
+}
+
+func TestMathJaxV2ExtractionInlineDisplayPreviewAndStandalone(t *testing.T) {
+	base, _ := url.Parse("https://notes.example.org/posts/mathjax")
+	page := `<!doctype html><html><head><title>MathJax v2</title></head><body><article>
+		<p>Inline rendered equation <span class="MathJax">FORMATTED_INLINE</span><script type="math/tex">E=mc^2</script> inside prose context.</p>
+		<p>Preview plus rendered equation <span class="MathJax_Preview">PREVIEW_TEXT</span><span class="MathJax">FORMATTED_PREVIEW</span><script type="math/tex">a+b=c</script> after v2.</p>
+		<div class="MathJax_Display"><span class="MathJax">FORMATTED_DISP</span></div><script type="math/tex; mode=display">\int_0^1 x^2\,dx = \frac{1}{3}</script>
+		<p>Standalone inline <script type="math/tex">x^n + y^n = z^n</script> and standalone display:</p>
+		<script type="math/tex; mode=display">\sum_{i=1}^n i</script>
+		<script>window.evil = "DO_NOT_LEAK_JS";</script>
+		<script type="application/json">{"secret":"DO_NOT_LEAK_JSON"}</script>
+	</article></body></html>`
+
+	res := ExtractArticleWithOptions(strings.NewReader(page), base, ExtractOptions{})
+	for _, tc := range []struct {
+		md    string
+		plain string
+	}{
+		{"$E=mc^2$", "E=mc^2"},
+		{"$a+b=c$", "a+b=c"},
+		{"$$\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n$$", `\int_0^1 x^2\,dx = \frac{1}{3}`},
+		{"$x^n + y^n = z^n$", "x^n + y^n = z^n"},
+		{"$$\n\\sum_{i=1}^n i\n$$", `\sum_{i=1}^n i`},
+	} {
+		if got := strings.Count(res.Markdown, tc.md); got != 1 {
+			t.Errorf("markdown count for %q = %d, want 1\nmd:\n%s", tc.md, got, res.Markdown)
+		}
+		if got := strings.Count(res.PlainText, tc.plain); got != 1 {
+			t.Errorf("plain count for %q = %d, want 1\nplain:\n%s", tc.plain, got, res.PlainText)
+		}
+	}
+	for _, forbidden := range []string{"FORMATTED_INLINE", "PREVIEW_TEXT", "FORMATTED_PREVIEW", "FORMATTED_DISP", "DO_NOT_LEAK_JS", "DO_NOT_LEAK_JSON"} {
+		if strings.Contains(res.Markdown, forbidden) || strings.Contains(res.PlainText, forbidden) {
+			t.Errorf("unexpected MathJax/script artifact %q leaked\nmd:\n%s\nplain:\n%s", forbidden, res.Markdown, res.PlainText)
+		}
+	}
+}
+
+func TestNestedAndTableOmissionsAndAuthorLookalikeEscaping(t *testing.T) {
+	base, _ := url.Parse("https://notes.example.org/posts/omissions")
+
+	// 1. Real omissions inside blockquote and table cells.
+	realPage := `<!doctype html><html><head><title>Nested Omissions</title></head><body><article>
+		<p>This article verifies that omissions inside blockquotes and table cells stay structured without polluting searchable text.</p>
+		<blockquote><canvas width="300" height="120" aria-label="QuotedCanvas"></canvas></blockquote>
+		<table>
+			<thead><tr><th>Name</th><th>Visual</th></tr></thead>
+			<tbody>
+				<tr><td>Alpha</td><td><canvas width="300" height="120" aria-label="chartOne"></canvas></td></tr>
+				<tr><td>Beta</td><td><iframe width="300" height="120" src="https://observablehq.com/embed/42" title="SimEmbed"></iframe></td></tr>
+			</tbody>
+		</table>
+	</article></body></html>`
+	realRes := ExtractArticleWithOptions(strings.NewReader(realPage), base, ExtractOptions{})
+	if !strings.Contains(realRes.Markdown, "> > [!OMITTED:canvas id=om-1] QuotedCanvas") {
+		t.Fatalf("missing nested blockquote omission:\n%s", realRes.Markdown)
+	}
+	if !strings.Contains(realRes.Markdown, "| Alpha | [!OMITTED:canvas id=om-2 chartOne] |") {
+		t.Fatalf("missing inline table-cell canvas omission:\n%s", realRes.Markdown)
+	}
+	if !strings.Contains(realRes.Markdown, "| Beta | [!OMITTED:embed id=om-3 SimEmbed] ([Open original](https://observablehq.com/embed/42)) |") {
+		t.Fatalf("missing inline table-cell embed omission:\n%s", realRes.Markdown)
+	}
+	if strings.Contains(realRes.Markdown, "| > [!OMITTED:") {
+		t.Fatalf("table cell must never contain raw blockquote syntax:\n%s", realRes.Markdown)
+	}
+	oms := db.ParseArticleOmissions(model.LinkEmbed{URL: base.String(), ArticleMarkdown: realRes.Markdown, Status: "ready"})
+	if len(oms) != 3 || oms[0].Kind != "canvas" || oms[0].Label != "QuotedCanvas" ||
+		oms[1].Kind != "canvas" || oms[1].Label != "chartOne" ||
+		oms[2].Kind != "embed" || oms[2].Label != "SimEmbed" || oms[2].SourceURL != "https://observablehq.com/embed/42" {
+		t.Fatalf("unexpected parsed omissions: %+v", oms)
+	}
+	for _, synth := range []string{"id=om-1", "id=om-2", "id=om-3", "QuotedCanvas", "chartOne", "SimEmbed"} {
+		if strings.Contains(realRes.PlainText, synth) {
+			t.Errorf("synthetic omission text %q leaked into article_text:\n%s", synth, realRes.PlainText)
+		}
+	}
+
+	// 2. Hostile author-supplied lookalikes must produce 0 omissions and stay unescaped in plain text.
+	spoofPage := `<!doctype html><html><head><title>Spoof Test</title></head><body><article>
+		<p>This complete article discusses omission syntax literally across paragraphs, quotes, and tables without any missing visuals.</p>
+		<p>&gt; [!OMITTED:audio id=om-1] LiteralAngleExample</p>
+		<blockquote>[!omitted:canvas id=om-2] LiteralLowerExample</blockquote>
+		<blockquote><p>First quoted paragraph.</p><p>[!OMITTED:video id=om-3] ContinuationLookalike</p></blockquote>
+		<table><thead><tr><th>Kind</th><th>Example</th></tr></thead><tbody><tr><td>Row</td><td>[!omitted:canvas id=om-4] SpoofedCell</td></tr></tbody></table>
+		<p>Split span <span>[!</span><span>OMITTED:embed id=om-5] SplitSpanLookalike</span> example.</p>
+	</article></body></html>`
+	spoofRes := ExtractArticleWithOptions(strings.NewReader(spoofPage), base, ExtractOptions{})
+	if got := db.ParseArticleOmissions(model.LinkEmbed{URL: base.String(), ArticleMarkdown: spoofRes.Markdown, Status: "ready"}); len(got) != 0 {
+		t.Fatalf("author-supplied lookalikes created false omissions: %+v\nmd:\n%s", got, spoofRes.Markdown)
+	}
+	if !strings.Contains(spoofRes.Markdown, `\> \[!OMITTED:audio id=om-1] LiteralAngleExample`) {
+		t.Fatalf("expected leading > in non-blockquote paragraph to be escaped as \\> for Repair 1 parity:\n%s", spoofRes.Markdown)
+	}
+	if !strings.Contains(spoofRes.Markdown, `> \[!omitted:canvas id=om-2] LiteralLowerExample`) {
+		t.Fatalf("expected real blockquote lowercase lookalike to keep quote prefix and escape directive:\n%s", spoofRes.Markdown)
+	}
+	for _, wantPlain := range []string{
+		"> [!OMITTED:audio id=om-1] LiteralAngleExample",
+		"[!omitted:canvas id=om-2] LiteralLowerExample",
+		"[!OMITTED:video id=om-3] ContinuationLookalike",
+		"[!omitted:canvas id=om-4] SpoofedCell",
+		"[!OMITTED:embed id=om-5] SplitSpanLookalike",
+	} {
+		if !strings.Contains(spoofRes.PlainText, wantPlain) {
+			t.Errorf("article_text missing unescaped literal %q\nplain:\n%s", wantPlain, spoofRes.PlainText)
+		}
+	}
+	if strings.Contains(spoofRes.PlainText, `\[!`) {
+		t.Errorf("escape backslash leaked into article_text:\n%s", spoofRes.PlainText)
+	}
+}
+
+func TestHiddenVisualsExcludedAndChartNoscriptImageExtracted(t *testing.T) {
+	base, _ := url.Parse("https://notes.example.org/posts/vis")
+
+	// P2-01: hidden inline styles, hidden attr, and aria-hidden must suppress false omissions.
+	hiddenPage := `<!doctype html><html><head><title>Hidden Visuals</title></head><body><article>
+		<p>Complete prose article containing several hidden DOM elements that must never trigger missing-content warnings in the archive.</p>
+		<canvas width="320" height="80" style="display: none;"></canvas>
+		<video style="display:none" src="/hidden.mp4"></video>
+		<audio style="visibility: hidden !important;" src="/hidden.mp3"></audio>
+		<iframe style="DISPLAY: NONE;" width="600" height="300" src="https://example.org/embed"></iframe>
+		<div class="recharts-wrapper" style="visibility: collapse"></div>
+		<svg width="300" height="120" viewBox="0 0 300 120" style="display: none;"><rect width="300" height="120" fill="#111"/></svg>
+	</article></body></html>`
+	hiddenRes := ExtractArticleWithOptions(strings.NewReader(hiddenPage), base, ExtractOptions{})
+	if len(hiddenRes.InlineAssets) != 0 {
+		t.Fatalf("hidden SVG produced asset: %+v", hiddenRes.InlineAssets)
+	}
+	if oms := db.ParseArticleOmissions(model.LinkEmbed{URL: base.String(), ArticleMarkdown: hiddenRes.Markdown, Status: "ready"}); len(oms) != 0 {
+		t.Fatalf("hidden visuals produced false omissions: %+v\nmd:\n%s", oms, hiddenRes.Markdown)
+	}
+
+	// P2-02: chart mount with <noscript><img ...><p>...</p></noscript> extracts static image + prose once without interactive_chart omission.
+	chartFallbackPage := `<!doctype html><html><head><title>Chart Fallback</title></head><body><article>
+		<p>Article evaluating a static fallback image provided inside a chart mount's noscript container for full offline fidelity.</p>
+		<figure>
+			<div class="chart"><noscript><img src="/fallback.svg" alt="Fallback graph"><p>Graph for the display.</p></noscript></div>
+			<figcaption>Figure caption here.</figcaption>
+		</figure>
+		<figure>
+			<img src="/already-shown.png" alt="Already shown">
+			<div class="recharts-wrapper"><noscript><img src="/already-shown.png" alt="Already shown"><p>Duplicate fallback summary.</p></noscript></div>
+		</figure>
+	</article></body></html>`
+	fbRes := ExtractArticleWithOptions(strings.NewReader(chartFallbackPage), base, ExtractOptions{})
+	if !strings.Contains(fbRes.Markdown, "![Fallback graph](https://notes.example.org/fallback.svg)") {
+		t.Fatalf("noscript fallback chart image was discarded:\n%s", fbRes.Markdown)
+	}
+	if got := strings.Count(fbRes.Markdown, "Graph for the display."); got != 1 {
+		t.Fatalf("expected fallback prose once in markdown, got %d:\n%s", got, fbRes.Markdown)
+	}
+	if got := strings.Count(fbRes.PlainText, "Graph for the display."); got != 1 {
+		t.Fatalf("expected fallback prose once in plain text, got %d:\n%s", got, fbRes.PlainText)
+	}
+	// First chart mount was satisfied by /fallback.svg; second had its duplicate img deduped against sibling.
+	if strings.Count(fbRes.Markdown, "https://notes.example.org/already-shown.png") != 1 {
+		t.Fatalf("sibling image was not deduplicated:\n%s", fbRes.Markdown)
+	}
+	// Verify first figure did NOT emit a spurious interactive_chart omission (only second deduped empty mount could, if no new image).
+	firstFigEnd := strings.Index(fbRes.Markdown, "Figure caption here.")
+	if firstFigEnd < 0 || strings.Contains(fbRes.Markdown[:firstFigEnd], "[!OMITTED:interactive_chart") {
+		t.Fatalf("chart with valid noscript static image emitted false interactive_chart omission:\n%s", fbRes.Markdown)
 	}
 }

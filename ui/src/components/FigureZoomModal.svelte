@@ -1,6 +1,6 @@
 <script lang="ts">
   import { resolveAssetUrl } from '../lib/api';
-  import { isMeaningfulFigureCaption } from '../lib/article';
+  import { isMeaningfulFigureCaption, mediaNeedsMat } from '../lib/article';
   import { safeExternalLink } from '../lib/externalLink';
   import { escape, showDialog } from '../lib/focus';
   import type { LinkMedia } from '../lib/types';
@@ -21,16 +21,39 @@
   let actualSize = $state(false);
   let naturalWidth = $state(0);
   let naturalHeight = $state(0);
+  let matOverride = $state<'light' | 'dark' | null>(null);
 
   const src = $derived(resolveAssetUrl(media.blob_url));
-  const needsMat = $derived(Boolean(media.transparent || media.mime_type === 'image/svg+xml'));
+  const isSvg = $derived(media.mime_type === 'image/svg+xml');
+  const canToggleMat = $derived(Boolean(isSvg || media.transparent));
+  const recommendedMat = $derived<'light' | 'none'>(mediaNeedsMat(media) ? 'light' : 'none');
+  const activeMat = $derived<'light' | 'dark' | 'none'>(
+    matOverride ?? recommendedMat
+  );
+  const showingNonRecommendedDarkMat = $derived(recommendedMat === 'light' && activeMat === 'dark');
+
+  $effect(() => {
+    void media;
+    matOverride = null;
+    actualSize = false;
+  });
   const title = $derived(isMeaningfulFigureCaption(alt) ? alt.trim() : 'Figure');
   const dims = $derived.by(() => {
     const w = media.width || naturalWidth;
     const h = media.height || naturalHeight;
     return w > 0 && h > 0 ? `${w} × ${h}` : '';
   });
+  const svgZoomStyle = $derived.by(() => {
+    if (!actualSize || !isSvg) return undefined;
+    const baseW = media.width || naturalWidth || 720;
+    const targetW = Math.min(1800, Math.max(baseW, Math.round(baseW * 1.75)));
+    return `width: ${targetW}px; height: auto;`;
+  });
   const safeSource = $derived(sourceUrl && safeExternalLink(sourceUrl) ? sourceUrl : '');
+
+  function toggleMat() {
+    matOverride = activeMat === 'dark' ? 'light' : 'dark';
+  }
 </script>
 
 <dialog
@@ -47,21 +70,33 @@
   <div class="shell">
     <header data-tauri-drag-region>
       <div class="title-group">
-        <span class="title">{title}</span>
+        <span class="title" title={alt.trim() || undefined}>{title}</span>
         {#if dims}
           <span class="dims font-mono-meta">{dims}</span>
         {/if}
       </div>
       <div class="actions">
+        {#if canToggleMat}
+          <button
+            type="button"
+            class="action-btn"
+            aria-pressed={activeMat === 'dark'}
+            onclick={toggleMat}
+            title={activeMat === 'dark' ? 'Switch backing to light mat' : 'Switch backing to dark mat'}
+          >
+            <Icon name={activeMat === 'dark' ? 'sun' : 'moon'} size={13} />
+            <span>{activeMat === 'dark' ? 'Light mat' : 'Dark mat'}</span>
+          </button>
+        {/if}
         <button
           type="button"
           class="action-btn"
           aria-pressed={actualSize}
           onclick={() => { actualSize = !actualSize; }}
-          title={actualSize ? 'Fit to window' : 'View actual size'}
+          title={actualSize ? 'Fit to window' : isSvg ? 'Zoom vector diagram' : 'View actual size'}
         >
           <Icon name={actualSize ? 'zoom-out' : 'zoom-in'} size={13} />
-          <span>{actualSize ? 'Fit' : '100%'}</span>
+          <span>{actualSize ? 'Fit' : isSvg ? 'Zoom' : '100%'}</span>
         </button>
         {#if safeSource}
           <a
@@ -87,18 +122,37 @@
       </div>
     </header>
 
+    {#if showingNonRecommendedDarkMat}
+      <div class="mat-hint" role="status" data-figure-mat-hint>
+        <div class="mat-hint-copy">
+          <Icon name="info" size={13} class="mat-hint-icon" />
+          <span>Dark mat can reduce contrast on dark-ink diagrams.</span>
+        </div>
+        <button
+          type="button"
+          class="mat-reset-btn"
+          onclick={() => { matOverride = null; }}
+        >
+          <Icon name="sun" size={12} />
+          <span>Use Light mat</span>
+        </button>
+      </div>
+    {/if}
+
     <div class="stage" class:actual={actualSize}>
       <button
         type="button"
         class="stage-frame"
-        class:has-mat={needsMat}
+        class:has-mat={activeMat === 'light'}
+        class:has-dark-mat={activeMat === 'dark'}
         class:actual={actualSize}
         onclick={() => { actualSize = !actualSize; }}
-        aria-label={actualSize ? 'Fit image to window' : 'Zoom image to actual size'}
+        aria-label={actualSize ? 'Fit image to window' : 'Zoom image'}
       >
         <img
           {src}
           alt={alt || ''}
+          style={svgZoomStyle}
           draggable="false"
           onload={(e) => {
             const el = e.currentTarget as HTMLImageElement;
@@ -209,6 +263,50 @@
     background: var(--bg-hover);
     color: var(--ink-primary);
   }
+  .mat-hint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    font-size: 12px;
+    line-height: 1.35;
+    flex: none;
+  }
+  .mat-hint-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .mat-hint-copy :global(.mat-hint-icon) {
+    color: var(--ink-muted);
+    flex: none;
+  }
+  .mat-reset-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 120ms, background-color 120ms;
+  }
+  .mat-reset-btn:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+  }
   .stage {
     flex: 1;
     min-height: 0;
@@ -236,6 +334,10 @@
   }
   .stage-frame.has-mat {
     background: var(--figure-mat);
+    padding: 14px;
+  }
+  .stage-frame.has-dark-mat {
+    background: var(--bg-media);
     padding: 14px;
   }
   .stage-frame img {
