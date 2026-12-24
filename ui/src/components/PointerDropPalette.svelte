@@ -55,10 +55,14 @@
     rowIds = paletteChannels(channels, libraryId).map(ch => ch.id);
   }
 
+  function nestedPanelActive(): boolean {
+    return typeof document !== 'undefined' && Boolean(document.querySelector('[data-qf-nested-panel]'));
+  }
+
   function over(e: DragEvent) {
     const data = e.dataTransfer;
     if (!data) return;
-    if (shouldIgnoreFileDrop(e)) {
+    if (nestedPanelActive() || shouldIgnoreFileDrop(e)) {
       if (!e.defaultPrevented) {
         e.preventDefault();
         data.dropEffect = 'none';
@@ -87,6 +91,10 @@
     const target = e.target instanceof Element ? e.target : null;
     const id = anchor && e.altKey && target?.closest<HTMLElement>('[data-palette-id]')?.dataset.paletteId;
     reset();
+    if (nestedPanelActive()) {
+      e.preventDefault();
+      return;
+    }
     if (e.defaultPrevented) return;
     if (shouldIgnoreFileDrop(e)) {
       e.preventDefault();

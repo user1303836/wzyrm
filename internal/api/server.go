@@ -407,6 +407,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/links/lookup", s.handleLookupLink)
 	s.mux.HandleFunc("POST /api/v1/links/{id}/cache-media", s.handleCacheLinkMedia)
 	s.mux.HandleFunc("POST /api/v1/export/bundle", s.handleExportBundle)
+	s.mux.HandleFunc("POST /api/v1/take/lookup", s.handleTakeLookup)
+	s.mux.HandleFunc("POST /api/v1/take/verify", s.handleTakeVerify)
 	s.mux.HandleFunc("GET /api/v1/items", s.handleListGlobalItems)
 	s.mux.HandleFunc("POST /api/v1/items", s.handleCreateItem)
 	s.mux.HandleFunc("POST /api/v1/items/batch", s.handleBatchItems)
@@ -529,6 +531,9 @@ func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cleanPath := path.Clean(r.URL.Path)
 		isAPI := strings.HasPrefix(cleanPath, "/api/") || cleanPath == "/share-target"
+		if cleanPath == "/api/v1/take/lookup" || cleanPath == "/api/v1/take/verify" {
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
 
 		origin := r.Header.Get("Origin")
 		if isAPI || origin != "" {

@@ -1508,3 +1508,82 @@ export async function getFileTypeIcon(params: {
     return null;
   }
 }
+
+export interface LocalFileDigest {
+  display_name: string;
+  size_bytes: number;
+  sha256: string;
+}
+
+export interface PickedFolder {
+  path: string;
+  display_name: string;
+}
+
+export interface TakePublishEntry {
+  item_id: string;
+  attachment_id: string;
+  channel_id: string;
+  filename: string;
+  sha256: string;
+  size: number;
+}
+
+export type TakePublishStatus = 'ok' | 'ok_with_warning' | 'partial' | 'cancelled';
+
+export interface TakePublishResult {
+  status: TakePublishStatus;
+  target_dir: string;
+  written_paths: string[];
+  written_names: string[];
+  count: number;
+  warning?: string | null;
+  failed_name?: string | null;
+  message?: string | null;
+}
+
+export async function pickLocalFileDigest(title?: string | null): Promise<LocalFileDigest | null> {
+  if (!isTauri()) return null;
+  return invokeTauri<LocalFileDigest | null>('pick_local_file_digest', {
+    title: title ?? null
+  });
+}
+
+export async function pickTakeFolder(title?: string | null): Promise<PickedFolder | null> {
+  if (!isTauri()) return null;
+  const res = await invokeTauri<PickedFolder | null>('pick_take_folder', {
+    title: title ?? null
+  });
+  return res && typeof res.path === 'string' && res.path.length > 0 ? res : null;
+}
+
+export async function planTakeFilenames(names: string[]): Promise<string[]> {
+  if (!isTauri()) return names;
+  return invokeTauri<string[]>('plan_take_filenames', { names });
+}
+
+export async function cancelTakePublish(operationId: string): Promise<boolean> {
+  if (!isTauri() || !operationId) return false;
+  return invokeTauri<boolean>('cancel_take_publish', { operationId });
+}
+
+export async function takePublishOriginals(params: {
+  targetDir: string;
+  seedSha256: string;
+  entries: TakePublishEntry[];
+  operationId?: string | null;
+  baseUrl?: string;
+  token?: string | null;
+}): Promise<TakePublishResult> {
+  if (!isTauri()) {
+    throw new Error('Putting originals directly into a folder is only available in the desktop app.');
+  }
+  return invokeTauri<TakePublishResult>('take_publish_originals', {
+    baseUrl: params.baseUrl ?? getEffectiveHubUrl(),
+    token: params.token !== undefined ? params.token : getAuthToken(),
+    targetDir: params.targetDir,
+    seedSha256: params.seedSha256,
+    entries: params.entries,
+    operationId: params.operationId ?? null
+  });
+}

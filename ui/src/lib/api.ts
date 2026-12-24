@@ -1762,6 +1762,418 @@ export async function cacheLinkMedia(linkId: string): Promise<{ link: LinkEmbed;
   );
 }
 
+export interface TakeAttachment {
+  id: string;
+  item_id: string;
+  channel_id: string;
+  filename: string;
+  mime_type: string;
+  size: number;
+  sha256: string;
+  duration_ms?: number | null;
+  sort_order: number;
+  audition_eligible?: boolean;
+}
+
+export interface TakeMatchedPost {
+  item_id: string;
+  item_seq: number;
+  channel_id: string;
+  channel_slug: string;
+  channel_name: string;
+  created_at: string;
+  snippet: string;
+  matched: TakeAttachment[];
+  matched_count: number;
+  companions: TakeAttachment[];
+  companion_overflow?: boolean;
+}
+
+export interface TakeCapabilities {
+  can_read_content: boolean;
+  can_jump_channel: boolean;
+}
+
+export type TakeLookupStatus =
+  | 'ok'
+  | 'not_found'
+  | 'no_companions'
+  | 'too_many_posts'
+  | 'too_many_companions';
+
+export interface TakeLookupResponse {
+  status: TakeLookupStatus;
+  scoped_channel_id: string;
+  posts: TakeMatchedPost[];
+  capabilities: TakeCapabilities;
+}
+
+export interface TakeVerifyTarget {
+  item_id: string;
+  attachment_id: string;
+  expected_channel: string;
+  expected_hash: string;
+  expected_size: number;
+}
+
+export interface TakeVerifyResponse {
+  ok: boolean;
+  verified_count: number;
+}
+
+export class TakeProtocolError extends Error {
+  constructor(message = 'The hub returned an unexpected response.') {
+    super(message);
+    this.name = 'TakeProtocolError';
+  }
+}
+
+const VALID_TAKE_STATUSES = new Set<string>([
+  'ok',
+  'not_found',
+  'no_companions',
+  'too_many_posts',
+  'too_many_companions'
+]);
+const TAKE_SHA256_RE = /^[0-9a-f]{64}$/;
+const TAKE_ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/;
+const MAX_TAKE_POSTS = 8;
+const MAX_TAKE_COMPANIONS_PER_POST = 16;
+const MAX_TAKE_MATCHED_EXAMPLES_PER_POST = 16;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+// F11: reject impossible calendar dates (e.g. 2026-02-31T12:00:00Z) that JS Date.parse would silently roll over.
+function isValidTakeTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = TAKE_ISO_TIMESTAMP_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (
+    utc.getUTCFullYear() !== year ||
+    utc.getUTCMonth() !== month - 1 ||
+    utc.getUTCDate() !== day
+  ) {
+    return false;
+  }
+  const tz = match[8];
+  if (tz !== 'Z') {
+    const offH = Number(tz.slice(1, 3));
+    const offM = Number(tz.slice(4, 6));
+    if (offH > 23 || offM > 59) return false;
+  }
+  return !Number.isNaN(Date.parse(value));
+}
+
+function validateTakeAttachment(raw: unknown, parentItemId: string, parentChannelId: string): TakeAttachment {
+  if (!isPlainObject(raw)) {
+    throw new TakeProtocolError('Malformed attachment in Take response.');
+  }
+  if (
+    !isNonBlankString(raw.id) ||
+    typeof raw.item_id !== 'string' || raw.item_id !== parentItemId ||
+    typeof raw.channel_id !== 'string' || raw.channel_id !== parentChannelId ||
+    !isNonBlankString(raw.filename) ||
+    typeof raw.mime_type !== 'string' ||
+    typeof raw.size !== 'number' || !Number.isInteger(raw.size) || raw.size < 0 ||
+    typeof raw.sha256 !== 'string' || !TAKE_SHA256_RE.test(raw.sha256) ||
+    typeof raw.sort_order !== 'number' || !Number.isFinite(raw.sort_order)
+  ) {
+    throw new TakeProtocolError('Malformed attachment fields in Take response.');
+  }
+  if (raw.duration_ms !== undefined && raw.duration_ms !== null && (typeof raw.duration_ms !== 'number' || !Number.isFinite(raw.duration_ms))) {
+    throw new TakeProtocolError('Malformed attachment duration in Take response.');
+  }
+  if (raw.audition_eligible !== undefined && typeof raw.audition_eligible !== 'boolean') {
+    throw new TakeProtocolError('Malformed audition eligibility in Take response.');
+  }
+  return {
+    id: raw.id,
+    item_id: raw.item_id,
+    channel_id: raw.channel_id,
+    filename: raw.filename,
+    mime_type: raw.mime_type,
+    size: raw.size,
+    sha256: raw.sha256,
+    duration_ms: raw.duration_ms as number | null | undefined,
+    sort_order: raw.sort_order,
+    ...(raw.audition_eligible !== undefined ? { audition_eligible: raw.audition_eligible } : {})
+  };
+}
+
+function validateTakePost(
+  raw: unknown,
+  seenAttachmentIds: Set<string>,
+  requestedSha256?: string
+): TakeMatchedPost {
+  if (!isPlainObject(raw)) {
+    throw new TakeProtocolError('Malformed post in Take response.');
+  }
+  if (
+    !isNonBlankString(raw.item_id) ||
+    typeof raw.item_seq !== 'number' || !Number.isFinite(raw.item_seq) ||
+    !isNonBlankString(raw.channel_id) ||
+    typeof raw.channel_slug !== 'string' ||
+    typeof raw.channel_name !== 'string' ||
+    !isValidTakeTimestamp(raw.created_at) ||
+    typeof raw.snippet !== 'string' ||
+    !Array.isArray(raw.matched) || raw.matched.length < 1 || raw.matched.length > MAX_TAKE_MATCHED_EXAMPLES_PER_POST ||
+    !Array.isArray(raw.companions) || raw.companions.length > MAX_TAKE_COMPANIONS_PER_POST
+  ) {
+    throw new TakeProtocolError('Malformed post fields in Take response.');
+  }
+  if (raw.companion_overflow !== undefined && typeof raw.companion_overflow !== 'boolean') {
+    throw new TakeProtocolError('Malformed companion overflow flag in Take response.');
+  }
+  let matchedCount: number;
+  if (raw.matched_count !== undefined) {
+    if (
+      typeof raw.matched_count !== 'number' ||
+      !Number.isInteger(raw.matched_count) ||
+      raw.matched_count < raw.matched.length
+    ) {
+      throw new TakeProtocolError('Malformed matched_count in Take response.');
+    }
+    matchedCount = raw.matched_count;
+  } else {
+    matchedCount = raw.matched.length;
+  }
+
+  const matched: TakeAttachment[] = [];
+  for (const entry of raw.matched) {
+    const att = validateTakeAttachment(entry, raw.item_id, raw.channel_id);
+    if (seenAttachmentIds.has(att.id)) {
+      throw new TakeProtocolError('Duplicate attachment ID in Take response.');
+    }
+    if (requestedSha256 && att.sha256 !== requestedSha256) {
+      throw new TakeProtocolError('Matched example digest did not match requested file.');
+    }
+    seenAttachmentIds.add(att.id);
+    matched.push(att);
+  }
+
+  const companions: TakeAttachment[] = [];
+  for (const entry of raw.companions) {
+    const att = validateTakeAttachment(entry, raw.item_id, raw.channel_id);
+    if (seenAttachmentIds.has(att.id)) {
+      throw new TakeProtocolError('Duplicate attachment ID in Take response.');
+    }
+    seenAttachmentIds.add(att.id);
+    companions.push(att);
+  }
+
+  return {
+    item_id: raw.item_id,
+    item_seq: raw.item_seq,
+    channel_id: raw.channel_id,
+    channel_slug: raw.channel_slug,
+    channel_name: raw.channel_name,
+    created_at: raw.created_at,
+    snippet: raw.snippet,
+    matched,
+    matched_count: matchedCount,
+    companions,
+    ...(raw.companion_overflow !== undefined ? { companion_overflow: raw.companion_overflow } : {})
+  };
+}
+
+export function validateTakeLookupResponse(
+  raw: unknown,
+  opts?: { expectedChannelId?: string | null; exactChannelId?: boolean; requestedSha256?: string }
+): TakeLookupResponse {
+  if (!isPlainObject(raw)) {
+    throw new TakeProtocolError('Malformed Take lookup payload.');
+  }
+  if (
+    typeof raw.status !== 'string' ||
+    !VALID_TAKE_STATUSES.has(raw.status) ||
+    typeof raw.scoped_channel_id !== 'string' ||
+    !Array.isArray(raw.posts) ||
+    raw.posts.length > MAX_TAKE_POSTS
+  ) {
+    throw new TakeProtocolError('Malformed Take lookup envelope.');
+  }
+  // F16: require explicit capabilities grants; fail closed on missing or malformed capability metadata.
+  if (
+    !isPlainObject(raw.capabilities) ||
+    typeof raw.capabilities.can_read_content !== 'boolean' ||
+    typeof raw.capabilities.can_jump_channel !== 'boolean'
+  ) {
+    throw new TakeProtocolError('Missing or malformed Take capabilities.');
+  }
+  const capabilities: TakeCapabilities = {
+    can_read_content: raw.capabilities.can_read_content,
+    can_jump_channel: raw.capabilities.can_jump_channel
+  };
+
+  const expectedScope = opts?.expectedChannelId?.trim() || null;
+  if (expectedScope) {
+    if (!isNonBlankString(raw.scoped_channel_id)) {
+      throw new TakeProtocolError('Scoped Take response omitted scoped_channel_id.');
+    }
+    if (opts?.exactChannelId && raw.scoped_channel_id !== expectedScope) {
+      throw new TakeProtocolError('Scoped Take response did not match requested channel.');
+    }
+  } else if (raw.scoped_channel_id !== '') {
+    throw new TakeProtocolError('Unscoped Take response returned unexpected channel scope.');
+  }
+
+  const seenPostIds = new Set<string>();
+  const seenAttachmentIds = new Set<string>();
+  const posts: TakeMatchedPost[] = [];
+  let totalCompanions = 0;
+  for (const rawPost of raw.posts) {
+    const post = validateTakePost(rawPost, seenAttachmentIds, opts?.requestedSha256);
+    if (seenPostIds.has(post.item_id)) {
+      throw new TakeProtocolError('Duplicate post ID in Take response.');
+    }
+    if (expectedScope && post.channel_id !== raw.scoped_channel_id) {
+      throw new TakeProtocolError('Returned post channel does not match requested channel scope.');
+    }
+    seenPostIds.add(post.item_id);
+    totalCompanions += post.companions.length;
+    posts.push(post);
+  }
+
+  const status = raw.status as TakeLookupStatus;
+  if (status === 'ok' && (posts.length === 0 || totalCompanions === 0)) {
+    throw new TakeProtocolError('Invalid ok Take response without companions.');
+  }
+  if ((status === 'not_found' || status === 'too_many_posts') && posts.length !== 0) {
+    throw new TakeProtocolError(`Invalid ${status} Take response with posts.`);
+  }
+  if ((status === 'no_companions' || status === 'too_many_companions') && (posts.length === 0 || totalCompanions !== 0)) {
+    throw new TakeProtocolError(`Invalid ${status} Take response post cardinality.`);
+  }
+
+  return {
+    status,
+    scoped_channel_id: raw.scoped_channel_id,
+    posts,
+    capabilities
+  };
+}
+
+export function validateTakeVerifyResponse(raw: unknown, expectedCount: number): TakeVerifyResponse {
+  if (!isPlainObject(raw)) {
+    throw new TakeProtocolError('Malformed Take verify payload.');
+  }
+  if (
+    raw.ok !== true ||
+    typeof raw.verified_count !== 'number' ||
+    !Number.isInteger(raw.verified_count) ||
+    raw.verified_count !== expectedCount
+  ) {
+    throw new TakeProtocolError('Take verification did not confirm every selected file.');
+  }
+  return { ok: true, verified_count: raw.verified_count };
+}
+
+async function takePostJSON(
+  path: string,
+  body: Record<string, unknown>,
+  opts?: { signal?: AbortSignal; timeoutMs?: number }
+): Promise<unknown> {
+  const timeoutMs = opts?.timeoutMs ?? 10_000;
+  const controller = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => controller.abort();
+  opts?.signal?.addEventListener('abort', onParentAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    if (opts?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const headers = baseHeaders({ 'Content-Type': 'application/json' });
+    if (!hubsWithoutClientId.has(getEffectiveHubUrl())) {
+      headers['X-Wzyrm-Client'] = clientId;
+    }
+    const resp = await globalThis.fetch(resolveApiUrl(path), {
+      method: 'POST',
+      cache: 'no-store',
+      redirect: 'error',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      let data: Record<string, unknown> | undefined;
+      try {
+        const err = (await resp.json()) as Record<string, unknown>;
+        data = err;
+        if (typeof err?.error === 'string' && err.error) msg = err.error;
+      } catch {}
+      throw new HttpError(resp.status, msg, data);
+    }
+    if (resp.status !== 200) {
+      throw new TakeProtocolError(`Unexpected HTTP ${resp.status} from Take endpoint.`);
+    }
+    try {
+      return await resp.json();
+    } catch {
+      throw new TakeProtocolError('Hub returned invalid JSON for Take request.');
+    }
+  } catch (err) {
+    if (timedOut && !opts?.signal?.aborted) {
+      const timeoutErr = new Error('Take request timed out');
+      timeoutErr.name = 'TimeoutError';
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    opts?.signal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+export async function lookupTakeByHash(
+  sha256: string,
+  channelId?: string | null,
+  opts?: { signal?: AbortSignal; timeoutMs?: number; exactChannelId?: boolean }
+): Promise<TakeLookupResponse> {
+  const payload: Record<string, unknown> = { sha256 };
+  if (channelId) payload.channel_id = channelId;
+  const raw = await takePostJSON('/api/v1/take/lookup', payload, opts);
+  return validateTakeLookupResponse(raw, {
+    expectedChannelId: channelId ?? null,
+    exactChannelId: opts?.exactChannelId ?? Boolean(channelId),
+    requestedSha256: sha256
+  });
+}
+
+export async function verifyTakeOriginals(
+  seedSha256: string,
+  targets: TakeVerifyTarget[],
+  opts?: { signal?: AbortSignal; timeoutMs?: number }
+): Promise<TakeVerifyResponse> {
+  const raw = await takePostJSON(
+    '/api/v1/take/verify',
+    { seed_sha256: seedSha256, targets },
+    opts
+  );
+  return validateTakeVerifyResponse(raw, targets.length);
+}
+
 export function connectEventSocket(opts: {
   getSinceSeq: () => number | undefined;
   onEvent: (ev: WSEvent) => void;

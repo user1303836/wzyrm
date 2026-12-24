@@ -34,9 +34,21 @@
   import { savedRegionFile } from '../lib/pieces';
   import ShareDialog from './ShareDialog.svelte';
   import AroundTimeDrawer from './AroundTimeDrawer.svelte';
+  import TakePanel from './TakePanel.svelte';
   import AssetPreview from './AssetPreview.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon, { type IconName } from './Icon.svelte';
+  import { shouldShowTakeColdStartRow } from '../lib/take';
+  import {
+    closeTakeSession,
+    hasActiveTakeWork,
+    isTakeSessionOpen,
+    markQuickFindMounted,
+    openTakeSession,
+    resetTakeSessionOnLibrarySwitch,
+    scheduleQuickFindUnmount,
+    subscribeTakeSession
+  } from '../lib/takeSession';
 
   let {
     floating = false, scopeChannelSlug = null, initialQuery = '', initialState, initialImage = null, workspace, channels, tags = [], recentItems = [],
@@ -115,6 +127,16 @@
   let menu = $state(false);
   let sharing = $state.raw<ShelfTarget[] | null>(null);
   let aroundAnchor = $state.raw<Item | null>(null);
+  let takeOpen = $state(untrack(() => !floating && isTakeSessionOpen(libraryId)));
+  let takeBusy = $state(untrack(() => !floating && hasActiveTakeWork(libraryId)));
+  let prevTakeLibraryId = untrack(() => libraryId);
+  let takeSaved = $state.raw<{
+    query: string;
+    literal: boolean;
+    scopeCleared: boolean;
+    selected: FindSelection | null;
+    scrollTop: number;
+  } | null>(null);
   let actionIndex = $state(0);
   let busy = $state(false);
   let notice = $state('');
@@ -140,6 +162,7 @@
   let firstSearch = true;
   let immediate = false;
   const pendingJump = quickFindJump();
+  let takeJumpController: AbortController | null = null;
   let held = $state.raw<{ channels: Channel[]; groups: ResultGroup[] }>();
   let pointer: { x: number; y: number } | undefined;
 
@@ -186,8 +209,36 @@
   $effect(() => {
     void scopeId;
     void libraryId;
+    takeJumpController?.abort();
+    takeJumpController = null;
     recents = remote = null;
     recall = { used: [], opened: [] };
+  });
+
+  $effect(() => {
+    if (floating) return;
+    const lib = libraryId;
+    if (lib !== prevTakeLibraryId) {
+      const oldLib = prevTakeLibraryId;
+      prevTakeLibraryId = lib;
+      takeJumpController?.abort();
+      takeJumpController = null;
+      resetTakeSessionOnLibrarySwitch(oldLib);
+      takeOpen = isTakeSessionOpen(lib);
+      takeBusy = hasActiveTakeWork(lib);
+    }
+    takeBusy = hasActiveTakeWork(lib);
+    return subscribeTakeSession(lib, (session) => {
+      const activeWork =
+        session.activePublish !== null ||
+        session.activeBrowserPrepare !== null ||
+        session.phase === 'publishing' ||
+        session.browserDispatchActive;
+      takeBusy = activeWork;
+      if (session.open || activeWork) {
+        takeOpen = true;
+      }
+    });
   });
 
   $effect(() => {
@@ -459,6 +510,14 @@
   const currentChannel = $derived(channelHits[index]);
   const waiting = $derived(searching ? loading || (indexing && !results.length) : recents === null && !recentError);
   const canWiden = $derived(Boolean(searching && !visual && (scope || unscoped !== null) && !waiting && !searchError && !keys.length));
+  const showTakeColdStart = $derived(shouldShowTakeColdStartRow({
+    floating,
+    query,
+    hasChips: chips.length > 0,
+    hasVisual: Boolean(visual),
+    takeOpen,
+    pinning
+  }));
 
   export function snapshot(): QuickFindState {
     const id = currentChannel ? `channel:${currentChannel.id}` : active?.item.id;
@@ -592,7 +651,84 @@
   }
 
   function nestedPanelOpen(eventTarget: EventTarget | null) {
-    return hasNestedQuickFindPanel(overlay, eventTarget, { sharing: Boolean(sharing), aroundAnchor });
+    return takeOpen || hasNestedQuickFindPanel(overlay, eventTarget, { sharing: Boolean(sharing), aroundAnchor });
+  }
+
+  function dismissQuickFind() {
+    if (takeBusy || (!floating && hasActiveTakeWork(libraryId))) return;
+    if (!floating) {
+      closeTakeSession(libraryId);
+    }
+    onClose();
+  }
+
+  function openTake() {
+    if (floating) return;
+    pendingJump.cancel();
+    menu = false;
+    panel = null;
+    pinning = false;
+    const saved = {
+      query,
+      literal,
+      scopeCleared,
+      selected,
+      scrollTop: list?.scrollTop ?? 0
+    };
+    takeSaved = saved;
+    const matchedChannel = scope ? channels.find((c) => c.slug === scope || c.id === scope) : undefined;
+    const initialScope = matchedChannel
+      ? { id: matchedChannel.id, slug: matchedChannel.slug }
+      : scopeId && scope
+        ? { id: scopeId, slug: scope }
+        : null;
+    openTakeSession(libraryId, saved, initialScope);
+    takeOpen = true;
+  }
+
+  function closeTake() {
+    if (hasActiveTakeWork(libraryId)) return;
+    takeJumpController?.abort();
+    takeJumpController = null;
+    const saved = closeTakeSession(libraryId) ?? takeSaved;
+    takeSaved = null;
+    takeOpen = false;
+    takeBusy = false;
+    if (saved) {
+      query = saved.query;
+      literal = saved.literal;
+      scopeCleared = saved.scopeCleared;
+      selected = saved.selected;
+    }
+    void tick().then(() => {
+      if (disposed) return;
+      if (saved && list) list.scrollTop = saved.scrollTop;
+      input?.focus({ preventScroll: true });
+    });
+  }
+
+  async function jumpFromTake(itemId: string, signal?: AbortSignal, isCurrent?: () => boolean) {
+    if (signal?.aborted || disposed || (isCurrent && !isCurrent())) return;
+    takeJumpController?.abort();
+    const request = new AbortController();
+    takeJumpController = request;
+    const onCallerAbort = () => request.abort();
+    signal?.addEventListener('abort', onCallerAbort, { once: true });
+    try {
+      const item = await fetchItem(itemId, request.signal);
+      if (signal?.aborted || request.signal.aborted || disposed || (isCurrent && !isCurrent())) return;
+      await onSelectItem(item, request);
+      if (signal?.aborted || request.signal.aborted || (isCurrent && !isCurrent())) return;
+      if (!disposed) {
+        rememberOpened(libraryId, item.id);
+      }
+      closeTakeSession(libraryId);
+    } finally {
+      signal?.removeEventListener('abort', onCallerAbort);
+      if (takeJumpController === request) {
+        takeJumpController = null;
+      }
+    }
   }
 
   function handlePaste(event: ClipboardEvent) {
@@ -623,6 +759,15 @@
   }
 
   function handleDrop(e: DragEvent) {
+    if (takeOpen) {
+      if (e.dataTransfer?.types.includes('Files')) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = 'none';
+      }
+      dropActive = false;
+      return;
+    }
     if (nestedPanelOpen(e.target)) return;
     if (e.type === 'dragleave') {
       if (!e.relatedTarget) dropActive = false;
@@ -638,6 +783,7 @@
   }
 
   function trackInteraction(e: Event) {
+    if (takeOpen) return;
     if (e.type === 'pointerdown' || e.target !== input) pendingJump.cancel();
     if (panel && e.target instanceof Element && !e.target.closest('[data-filter-menu],[data-filter-trigger]')) panel = null;
   }
@@ -917,7 +1063,7 @@
         panel && (() => { panel = null; input.focus(); }),
         menu && toggleActions,
         pinning && (() => { pinning = false; input.focus(); }),
-        onClose
+        dismissQuickFind
       ]);
       return;
     }
@@ -989,7 +1135,8 @@
   }
 
   onMount(() => {
-    autofocus(input, 'end');
+    if (!floating) markQuickFindMounted(libraryId);
+    if (!takeOpen) autofocus(input, 'end');
     void syncUsage(libraryId);
     const refreshMemory = () => memoryRevision++;
     const syncReuse = (event: StorageEvent) => {
@@ -1012,7 +1159,10 @@
     for (const name of dragEvents) window.addEventListener(name, handleDrop, true);
     return () => {
       disposed = true;
+      if (!floating) scheduleQuickFindUnmount(libraryId);
       pendingJump.cancel();
+      takeJumpController?.abort();
+      takeJumpController = null;
       clearTimeout(noticeTimer);
       stopWatchingDrags();
       window.removeEventListener('storage', syncReuse);
@@ -1031,8 +1181,20 @@
 </script>
 
 <div bind:this={overlay} class="overlay" class:floating role="dialog" aria-label="Quick Find" aria-modal="true" data-history-overlay>
-  {#if !floating}<button use:overlayDrag class="backdrop" aria-label="Dismiss Quick Find" onclick={onClose}></button>{/if}
+  {#if !floating}<button use:overlayDrag class="backdrop" aria-label="Dismiss Quick Find" onclick={dismissQuickFind}></button>{/if}
   <div data-wzyrm-part="quick-find" bind:this={dialog} class="quick-find" tabindex="-1" use:focusPanel>
+    {#if takeOpen && !floating}
+      <TakePanel
+        {libraryId}
+        {channels}
+        initialScopeChannelId={scopeId}
+        initialScopeChannelSlug={scope}
+        {status}
+        onBack={closeTake}
+        onJumpToPost={jumpFromTake}
+      />
+    {/if}
+    <div class="qf-shell" hidden={takeOpen} inert={takeOpen}>
     <div class="searchbar" data-tauri-drag-region>
       <Icon name="search" size={17}/>
       <div class="query">
@@ -1091,7 +1253,7 @@
       <button class="tool" aria-label={grid ? 'List view' : 'Grid view'} title={grid ? 'List view' : 'Grid view'} onclick={toggleGrid}>
         <Icon name={grid ? 'list' : 'grid'} />
       </button>
-      <button class="tool" aria-label="Close Quick Find" title="Close (Esc)" onclick={onClose}><kbd>Esc</kbd></button>
+      <button class="tool" aria-label="Close Quick Find" title="Close (Esc)" onclick={dismissQuickFind}><kbd>Esc</kbd></button>
     </div>
     {#if filters && !pinning}
       <div class="filterbar">
@@ -1180,6 +1342,13 @@
           input.focus();
         }}>Clear</button>
       </div>
+    {/if}
+    {#if showTakeColdStart}
+      <button type="button" class="take-entry" data-take-cold-start onclick={openTake}>
+        <Icon name="file" size={14} />
+        <span>Find files saved with this…</span>
+        <span class="take-entry-hint">Choose one file</span>
+      </button>
     {/if}
     <div class="workspace">
       <div id="qf-results" bind:this={list} bind:contentRect={resultBounds}
@@ -1364,6 +1533,7 @@
         {/each}
       </div>
     {/if}
+    </div>
   </div>
 </div>
 
@@ -1410,6 +1580,39 @@
     border: 1px solid var(--border-subtle);
     background: var(--bg-elevated);
     box-shadow: var(--shadow-popover);
+  }
+  .qf-shell {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+  .qf-shell[hidden] {
+    display: none;
+  }
+  .quick-find button.take-entry {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 7px 14px;
+    border-radius: 0;
+    border-bottom: 1px solid var(--border-hairline);
+    background: transparent;
+    color: var(--ink-secondary);
+    font-size: 12.5px;
+    text-align: left;
+    flex-shrink: 0;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+  .quick-find button.take-entry:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+  .take-entry-hint {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--ink-muted);
   }
   .floating { padding: 0; background: var(--bg-canvas); }
   .floating .quick-find { width: 100vw; height: 100vh; border-radius: 0; box-shadow: none; }

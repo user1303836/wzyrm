@@ -5447,6 +5447,7 @@ dependencies = [
  "drag",
  "futures-util",
  "gtk",
+ "icu_normalizer",
  "image",
  "libc",
  "mach2",
