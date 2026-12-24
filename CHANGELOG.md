@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.27] - 2026-12-24
+
+Holistic offline article archiving and Reader rendering for inline SVG graphs and diagrams, HTML tables, math, Mermaid, callouts, disclosures, honest zero-silent-drop omission placeholders, and one-click article refresh for existing saved posts.
+
+### Added
+
+- **Styled Inline SVG Graphs & Diagrams (Pure Go, Zero New Dependencies):** Archives inline `<svg>` charts and diagrams (including external-stylesheet and CSS-variable–styled diagrams like modern technical & agent-authored essays) by resolving same-origin SSRF-guarded `<link rel="stylesheet">` and `<style>` cascades, CSS custom properties (`var(--...)`), `color-mix()`, `light-dark()`, SVG 2 paint-server `currentColor` inheritance, markers, patterns, gradients, masks, clip paths, and dark-only canvas backdrops into strictly allowlisted, XML-escaped, inert `image/svg+xml` blobs served with `Content-Security-Policy: sandbox` and `nosniff`. Filters out decorative UI icons while keeping labeled sparklines, Mermaid SSR labels, and zoomable vector figures in `FigureZoomModal` with Light/Dark mat controls.
+- **Zero-Silent-Drop Omission Honesty:** Detects unarchivable interactive `<canvas>`, JS chart mounts, `<iframe>`, `<video>`/`<audio>`, failed/oversized media, and truncated article tails, placing a calm inline omission placeholder at the exact reading position (preserving `<figcaption>` and `<noscript>` fallback prose) plus a quiet Reader completeness summary that appears only when content was omitted. Escapes author-supplied lookalikes so source text cannot spoof warnings, and keeps synthetic omission chrome excluded from `article_text` and exact-quote search matching.
+- **Rich Article Blocks & One-Click Refresh (`POST /api/v1/links/{id}/refresh`):** Extracts and renders scrollable GFM tables (including multiline `<br>` cells), KaTeX / MathJax v2 & v3 / MathML equations (with non-currency `$5`/`$10` guards), Mermaid code blocks with bounded zero-dep SVG preview and Source toggle, callouts (`NOTE`/`TIP`/`IMPORTANT`/`WARNING`/`CAUTION`), `<details>`/`<summary>` disclosures (auto-opened on search jumps), footnotes, definition lists, `<picture>`/lazy/`/_next/image` images, and cleaner code blocks without line-number gutter noise. Adds a **Refresh** button in the Reader header to re-archive existing saved links atomically while preserving IDs and retaining verified media on temporary upstream failures.
+
 ## [0.4.26] - 2026-12-24
 
 Find co-saved companion files from any local file on your desk inside Quick Find (`Take…`), plus hardened search evidence dispatch, exact offline original delivery, and context-bounded MCP reads.
@@ -411,7 +421,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.26...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.27...HEAD
+[0.4.27]: https://github.com/user1303836/wzyrm/compare/v0.4.26...v0.4.27
 [0.4.26]: https://github.com/user1303836/wzyrm/compare/v0.4.25...v0.4.26
 [0.4.25]: https://github.com/user1303836/wzyrm/compare/v0.4.24...v0.4.25
 [0.4.24]: https://github.com/user1303836/wzyrm/compare/v0.4.23...v0.4.24

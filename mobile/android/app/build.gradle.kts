@@ -37,8 +37,8 @@ android {
         applicationId = "io.wzyrm.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = resolvedVersionCode ?: 32
-        versionName = resolvedVersionName ?: "0.4.26"
+        versionCode = resolvedVersionCode ?: 33
+        versionName = resolvedVersionName ?: "0.4.27"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
