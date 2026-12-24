@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/user1303836/wzyrm/internal/backup"
@@ -445,5 +446,161 @@ func TestRefreshLinkEndpointAuthFailClosedAndSearch(t *testing.T) {
 	}
 	if rec := doReq(disSrv.Handler(), http.MethodPost, "/api/v1/links/"+disItem.Links[0].ID+"/refresh", nil, nil); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when unfurl disabled, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRefreshLinkRejectsUnsolicited206AndRetainsCachedMediaOn503(t *testing.T) {
+	ctx := t.Context()
+	fullPage := `<!doctype html><html><head><title>Goldfinch Study</title></head><body><article>
+		<p>First introductory paragraph about long-horizon archival fidelity and deterministic extraction across complex scientific blog posts.</p>
+		<p>Second introductory paragraph verifying that refresh never silently truncates a complete saved archive when an upstream sends partial content.</p>
+		<p>Third introductory paragraph describing cached diagram blobs and searchable full-text indexing in SQLite FTS5.</p>
+		<p>Fourth introductory paragraph leading into the primary figure and concluding observations below.</p>
+		<figure><img src="/fig.svg" alt="Primary diagram"><figcaption>Primary diagram caption.</figcaption></figure>
+		<figure><img src="/removable.svg" alt="Removable diagram"><figcaption>Removable diagram caption.</figcaption></figure>
+		<p>Concluding paragraph containing the unique sentinel GoldfinchPreserved that must remain searchable after any partial response.</p>
+	</article></body></html>`
+	trimmedPage := `<!doctype html><html><head><title>Goldfinch Study</title></head><body><article>
+		<p>First introductory paragraph about long-horizon archival fidelity and deterministic extraction across complex scientific blog posts.</p>
+		<p>Second introductory paragraph verifying that refresh never silently truncates a complete saved archive when an upstream sends partial content.</p>
+		<p>Third introductory paragraph describing cached diagram blobs and searchable full-text indexing in SQLite FTS5.</p>
+		<p>Fourth introductory paragraph leading into the primary figure and concluding observations below.</p>
+		<figure><img src="/fig.svg" alt="Primary diagram"><figcaption>Primary diagram caption.</figcaption></figure>
+		<p>Concluding paragraph containing the unique sentinel GoldfinchPreserved with the second figure genuinely removed.</p>
+	</article></body></html>`
+	partialBody := fullPage[:611]
+	svgBody := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120"><rect width="240" height="120" fill="#181d26"/><text x="120" y="65" fill="#fff">Fig</text></svg>`)
+
+	var (
+		pageMode atomic.Int32 // 0=full 200, 1=unsolicited 206, 2=200 with Content-Range, 3=trimmedPage (removable.svg removed)
+		fig503   atomic.Bool
+	)
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fig.svg":
+			if fig503.Load() {
+				http.Error(w, "temporary outage", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write(svgBody)
+		case "/removable.svg":
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write(svgBody)
+		default:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			switch pageMode.Load() {
+			case 1:
+				w.Header().Set("Content-Range", "bytes 0-610/2865")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write([]byte(partialBody))
+			case 2:
+				w.Header().Set("Content-Range", "bytes 0-610/2865")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(partialBody))
+			case 3:
+				_, _ = w.Write([]byte(trimmedPage))
+			default:
+				_, _ = w.Write([]byte(fullPage))
+			}
+		}
+	}))
+	defer remote.Close()
+
+	srv, database := newTestServerWithUnfurl(t, remote.Client())
+	ch, _ := database.GetChannel(ctx, "general")
+	item, _, err := database.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      remote.URL + "/post",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkID := item.Links[0].ID
+
+	// Baseline complete archive via refresh.
+	rec := doReq(srv.Handler(), http.MethodPost, "/api/v1/links/"+linkID+"/refresh", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("baseline refresh failed %d: %s", rec.Code, rec.Body.String())
+	}
+	baseLink, err := database.GetLinkEmbed(ctx, linkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseItem, err := database.GetItem(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseSeq, err := database.LatestSeq(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(baseLink.Media) != 2 || len(baseLink.Omissions) != 0 || !strings.Contains(baseLink.ArticleText, "GoldfinchPreserved") {
+		t.Fatalf("unexpected baseline archive: media=%d omissions=%+v", len(baseLink.Media), baseLink.Omissions)
+	}
+	var figHash string
+	for _, m := range baseLink.Media {
+		if m.URL == remote.URL+"/fig.svg" {
+			figHash = m.BlobHash
+		}
+	}
+	if figHash == "" {
+		t.Fatalf("missing baseline fig.svg blob hash: %+v", baseLink.Media)
+	}
+
+	// P0-01: Unsolicited HTTP 206 and 200+Content-Range MUST return 502 and preserve archive, media, FTS, item seq, and event seq.
+	for _, m := range []int32{1, 2} {
+		pageMode.Store(m)
+		badRec := doReq(srv.Handler(), http.MethodPost, "/api/v1/links/"+linkID+"/refresh", nil, nil)
+		if badRec.Code != http.StatusBadGateway {
+			t.Fatalf("mode %d expected 502 Bad Gateway, got %d: %s", m, badRec.Code, badRec.Body.String())
+		}
+		gotLink, err := database.GetLinkEmbed(ctx, linkID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotItem, err := database.GetItem(ctx, item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotSeq, err := database.LatestSeq(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotLink.ArticleMarkdown != baseLink.ArticleMarkdown || gotLink.ArticleText != baseLink.ArticleText ||
+			len(gotLink.Media) != 2 || gotItem.Seq != baseItem.Seq || gotSeq != baseSeq {
+			t.Fatalf("mode %d mutated archive! seq=%d/%d itemSeq=%d/%d media=%d", m, gotSeq, baseSeq, gotItem.Seq, baseItem.Seq, len(gotLink.Media))
+		}
+		if hits, err := database.Search(ctx, db.ParseSearchQuery("GoldfinchPreserved")); err != nil || len(hits) != 1 {
+			t.Fatalf("mode %d lost FTS hit: len=%d err=%v", m, len(hits), err)
+		}
+	}
+
+	// P1-01: Refresh where unchanged /fig.svg returns 503 retains verified existing blob, while genuinely removed /removable.svg is dropped.
+	pageMode.Store(3)
+	fig503.Store(true)
+	rec2 := doReq(srv.Handler(), http.MethodPost, "/api/v1/links/"+linkID+"/refresh", nil, nil)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("refresh with 503 image failed %d: %s", rec2.Code, rec2.Body.String())
+	}
+	var resp2 struct {
+		Link model.LinkEmbed `json:"link"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp2.Link.Media) != 1 || resp2.Link.Media[0].URL != remote.URL+"/fig.svg" || resp2.Link.Media[0].BlobURL != "/api/v1/blobs/"+figHash {
+		t.Fatalf("expected verified fig.svg retained and removable.svg dropped, got media=%+v", resp2.Link.Media)
+	}
+	dbAfter503, err := database.GetLinkEmbed(ctx, linkID)
+	if err != nil || len(dbAfter503.Media) != 1 || dbAfter503.Media[0].BlobHash != figHash {
+		t.Fatalf("expected DB link_embed_media to retain figHash %s, got %+v err=%v", figHash, dbAfter503, err)
+	}
+	if len(resp2.Link.Omissions) != 0 {
+		t.Fatalf("expected 0 omissions when existing fig.svg blob was retained, got %+v", resp2.Link.Omissions)
+	}
+	blobRec := doReq(srv.Handler(), http.MethodGet, resp2.Link.Media[0].BlobURL, nil, nil)
+	if blobRec.Code != http.StatusOK || blobRec.Header().Get("Content-Type") != "image/svg+xml" {
+		t.Fatalf("retained blob unreadable: code=%d ct=%q", blobRec.Code, blobRec.Header().Get("Content-Type"))
 	}
 }

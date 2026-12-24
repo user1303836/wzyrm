@@ -23,33 +23,38 @@ const (
 	maxArticleMarkdown  = 200 * 1024
 	maxArticlePlainText = 150 * 1024
 	maxNoscriptBytes    = 64 * 1024
+	maxMathScriptBytes  = 16 * 1024
 	maxTableColSpan     = 20
 	maxTableRowSpan     = 50
 )
 
 var (
-	noisePattern    = regexp.MustCompile(`(?i)(^|[\s_-])(nav|navbar|sidebar|footer|header|cookie|consent|banner|modal|popup|comment|comments|share|social|promo|newsletter|subscribe|breadcrumb|breadcrumbs|menu|related|recommend|advert|ad-slot|sponsor|signup|login|paywall)([\s_-]|$)`)
-	metadataPattern = regexp.MustCompile(`(?i)(^|[\s_-])(byline|author|read(?:ing)?-?time|published-date|(?:post|article|entry)[_-]?(?:meta(?:data|inline)?|byline|footer|actions)|comments-section|button-wrapper|noprint)([\s_-]|$)`)
-	positivePattern = regexp.MustCompile(`(?i)(article|content|main|post|entry|story|prose|markdown|body-text|rich-text)`)
-	langClassRe     = regexp.MustCompile(`(?i)(?:lang|language)-([a-z0-9_+#.-]+)`)
-	hljsLangRe      = regexp.MustCompile(`(?i)(?:^|\s)(?:hljs|sourceCode)\s+([a-z0-9_+#.-]+)`)
-	brushLangRe     = regexp.MustCompile(`(?i)brush:\s*([a-z0-9_+#.-]+)`)
-	languageRe      = regexp.MustCompile(`(?i)^[a-z0-9_+#.-]{1,32}$`)
-	backticksRe     = regexp.MustCompile("`+")
-	nonTitleRe      = regexp.MustCompile("^(```|!\\[|>|- |[0-9]+\\. |---$|\\||<details>)")
-	lineGutterRe    = regexp.MustCompile(`(?i)(^|\s)(ln|lnt|lntd|line-?num(?:ber)?s?|gutter|code-gutter|linenos?|hljs-ln-numbers|prism-line-numbers|rouge-gutter|code-line-number)(\s|$)`)
-	codeHeaderRe    = regexp.MustCompile(`(?i)(^|[\s_-])(docs-code-header|code-header|code-title|code-toolbar-header)([\s_-]|$)`)
-	calloutClassRe  = regexp.MustCompile(`(?i)(^|[\s_-])(callout|admonition|markdown-alert|alert|notice|note|tip|warning|caution|important|info|sidenote)([\s_-]|$)`)
-	sidebarAsideRe  = regexp.MustCompile(`(?i)(^|[\s_-])(rail|site-rail|sidebar|toc|outline|related|share|promo|newsletter|subscribe|ad|advert|sponsor|nav|menu)([\s_-]|$)`)
-	chartStrongRe   = regexp.MustCompile(`(?i)(^|[\s_-])(recharts-wrapper|js-plotly-plot|plotly-graph-div|vega-embed|echarts|highcharts-figure|highcharts-container|observablehq|bokeh|chartjs-render-monitor)([\s_-]|$)`)
-	chartTokenRe    = regexp.MustCompile(`(?i)(^|[\s_-])(chart|graph|plot|sparkline|diagram|dataviz|visualization)([\s_-]|$)`)
-	svgDiagramRe    = regexp.MustCompile(`(?i)(^|[\s_-])(mermaid|flowchart|diagram|chart|graph|plot|figure)([\s_-]|$)`)
-	svgIconClassRe  = regexp.MustCompile(`(?i)(^|[\s_-])(icon|chevron|caret|spinner|copy-icon|btn-icon|nav-icon|arrow-icon)([\s_-]|$)`)
-	adIframeRe      = regexp.MustCompile(`(?i)(googletagmanager|doubleclick|googlesyndication|adservice|adsystem|facebook\.com/plugins|platform\.twitter\.com/widgets|recaptcha|hcaptcha|analytics|beacon|pixel|about:blank)`)
-	omittedLookRe   = regexp.MustCompile(`^\s*\[!OMITTED:`)
-	textAlignRe     = regexp.MustCompile(`(?i)text-align\s*:\s*(left|center|right)`)
-	loadingOnlyRe   = regexp.MustCompile(`(?i)^(loading(?:\s+(?:chart|graph|data|visualization|embed))?\.{0,3}|interactive\s+chart|please\s+wait\.{0,3})$`)
-	genericJSOnlyRe = regexp.MustCompile(`(?i)^(?:please\s+)?enable\s+javascript`)
+	noisePattern          = regexp.MustCompile(`(?i)(^|[\s_-])(nav|navbar|sidebar|footer|header|cookie|consent|banner|modal|popup|comment|comments|share|social|promo|newsletter|subscribe|breadcrumb|breadcrumbs|menu|related|recommend|advert|ad-slot|sponsor|signup|login|paywall)([\s_-]|$)`)
+	metadataPattern       = regexp.MustCompile(`(?i)(^|[\s_-])(byline|author|read(?:ing)?-?time|published-date|(?:post|article|entry)[_-]?(?:meta(?:data|inline)?|byline|footer|actions)|comments-section|button-wrapper|noprint)([\s_-]|$)`)
+	positivePattern       = regexp.MustCompile(`(?i)(article|content|main|post|entry|story|prose|markdown|body-text|rich-text)`)
+	langClassRe           = regexp.MustCompile(`(?i)(?:lang|language)-([a-z0-9_+#.-]+)`)
+	hljsLangRe            = regexp.MustCompile(`(?i)(?:^|\s)(?:hljs|sourceCode)\s+([a-z0-9_+#.-]+)`)
+	brushLangRe           = regexp.MustCompile(`(?i)brush:\s*([a-z0-9_+#.-]+)`)
+	languageRe            = regexp.MustCompile(`(?i)^[a-z0-9_+#.-]{1,32}$`)
+	backticksRe           = regexp.MustCompile("`+")
+	nonTitleRe            = regexp.MustCompile("^(```|!\\[|>|- |[0-9]+\\. |---$|\\||<details>)")
+	lineGutterRe          = regexp.MustCompile(`(?i)(^|\s)(ln|lnt|lntd|line-?num(?:ber)?s?|gutter|code-gutter|linenos?|hljs-ln-numbers|prism-line-numbers|rouge-gutter|code-line-number)(\s|$)`)
+	codeHeaderRe          = regexp.MustCompile(`(?i)(^|[\s_-])(docs-code-header|code-header|code-title|code-toolbar-header)([\s_-]|$)`)
+	calloutClassRe        = regexp.MustCompile(`(?i)(^|[\s_-])(callout|admonition|markdown-alert|alert|notice|note|tip|warning|caution|important|info|sidenote)([\s_-]|$)`)
+	sidebarAsideRe        = regexp.MustCompile(`(?i)(^|[\s_-])(rail|site-rail|sidebar|toc|outline|related|share|promo|newsletter|subscribe|ad|advert|sponsor|nav|menu)([\s_-]|$)`)
+	chartStrongRe         = regexp.MustCompile(`(?i)(^|[\s_-])(recharts-wrapper|js-plotly-plot|plotly-graph-div|vega-embed|echarts|highcharts-figure|highcharts-container|observablehq|bokeh|chartjs-render-monitor)([\s_-]|$)`)
+	chartTokenRe          = regexp.MustCompile(`(?i)(^|[\s_-])(chart|graph|plot|sparkline|diagram|dataviz|visualization)([\s_-]|$)`)
+	svgDiagramRe          = regexp.MustCompile(`(?i)(^|[\s_-])(mermaid|flowchart|diagram|chart|graph|plot|figure)([\s_-]|$)`)
+	svgIconClassRe        = regexp.MustCompile(`(?i)(^|[\s_-])(icon|chevron|caret|spinner|copy-icon|btn-icon|nav-icon|arrow-icon)([\s_-]|$)`)
+	adIframeRe            = regexp.MustCompile(`(?i)(googletagmanager|doubleclick|googlesyndication|adservice|adsystem|facebook\.com/plugins|platform\.twitter\.com/widgets|recaptcha|hcaptcha|analytics|beacon|pixel|about:blank)`)
+	omittedDirectiveAnyRe = regexp.MustCompile(`(?i)\[!OMITTED:`)
+	omittedAfterBracketRe = regexp.MustCompile(`(?i)^!OMITTED:`)
+	omittedAfterBangRe    = regexp.MustCompile(`(?i)^OMITTED:`)
+	detailsOpenLineRe     = regexp.MustCompile(`(?i)^[ \t]*<details(?:\s+[^>]*)?>[ \t]*(?:<summary(?:\s+[^>]*)?>.*</summary>[ \t]*)?$`)
+	detailsCloseLineRe    = regexp.MustCompile(`(?i)^[ \t]*</details>[ \t]*$`)
+	textAlignRe           = regexp.MustCompile(`(?i)text-align\s*:\s*(left|center|right)`)
+	loadingOnlyRe         = regexp.MustCompile(`(?i)^(loading(?:\s+(?:chart|graph|data|visualization|embed))?\.{0,3}|interactive\s+chart|please\s+wait\.{0,3})$`)
+	genericJSOnlyRe       = regexp.MustCompile(`(?i)^(?:please\s+)?enable\s+javascript`)
 )
 
 // ExtractOptions configures rich article extraction with compiled styles and truncation awareness.
@@ -113,7 +118,7 @@ func extractArticleRichFromNode(doc *html.Node, base *url.URL, title string, opt
 	w.render(root)
 	markdown, plainText := w.md.String(), w.plain.String()
 
-	hasRichContent := len(state.assets) > 0 || state.tableCount > 0 || state.omissionCount > 0
+	hasRichContent := len(state.assets) > 0 || state.tableCount > 0 || state.omissionCount > 0 || state.chartFallbackCount > 0
 	if len(plainText) < minArticleChars && !(hasRichContent && isSemanticRoot(root)) {
 		return ArticleExtract{}
 	}
@@ -173,64 +178,79 @@ func normalizeUTF8Text(s string) string {
 	return text.String()
 }
 
+func computeTruncationCloseTail(prefix string) string {
+	if prefix == "" {
+		return ""
+	}
+	lines := strings.Split(prefix, "\n")
+	var mask []bool
+	var openFenceCloser string
+	if strings.Contains(prefix, "```") || strings.Contains(prefix, "~~~") {
+		mask, openFenceCloser = db.FencedLineMaskAndOpenCloser(lines)
+	}
+	var tail strings.Builder
+	if openFenceCloser != "" {
+		tail.WriteByte('\n')
+		tail.WriteString(openFenceCloser)
+	}
+	detailsDepth := 0
+	for i, line := range lines {
+		if mask != nil && mask[i] {
+			continue
+		}
+		if detailsOpenLineRe.MatchString(line) {
+			detailsDepth++
+		} else if detailsCloseLineRe.MatchString(line) && detailsDepth > 0 {
+			detailsDepth--
+		}
+	}
+	for i := 0; i < detailsDepth; i++ {
+		tail.WriteString("\n\n</details>")
+	}
+	return tail.String()
+}
+
 func truncateMarkdownBalanced(s string, maxBytes int, notice string) string {
 	suffix := "\n\n" + notice
-	if len(s)+len(suffix) <= maxBytes {
-		if strings.TrimSpace(s) == "" {
-			return notice
-		}
-		return strings.TrimRight(s, "\n") + suffix
-	}
-	// Reserve room for fence/details closers plus the truncation notice.
-	const closerReserve = 32
-	budget := maxBytes - len(suffix) - closerReserve
-	if budget < 0 {
+	if len(suffix) >= maxBytes {
 		return limitText(notice, maxBytes)
 	}
-	cut := budget
-	if cut > len(s) {
-		cut = len(s)
+	trimmedAll := strings.TrimRight(s, "\n")
+	if strings.TrimSpace(trimmedAll) == "" {
+		return limitText(notice, maxBytes)
 	}
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
+	if fullTail := computeTruncationCloseTail(trimmedAll); len(trimmedAll)+len(fullTail)+len(suffix) <= maxBytes {
+		return trimmedAll + fullTail + suffix
 	}
-	prefix := s[:cut]
-	// Prefer breaking at a block or line boundary when available near the cut.
-	if idx := strings.LastIndex(prefix, "\n\n"); idx > cut*3/4 {
-		prefix = prefix[:idx]
-	} else if idx := strings.LastIndexByte(prefix, '\n'); idx > cut*7/8 {
-		prefix = prefix[:idx]
-	}
-	prefix = strings.TrimRight(prefix, "\n")
 
-	// Close any unclosed fenced code block or <details> block cleanly.
-	lines := strings.Split(prefix, "\n")
-	var closeTail strings.Builder
-	if strings.Contains(prefix, "```") || strings.Contains(prefix, "~~~") {
-		mask := db.FencedLineMask(lines)
-		if len(mask) > 0 && mask[len(mask)-1] {
-			// Check whether the last line itself closed the fence.
-			lastTrim := strings.TrimSpace(lines[len(lines)-1])
-			if !strings.HasPrefix(lastTrim, "```") && !strings.HasPrefix(lastTrim, "~~~") {
-				closeTail.WriteString("\n```")
-			}
+	budget := maxBytes - len(suffix)
+	for iter := 0; iter < 16 && budget > 0; iter++ {
+		cut := budget
+		if cut > len(s) {
+			cut = len(s)
 		}
-	}
-	if strings.Count(prefix, "<details>") > strings.Count(prefix, "</details>") {
-		closeTail.WriteString("\n\n</details>")
-	}
-	out := prefix + closeTail.String() + suffix
-	if len(out) > maxBytes {
-		allowedPrefix := maxBytes - len(closeTail.String()) - len(suffix)
-		if allowedPrefix < 0 {
-			return limitText(notice, maxBytes)
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
 		}
-		for allowedPrefix > 0 && !utf8.RuneStart(prefix[allowedPrefix]) {
-			allowedPrefix--
+		prefix := s[:cut]
+		// Prefer breaking at a block or line boundary when available near the cut.
+		if idx := strings.LastIndex(prefix, "\n\n"); idx > cut*3/4 {
+			prefix = prefix[:idx]
+		} else if idx := strings.LastIndexByte(prefix, '\n'); idx > cut*7/8 {
+			prefix = prefix[:idx]
 		}
-		out = strings.TrimRight(prefix[:allowedPrefix], "\n") + closeTail.String() + suffix
+		prefix = strings.TrimRight(prefix, "\n")
+		closeTail := computeTruncationCloseTail(prefix)
+		if len(prefix)+len(closeTail)+len(suffix) <= maxBytes {
+			return prefix + closeTail + suffix
+		}
+		nextBudget := maxBytes - len(closeTail) - len(suffix)
+		if nextBudget >= budget {
+			nextBudget = budget - 1
+		}
+		budget = nextBudget
 	}
-	return out
+	return limitText(notice, maxBytes)
 }
 
 func rootHasCandidateSVG(root *html.Node) bool {
@@ -295,11 +315,11 @@ func limitText(s string, size int) string {
 }
 
 type articleStats struct {
-	text, links, prose, paragraphs, punctuation, figures, tables int
+	text, links, prose, paragraphs, punctuation, figures, tables, omissions int
 }
 
 func (s articleStats) score(root *html.Node) float64 {
-	if s.text == 0 && s.figures == 0 && s.tables == 0 {
+	if s.text == 0 && s.figures == 0 && s.tables == 0 && s.omissions == 0 {
 		return 0
 	}
 	linkDensity := 0.0
@@ -313,7 +333,7 @@ func (s articleStats) score(root *html.Node) float64 {
 	if base < float64(s.text)*0.25 {
 		base = float64(s.text) * 0.5
 	}
-	score := (base + float64(s.paragraphs*25+s.punctuation*8+s.figures*80+s.tables*80)) * (1 - linkDensity)
+	score := (base + float64(s.paragraphs*25+s.punctuation*8+s.figures*80+s.tables*80+s.omissions*80)) * (1 - linkDensity)
 	if positivePattern.MatchString(getAttr(root, "id") + " " + getAttr(root, "class")) {
 		score *= 1.25
 	}
@@ -323,9 +343,36 @@ func (s articleStats) score(root *html.Node) float64 {
 	return score
 }
 
+func isVisibleUnsupportedVisual(n *html.Node) bool {
+	if n == nil || n.Type != html.ElementNode || isElementVisuallyHidden(n) {
+		return false
+	}
+	switch n.Data {
+	case "canvas":
+		cw := parseSVGLength(getAttr(n, "width"))
+		ch := parseSVGLength(getAttr(n, "height"))
+		return !((cw > 0 && cw <= 4) || (ch > 0 && ch <= 4) || (cw > 0 && ch > 0 && cw <= 32 && ch <= 32))
+	case "iframe":
+		iw := parseSVGLength(getAttr(n, "width"))
+		ih := parseSVGLength(getAttr(n, "height"))
+		if (iw > 0 && iw <= 4) || (ih > 0 && ih <= 4) || (iw > 0 && ih > 0 && iw <= 32 && ih <= 32) {
+			return false
+		}
+		rawSrc := strings.TrimSpace(getAttr(n, "src"))
+		if rawSrc == "" {
+			rawSrc = strings.TrimSpace(getAttr(n, "data-src"))
+		}
+		return !adIframeRe.MatchString(rawSrc) && !adIframeRe.MatchString(getAttr(n, "class")+" "+getAttr(n, "id"))
+	case "video", "audio":
+		return true
+	default:
+		return false
+	}
+}
+
 func selectContentRoot(doc *html.Node) *html.Node {
-	var body, bestSemantic, bestScored *html.Node
-	var bestSemanticScore, bestScore float64
+	var body, bestSemantic, bestRichSemantic, bestScored *html.Node
+	var bestSemanticScore, bestRichSemanticScore, bestScore float64
 
 	// Score deeply wrapped articles in one pass through the visible text.
 	var walk func(*html.Node, bool, bool) articleStats
@@ -343,13 +390,25 @@ func selectContentRoot(doc *html.Node) *html.Node {
 			}
 			return stats
 		}
-		if n.Type == html.ElementNode && n.Data == "svg" {
-			if isMeaningfulInlineSVG(n) {
-				stats.figures = 1
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "svg":
+				if isMeaningfulInlineSVG(n) {
+					stats.figures = 1
+				}
+				return stats
+			case "canvas", "iframe", "video", "audio":
+				if isVisibleUnsupportedVisual(n) {
+					stats.omissions = 1
+				}
+				return stats
 			}
-			return stats
 		}
 		if isSkippedElement(n) {
+			return stats
+		}
+		if isEmptyChartMount(n) {
+			stats.omissions = 1
 			return stats
 		}
 		switch n.Data {
@@ -376,12 +435,16 @@ func selectContentRoot(doc *html.Node) *html.Node {
 			stats.punctuation += child.punctuation
 			stats.figures += child.figures
 			stats.tables += child.tables
+			stats.omissions += child.omissions
 		}
 		semantic := n.Data == "article" || n.Data == "main" || strings.EqualFold(getAttr(n, "role"), "main")
 		if semantic || n.Data == "div" || n.Data == "section" {
 			score := stats.score(n)
 			if semantic && score > bestSemanticScore {
 				bestSemanticScore, bestSemantic = score, n
+			}
+			if semantic && (stats.figures > 0 || stats.tables > 0 || stats.omissions > 0) && score > bestRichSemanticScore {
+				bestRichSemanticScore, bestRichSemantic = score, n
 			}
 			if score > bestScore {
 				bestScore, bestScored = score, n
@@ -396,7 +459,42 @@ func selectContentRoot(doc *html.Node) *html.Node {
 	if bestScore >= minArticleChars {
 		return bestScored
 	}
+	if bestRichSemantic != nil {
+		return bestRichSemantic
+	}
 	return body
+}
+
+func hasHiddenInlineStyle(style string) bool {
+	if style == "" {
+		return false
+	}
+	for _, decl := range strings.Split(style, ";") {
+		prop, val, ok := strings.Cut(decl, ":")
+		if !ok {
+			continue
+		}
+		prop = strings.ToLower(strings.TrimSpace(prop))
+		val = strings.ToLower(strings.TrimSpace(val))
+		if idx := strings.IndexByte(val, '!'); idx >= 0 {
+			val = strings.TrimSpace(val[:idx])
+		}
+		if (prop == "display" && val == "none") ||
+			(prop == "visibility" && (val == "hidden" || val == "collapse")) {
+			return true
+		}
+	}
+	return false
+}
+
+func isElementVisuallyHidden(n *html.Node) bool {
+	if n == nil || n.Type != html.ElementNode {
+		return false
+	}
+	if hasAttr(n, "hidden") || strings.EqualFold(strings.TrimSpace(getAttr(n, "aria-hidden")), "true") {
+		return true
+	}
+	return hasHiddenInlineStyle(getAttr(n, "style"))
 }
 
 func isHiddenElement(n *html.Node) bool {
@@ -405,7 +503,7 @@ func isHiddenElement(n *html.Node) bool {
 		"nav", "header", "footer", "aside", "form", "button", "input", "select", "textarea", "dialog", "menu":
 		return true
 	}
-	if strings.EqualFold(getAttr(n, "aria-hidden"), "true") || hasAttr(n, "hidden") {
+	if isElementVisuallyHidden(n) {
 		return true
 	}
 	role := strings.ToLower(strings.TrimSpace(getAttr(n, "role")))
@@ -468,16 +566,17 @@ func hasClass(n *html.Node, want string) bool {
 }
 
 type articleState struct {
-	base            *url.URL
-	styles          *CompiledStyleSheet
-	assets          []InlineAsset
-	assetsByHash    map[string]InlineAsset
-	totalAssetBytes int
-	svgCount        int
-	omissionCount   int
-	tableCount      int
-	emittedImgURLs  map[string]bool
-	skipNodes       map[*html.Node]bool
+	base               *url.URL
+	styles             *CompiledStyleSheet
+	assets             []InlineAsset
+	assetsByHash       map[string]InlineAsset
+	totalAssetBytes    int
+	svgCount           int
+	omissionCount      int
+	tableCount         int
+	chartFallbackCount int
+	emittedImgURLs     map[string]bool
+	skipNodes          map[*html.Node]bool
 }
 
 func (s *articleState) nextOmissionID() string {
@@ -560,6 +659,38 @@ func (w *articleWriter) block(md, plain string) {
 	w.sep = "\n\n"
 }
 
+func escapeAuthoredOmissionDirectives(s string) string {
+	if !strings.ContainsRune(s, '[') {
+		return s
+	}
+	return omittedDirectiveAnyRe.ReplaceAllStringFunc(s, func(match string) string {
+		return `\` + match
+	})
+}
+
+func (w *articleWriter) escapeSplitOmissionBoundary(next string) {
+	if w.sep != "" || w.md.Len() == 0 || next == "" {
+		return
+	}
+	if next[0] != '!' && next[0] != 'o' && next[0] != 'O' {
+		return
+	}
+	prev := w.md.String()
+	idx := -1
+	if strings.HasSuffix(prev, "[") && omittedAfterBracketRe.MatchString(next) {
+		idx = len(prev) - 1
+	} else if strings.HasSuffix(prev, "[!") && omittedAfterBangRe.MatchString(next) {
+		idx = len(prev) - 2
+	}
+	if idx < 0 || (idx > 0 && prev[idx-1] == '\\') {
+		return
+	}
+	w.md.Reset()
+	w.md.WriteString(prev[:idx])
+	w.md.WriteByte('\\')
+	w.md.WriteString(prev[idx:])
+}
+
 func (w *articleWriter) emitOmission(kind, label, sourceURL string) {
 	if w.state == nil {
 		return
@@ -567,6 +698,28 @@ func (w *articleWriter) emitOmission(kind, label, sourceURL string) {
 	w.sawVisual = true
 	id := w.state.nextOmissionID()
 	cleanLabel := strings.Join(strings.Fields(label), " ")
+	if w.inTableCell {
+		cleanLabel = strings.TrimSpace(strings.NewReplacer("[", "(", "]", ")").Replace(cleanLabel))
+		var tok strings.Builder
+		fmt.Fprintf(&tok, "[!OMITTED:%s id=%s", kind, id)
+		if cleanLabel != "" {
+			tok.WriteByte(' ')
+			tok.WriteString(cleanLabel)
+		}
+		tok.WriteByte(']')
+		if sourceURL != "" {
+			tok.WriteString(" ([Open original](")
+			tok.WriteString(escapeMarkdownURL(sourceURL))
+			tok.WriteString("))")
+		}
+		if w.md.Len() > 0 && w.sep == "" {
+			w.space()
+		}
+		// Synthetic omission text NEVER enters w.plain (Repair 1 parity).
+		w.write(tok.String(), "")
+		w.space()
+		return
+	}
 	var line strings.Builder
 	fmt.Fprintf(&line, "> [!OMITTED:%s id=%s]", kind, id)
 	if cleanLabel != "" {
@@ -599,7 +752,8 @@ func (w *articleWriter) render(n *html.Node) {
 			w.space()
 		}
 		if s := strings.Join(strings.Fields(n.Data), " "); s != "" {
-			w.write(s, s)
+			w.escapeSplitOmissionBoundary(s)
+			w.write(escapeAuthoredOmissionDirectives(s), s)
 		}
 		if unicode.IsSpace(last) {
 			w.space()
@@ -637,7 +791,7 @@ func (w *articleWriter) render(n *html.Node) {
 		w.renderMathJax(n)
 		return
 	case "script":
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(getAttr(n, "type"))), "math/tex") {
+		if ok, _ := isMathTeXScript(n); ok {
 			w.renderMathScript(n)
 		}
 		return
@@ -758,14 +912,15 @@ func (w *articleWriter) render(n *html.Node) {
 		inner := w.sub()
 		inner.children(n)
 		if inner.md.Len() > 0 {
+			if w.inTableCell {
+				w.block(inner.md.String(), inner.plain.String())
+				return
+			}
 			lines := strings.Split(inner.md.String(), "\n")
 			for i, line := range lines {
 				if line == "" {
 					lines[i] = ">"
 				} else {
-					if omittedLookRe.MatchString(line) {
-						line = strings.Replace(line, "[!OMITTED:", `\[!OMITTED:`, 1)
-					}
 					lines[i] = "> " + line
 				}
 			}
@@ -952,6 +1107,9 @@ func isMeaningfulInlineSVG(svg *html.Node) bool {
 	if svg == nil || svg.Type != html.ElementNode || !strings.EqualFold(svg.Data, "svg") {
 		return false
 	}
+	if hasAttr(svg, "hidden") || hasHiddenInlineStyle(getAttr(svg, "style")) {
+		return false
+	}
 	// Reject SVGs inside interactive controls or chrome regions.
 	inFigure := false
 	for p := svg.Parent; p != nil; p = p.Parent {
@@ -1120,7 +1278,7 @@ func collectPlainNodeText(n *html.Node) string {
 }
 
 func (w *articleWriter) renderCanvas(n *html.Node) {
-	if strings.EqualFold(getAttr(n, "aria-hidden"), "true") || hasAttr(n, "hidden") {
+	if isElementVisuallyHidden(n) {
 		return
 	}
 	cw := parseSVGLength(getAttr(n, "width"))
@@ -1135,22 +1293,17 @@ func (w *articleWriter) renderCanvas(n *html.Node) {
 	fallback := strings.Join(strings.Fields(collectPlainNodeText(n)), " ")
 	w.emitOmission("canvas", label, "")
 	if fallback != "" && !genericJSOnlyRe.MatchString(fallback) && !loadingOnlyRe.MatchString(fallback) {
-		w.block(fallback, fallback)
+		w.block(escapeAuthoredOmissionDirectives(fallback), fallback)
 	}
 }
 
 func (w *articleWriter) renderIframe(n *html.Node) {
-	if strings.EqualFold(getAttr(n, "aria-hidden"), "true") || hasAttr(n, "hidden") {
+	if isElementVisuallyHidden(n) {
 		return
 	}
 	iw := parseSVGLength(getAttr(n, "width"))
 	ih := parseSVGLength(getAttr(n, "height"))
 	if (iw > 0 && iw <= 4) || (ih > 0 && ih <= 4) || (iw > 0 && ih > 0 && iw <= 32 && ih <= 32) {
-		return
-	}
-	if strings.Contains(strings.ToLower(getAttr(n, "style")), "display:none") ||
-		strings.Contains(strings.ToLower(getAttr(n, "style")), "display: none") ||
-		strings.Contains(strings.ToLower(getAttr(n, "style")), "visibility:hidden") {
 		return
 	}
 	rawSrc := strings.TrimSpace(getAttr(n, "src"))
@@ -1174,7 +1327,7 @@ func (w *articleWriter) renderIframe(n *html.Node) {
 }
 
 func (w *articleWriter) renderMediaElement(n *html.Node) {
-	if strings.EqualFold(getAttr(n, "aria-hidden"), "true") || hasAttr(n, "hidden") {
+	if isElementVisuallyHidden(n) {
 		return
 	}
 	kind := n.Data // "video" or "audio"
@@ -1209,21 +1362,21 @@ func collectNoscriptHTML(ns *html.Node) string {
 	return b.String()
 }
 
-func (w *articleWriter) renderNoscript(n *html.Node) {
+func (w *articleWriter) extractNoscriptFallback(n *html.Node) (images []string, prose string) {
 	raw := collectNoscriptHTML(n)
 	if strings.TrimSpace(raw) == "" || len(raw) > maxNoscriptBytes {
-		return
+		return nil, ""
 	}
 	ctxNode := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
 	nodes, err := html.ParseFragment(strings.NewReader(raw), ctxNode)
 	if err != nil {
-		return
+		return nil, ""
 	}
-	var prose strings.Builder
+	var proseBuf strings.Builder
 	var walk func(*html.Node)
 	walk = func(cur *html.Node) {
 		if cur.Type == html.TextNode {
-			prose.WriteString(cur.Data)
+			proseBuf.WriteString(cur.Data)
 			return
 		}
 		if cur.Type == html.ElementNode {
@@ -1231,17 +1384,20 @@ func (w *articleWriter) renderNoscript(n *html.Node) {
 			case "script", "style":
 				return
 			case "picture":
-				w.renderPictureDedup(cur, true)
+				sub := w.sub()
+				sub.renderPictureDedup(cur, true)
+				if md := strings.TrimSpace(sub.md.String()); md != "" {
+					images = append(images, md)
+				}
 				return
 			case "img":
 				if md := w.formatImageNode(cur, "", true); md != "" {
-					w.sawVisual = true
-					w.block(md, "")
+					images = append(images, md)
 				}
 				return
 			case "p", "div", "br", "li":
-				if prose.Len() > 0 {
-					prose.WriteByte(' ')
+				if proseBuf.Len() > 0 {
+					proseBuf.WriteByte(' ')
 				}
 			}
 		}
@@ -1252,14 +1408,33 @@ func (w *articleWriter) renderNoscript(n *html.Node) {
 	for _, node := range nodes {
 		walk(node)
 	}
-	cleaned := strings.Join(strings.Fields(prose.String()), " ")
-	if cleaned != "" && !genericJSOnlyRe.MatchString(cleaned) && !loadingOnlyRe.MatchString(cleaned) {
-		w.block(cleaned, cleaned)
+	cleaned := strings.Join(strings.Fields(proseBuf.String()), " ")
+	if cleaned != "" && (genericJSOnlyRe.MatchString(cleaned) || loadingOnlyRe.MatchString(cleaned)) {
+		cleaned = ""
+	}
+	return images, cleaned
+}
+
+func (w *articleWriter) renderNoscript(n *html.Node) {
+	images, cleaned := w.extractNoscriptFallback(n)
+	for _, md := range images {
+		w.sawVisual = true
+		if w.inTableCell {
+			w.write(md, "")
+		} else {
+			w.block(md, "")
+		}
+	}
+	if cleaned != "" {
+		w.block(escapeAuthoredOmissionDirectives(cleaned), cleaned)
 	}
 }
 
 func isEmptyChartMount(n *html.Node) bool {
 	if n == nil || n.Type != html.ElementNode || (n.Data != "div" && n.Data != "section") {
+		return false
+	}
+	if isElementVisuallyHidden(n) {
 		return false
 	}
 	idClass := getAttr(n, "id") + " " + getAttr(n, "class")
@@ -1357,29 +1532,43 @@ func (w *articleWriter) renderChartMountOmission(n *html.Node) {
 	}
 	walk(n)
 
-	w.emitOmission("interactive_chart", label, "")
-	if canvasFallback != "" && !genericJSOnlyRe.MatchString(canvasFallback) && !loadingOnlyRe.MatchString(canvasFallback) {
-		w.block(canvasFallback, canvasFallback)
+	var (
+		fallbackImages []string
+		fallbackProse  []string
+		seenProse      = make(map[string]bool)
+	)
+	addProse := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || seenProse[s] || genericJSOnlyRe.MatchString(s) || loadingOnlyRe.MatchString(s) {
+			return
+		}
+		seenProse[s] = true
+		fallbackProse = append(fallbackProse, s)
 	}
+	addProse(canvasFallback)
 	for _, ns := range noscripts {
-		raw := collectNoscriptHTML(ns)
-		if strings.TrimSpace(raw) == "" || len(raw) > maxNoscriptBytes {
-			continue
+		imgs, prose := w.extractNoscriptFallback(ns)
+		fallbackImages = append(fallbackImages, imgs...)
+		addProse(prose)
+	}
+
+	if len(fallbackImages) > 0 {
+		w.sawVisual = true
+		if w.state != nil {
+			w.state.chartFallbackCount++
 		}
-		ctxNode := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
-		nodes, err := html.ParseFragment(strings.NewReader(raw), ctxNode)
-		if err != nil {
-			continue
+		for _, md := range fallbackImages {
+			if w.inTableCell {
+				w.write(md, "")
+			} else {
+				w.block(md, "")
+			}
 		}
-		var nsText strings.Builder
-		for _, nd := range nodes {
-			nsText.WriteString(collectPlainNodeText(nd))
-			nsText.WriteByte(' ')
-		}
-		cleaned := strings.Join(strings.Fields(nsText.String()), " ")
-		if cleaned != "" && !genericJSOnlyRe.MatchString(cleaned) {
-			w.block(cleaned, cleaned)
-		}
+	} else {
+		w.emitOmission("interactive_chart", label, "")
+	}
+	for _, prose := range fallbackProse {
+		w.block(escapeAuthoredOmissionDirectives(prose), prose)
 	}
 }
 
@@ -1489,9 +1678,6 @@ func (w *articleWriter) renderCallout(n *html.Node, kind string) {
 		if line == "" {
 			out = append(out, ">")
 		} else {
-			if omittedLookRe.MatchString(line) {
-				line = strings.Replace(line, "[!OMITTED:", `\[!OMITTED:`, 1)
-			}
 			out = append(out, "> "+line)
 		}
 	}
@@ -1683,29 +1869,80 @@ func (w *articleWriter) renderKaTeX(n *html.Node) {
 	}
 }
 
+func isMathTeXScript(n *html.Node) (ok bool, display bool) {
+	if n == nil || n.Type != html.ElementNode || n.Data != "script" {
+		return false, false
+	}
+	rawType := strings.ToLower(strings.TrimSpace(getAttr(n, "type")))
+	if rawType == "math/tex" {
+		return true, false
+	}
+	if !strings.HasPrefix(rawType, "math/tex;") {
+		return false, false
+	}
+	for _, param := range strings.Split(rawType[len("math/tex;"):], ";") {
+		k, v, hasEq := strings.Cut(param, "=")
+		if hasEq && strings.TrimSpace(k) == "mode" && strings.TrimSpace(v) == "display" {
+			display = true
+		}
+	}
+	return true, display
+}
+
+func collectMathScriptText(n *html.Node) string {
+	if ok, _ := isMathTeXScript(n); !ok {
+		return ""
+	}
+	var b strings.Builder
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type != html.TextNode {
+			continue
+		}
+		if b.Len()+len(c.Data) > maxMathScriptBytes {
+			return ""
+		}
+		b.WriteString(c.Data)
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func isMathJaxSpan(n *html.Node) bool {
 	if n == nil || n.Type != html.ElementNode {
 		return false
 	}
-	return hasClass(n, "MathJax") || hasClass(n, "MathJax_Display") || hasClass(n, "MathJax_Preview")
+	return hasClass(n, "MathJax") || hasClass(n, "MathJax_Display") ||
+		hasClass(n, "MathJax_Preview") || hasClass(n, "MathJax_SVG") ||
+		hasClass(n, "MathJax_CHTML")
 }
 
 func (w *articleWriter) renderMathJax(n *html.Node) {
 	display := hasClass(n, "MathJax_Display") || strings.EqualFold(getAttr(n, "display"), "true") || strings.EqualFold(getAttr(n, "display"), "block")
-	// Check for adjacent <script type="math/tex"> sibling (MathJax v2 pattern) and claim it so it isn't emitted twice.
+	// Scan consecutive MathJax v2 siblings (e.g. .MathJax_Preview + .MathJax + <script type="math/tex">)
+	// and mark siblings consumed ONLY after successfully emitting the TeX expression once.
+	var pairedSibs []*html.Node
 	for sib := n.NextSibling; sib != nil; sib = sib.NextSibling {
-		if sib.Type == html.TextNode && strings.TrimSpace(sib.Data) == "" {
+		if sib.Type == html.CommentNode || (sib.Type == html.TextNode && strings.TrimSpace(sib.Data) == "") {
 			continue
 		}
-		if sib.Type == html.ElementNode && sib.Data == "script" && strings.HasPrefix(strings.ToLower(getAttr(sib, "type")), "math/tex") {
-			if w.state != nil {
-				w.state.skipNodes[sib] = true
-			}
-			if strings.Contains(strings.ToLower(getAttr(sib, "type")), "mode=display") {
+		if sib.Type == html.ElementNode && isMathJaxSpan(sib) {
+			if hasClass(sib, "MathJax_Display") {
 				display = true
 			}
-			if tex := strings.TrimSpace(collectRawText(sib)); tex != "" {
+			pairedSibs = append(pairedSibs, sib)
+			continue
+		}
+		if ok, scriptDisplay := isMathTeXScript(sib); ok {
+			if tex := collectMathScriptText(sib); tex != "" {
+				if scriptDisplay {
+					display = true
+				}
 				w.emitMath(tex, display)
+				if w.state != nil {
+					for _, ps := range pairedSibs {
+						w.state.skipNodes[ps] = true
+					}
+					w.state.skipNodes[sib] = true
+				}
 				return
 			}
 		}
@@ -1729,11 +1966,14 @@ func (w *articleWriter) renderMathJax(n *html.Node) {
 }
 
 func (w *articleWriter) renderMathScript(n *html.Node) {
-	tex := strings.TrimSpace(collectRawText(n))
+	ok, display := isMathTeXScript(n)
+	if !ok {
+		return
+	}
+	tex := collectMathScriptText(n)
 	if tex == "" {
 		return
 	}
-	display := strings.Contains(strings.ToLower(getAttr(n, "type")), "mode=display")
 	w.emitMath(tex, display)
 }
 
@@ -1754,7 +1994,7 @@ func (w *articleWriter) emitMath(tex string, display bool) {
 	if tex == "" {
 		return
 	}
-	if display {
+	if display && !w.inTableCell {
 		w.block("$$\n"+tex+"\n$$", tex)
 		return
 	}

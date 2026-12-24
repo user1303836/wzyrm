@@ -174,7 +174,7 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 		l.FaviconHash = w.cacheRemoteImage(ctx, fetched.FaviconURL, 512*1024)
 	}
 	if l.ArticleMarkdown != "" || len(fetched.InlineAssets) > 0 {
-		l.Media = w.archiveExtractedMedia(ctx, fetched.InlineAssets, l.ArticleMarkdown)
+		l.Media = w.archiveExtractedMedia(ctx, fetched.InlineAssets, l.ArticleMarkdown, nil)
 	}
 	l.MediaHydrated = true
 
@@ -210,7 +210,7 @@ func (w *Worker) fetchAndExtractLink(ctx context.Context, rawURL string) (fetche
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(resp.Header.Get("Content-Range")) != "" {
 		return fetchedPage{}, false, errors.New("upstream HTTP error")
 	}
 
@@ -231,6 +231,8 @@ func (w *Worker) fetchAndExtractLink(ctx context.Context, rawURL string) (fetche
 	htmlTruncated := len(rawHTML) > maxArticleHTMLBytes
 	if htmlTruncated {
 		rawHTML = rawHTML[:maxArticleHTMLBytes]
+	} else if resp.ContentLength > 0 && int64(len(rawHTML)) != resp.ContentLength {
+		return out, false, errors.New("incomplete upstream HTML response")
 	}
 
 	doc, err := html.Parse(bytes.NewReader(rawHTML))
@@ -254,7 +256,7 @@ func (w *Worker) fetchAndExtractLink(ctx context.Context, rawURL string) (fetche
 	return out, true, nil
 }
 
-func (w *Worker) archiveExtractedMedia(ctx context.Context, inlineAssets []InlineAsset, articleMD string) []model.LinkMedia {
+func (w *Worker) archiveExtractedMedia(ctx context.Context, inlineAssets []InlineAsset, articleMD string, previousMedia []model.LinkMedia) []model.LinkMedia {
 	budgetCtx, cancel := context.WithTimeout(ctx, articleImageBudget)
 	defer cancel()
 
@@ -266,11 +268,29 @@ func (w *Worker) archiveExtractedMedia(ctx context.Context, inlineAssets []Inlin
 			merged = append(merged, m)
 		}
 	}
+	referenced := make(map[string]bool)
 	if articleMD != "" {
+		for _, u := range ExtractMarkdownImageURLs(articleMD, maxArticleImages) {
+			referenced[u] = true
+		}
 		for _, m := range w.cacheArticleImages(budgetCtx, articleMD) {
 			if m.URL != "" && !seen[m.URL] {
 				seen[m.URL] = true
 				merged = append(merged, m)
+			}
+		}
+	}
+	// On refresh, retain verified existing cached blobs for unchanged, still-referenced
+	// remote URLs if their re-fetch temporarily failed, while dropping removed URLs.
+	if len(previousMedia) > 0 && w.store != nil {
+		for _, prev := range previousMedia {
+			if prev.URL == "" || prev.BlobHash == "" || seen[prev.URL] || !referenced[prev.URL] || db.IsReservedFigureURL(prev.URL) {
+				continue
+			}
+			if rc, _, err := w.store.Store.Open(budgetCtx, prev.BlobHash); err == nil {
+				_ = rc.Close()
+				seen[prev.URL] = true
+				merged = append(merged, prev)
 			}
 		}
 	}
@@ -332,7 +352,7 @@ func (w *Worker) RefreshLink(ctx context.Context, linkID, actorID string) (*mode
 			fresh.FaviconHash = w.cacheRemoteImage(opCtx, fetched.FaviconURL, 512*1024)
 		}
 		if fresh.ArticleMarkdown != "" || len(fetched.InlineAssets) > 0 {
-			fresh.Media = w.archiveExtractedMedia(opCtx, fetched.InlineAssets, fresh.ArticleMarkdown)
+			fresh.Media = w.archiveExtractedMedia(opCtx, fetched.InlineAssets, fresh.ArticleMarkdown, existing.Media)
 		}
 
 		updated, ev, err := w.db.RefreshLinkEmbed(opCtx, db.RefreshLinkInput{
@@ -421,7 +441,7 @@ func (w *Worker) cacheRemoteImage(ctx context.Context, rawURL string, maxBytes i
 		return ""
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxBytes {
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(resp.Header.Get("Content-Range")) != "" || resp.ContentLength > maxBytes {
 		return ""
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))

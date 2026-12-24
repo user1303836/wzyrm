@@ -20,9 +20,10 @@ const (
 )
 
 var (
-	omissionLineRe = regexp.MustCompile(`^>[ \t]+\[!OMITTED:(canvas|interactive_chart|embed|video|audio|svg_failed|image_failed|truncated)(?:[ \t]+id=([A-Za-z0-9_-]+))?\](?:[ \t]*(.*))?$`)
-	omissionLinkRe = regexp.MustCompile(`\s*\(?\[(?:View on source|Open original)\]\((https?://[^)\s]+)\)\)?\s*$`)
-	mdImageRefRe   = regexp.MustCompile(`!\[([^\[\]\n]*)\]\(((?:[^()\[\]\n]|\([^()\[\]\n]*\))+)\)`)
+	omissionLineRe        = regexp.MustCompile(`(?i)^(?:>[ \t]*)+` + `\[!OMITTED:(canvas|interactive_chart|embed|video|audio|svg_failed|image_failed|truncated)(?:[ \t]+id=([A-Za-z0-9_.-]+))?\](?:[ \t]*(.*))?$`)
+	inlineTableOmissionRe = regexp.MustCompile(`(?i)\[!OMITTED:(canvas|interactive_chart|embed|video|audio|svg_failed|image_failed|truncated)(?:[ \t]+id=([A-Za-z0-9_.-]+))?(?:[ \t]+([^\]\n]+?))?\](?:[ \t]*\(?\[(?:View on source|Open original)\]\(((?:[^()\[\]\n]|\([^()\[\]\n]*\))+)\)\)?)?`)
+	omissionLinkRe        = regexp.MustCompile(`\s*\(?\[(?:View on source|Open original)\]\((https?://[^)\s]+)\)\)?\s*$`)
+	mdImageRefRe          = regexp.MustCompile(`!\[([^\[\]\n]*)\]\(((?:[^()\[\]\n]|\([^()\[\]\n]*\))+)\)`)
 )
 
 // IsReservedFigureURL reports whether rawURL uses an internal inline-asset
@@ -87,34 +88,79 @@ func ParseArticleOmissions(link model.LinkEmbed) []model.ArticleOmission {
 		if fenced != nil && fenced[idx] {
 			continue
 		}
-		m := omissionLineRe.FindStringSubmatch(strings.TrimSpace(line))
-		if m == nil {
+		trimmed := strings.TrimSpace(line)
+		if m := omissionLineRe.FindStringSubmatch(trimmed); m != nil {
+			kind := strings.ToLower(m[1])
+			id := strings.TrimSpace(m[2])
+			if id == "" || usedIDs[id] {
+				id = allocID("om")
+			} else {
+				usedIDs[id] = true
+			}
+			rest := strings.TrimSpace(m[3])
+			sourceURL := defaultSource
+			if lm := omissionLinkRe.FindStringSubmatchIndex(rest); lm != nil {
+				sourceURL = rest[lm[2]:lm[3]]
+				rest = strings.TrimSpace(rest[:lm[0]])
+				rest = strings.TrimRight(rest, " —–-·|")
+				rest = strings.TrimSpace(rest)
+			}
+			if kind == "image_failed" && sourceURL != "" {
+				reportedURLs[sourceURL] = true
+			}
+			omissions = append(omissions, model.ArticleOmission{
+				ID:        id,
+				Kind:      kind,
+				Label:     rest,
+				SourceURL: sourceURL,
+			})
 			continue
 		}
-		kind := m[1]
-		id := strings.TrimSpace(m[2])
-		if id == "" || usedIDs[id] {
-			id = allocID("om")
-		} else {
-			usedIDs[id] = true
+
+		// Parse compact inline omissions inside GFM table rows (outside inline code spans and escaped lookalikes).
+		tableRow := strings.TrimLeft(trimmed, "> \t")
+		if strings.HasPrefix(tableRow, "|") && strings.Contains(strings.ToUpper(tableRow), "[!OMITTED:") {
+			cleaned := stripInlineCodeSpansDB(tableRow)
+			for _, loc := range inlineTableOmissionRe.FindAllStringSubmatchIndex(cleaned, -1) {
+				if loc[0] > 0 && cleaned[loc[0]-1] == '\\' {
+					continue
+				}
+				kind := strings.ToLower(cleaned[loc[2]:loc[3]])
+				id := ""
+				if loc[4] >= 0 && loc[5] >= 0 {
+					id = strings.TrimSpace(cleaned[loc[4]:loc[5]])
+				}
+				if id == "" || usedIDs[id] {
+					id = allocID("om")
+				} else {
+					usedIDs[id] = true
+				}
+				label := ""
+				if loc[6] >= 0 && loc[7] >= 0 {
+					label = strings.TrimSpace(strings.ReplaceAll(cleaned[loc[6]:loc[7]], `\|`, "|"))
+				}
+				sourceURL := defaultSource
+				if loc[8] >= 0 && loc[9] >= 0 {
+					if cand := strings.TrimSpace(cleaned[loc[8]:loc[9]]); cand != "" {
+						sourceURL = cand
+					}
+				} else if lm := omissionLinkRe.FindStringSubmatchIndex(label); lm != nil {
+					sourceURL = label[lm[2]:lm[3]]
+					label = strings.TrimSpace(label[:lm[0]])
+					label = strings.TrimRight(label, " —–-·|")
+					label = strings.TrimSpace(label)
+				}
+				if kind == "image_failed" && sourceURL != "" {
+					reportedURLs[sourceURL] = true
+				}
+				omissions = append(omissions, model.ArticleOmission{
+					ID:        id,
+					Kind:      kind,
+					Label:     label,
+					SourceURL: sourceURL,
+				})
+			}
 		}
-		rest := strings.TrimSpace(m[3])
-		sourceURL := defaultSource
-		if lm := omissionLinkRe.FindStringSubmatchIndex(rest); lm != nil {
-			sourceURL = rest[lm[2]:lm[3]]
-			rest = strings.TrimSpace(rest[:lm[0]])
-			rest = strings.TrimRight(rest, " —–-·|")
-			rest = strings.TrimSpace(rest)
-		}
-		if kind == "image_failed" && sourceURL != "" {
-			reportedURLs[sourceURL] = true
-		}
-		omissions = append(omissions, model.ArticleOmission{
-			ID:        id,
-			Kind:      kind,
-			Label:     rest,
-			SourceURL: sourceURL,
-		})
 	}
 
 	// Reconcile Markdown image slots against cached link_embed_media without double-counting.

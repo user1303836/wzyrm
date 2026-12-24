@@ -671,3 +671,94 @@ func TestWorkerRefreshLinkFailClosedAndSuccess(t *testing.T) {
 		t.Fatalf("FTS5 search failed after RefreshLink: len=%d err=%v", len(hits), err)
 	}
 }
+
+func TestCollectDocumentStylesheetsPreDownloadBudgetAndAppliedCap(t *testing.T) {
+	// 1. 15 distinct 512 KiB stylesheets must NOT transfer more than 1.5 MiB from the server.
+	sheet512K := "/*a*/" + strings.Repeat("x", maxSingleStylesheetBytes-len("/*a*/.c{fill:#111}")) + ".c{fill:#111}"
+	var (
+		reqCount  atomic.Int64
+		bytesSent atomic.Int64
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		reqCount.Add(1)
+		rw.Header().Set("Content-Type", "text/css")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/big-"):
+			n, _ := rw.Write([]byte(sheet512K))
+			bytesSent.Add(int64(n))
+		case r.URL.Path == "/shared.css":
+			body := []byte(`.shared{fill:#222}`)
+			n, _ := rw.Write(body)
+			bytesSent.Add(int64(n))
+		default:
+			http.NotFound(rw, r)
+		}
+	}))
+	defer srv.Close()
+
+	var linksHTML strings.Builder
+	for i := 0; i < 15; i++ {
+		fmt.Fprintf(&linksHTML, `<link rel="stylesheet" href="/big-%d.css">`, i)
+	}
+	doc1, err := html.Parse(strings.NewReader(`<!doctype html><html><head>` + linksHTML.String() + `</head><body></body></html>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := url.Parse(srv.URL + "/post")
+	sheets1 := collectDocumentStylesheets(t.Context(), doc1, base, srv.Client())
+	if len(sheets1) != 3 {
+		t.Fatalf("expected exactly 3 retained 512 KiB sheets (1.5 MiB), got %d", len(sheets1))
+	}
+	if sent := bytesSent.Load(); sent > maxTotalCSSBytes {
+		t.Fatalf("server transferred %d bytes exceeding pre-download budget %d (requests=%d)", sent, maxTotalCSSBytes, reqCount.Load())
+	}
+	if reqs := reqCount.Load(); reqs > 3 {
+		t.Fatalf("expected scheduler to stop after 3 sheets filled budget, got %d requests", reqs)
+	}
+
+	// 2. Inline <style> bytes deduct from download budget BEFORE external fetching.
+	reqCount.Store(0)
+	bytesSent.Store(0)
+	doc2, err := html.Parse(strings.NewReader(`<!doctype html><html><head>` +
+		`<style>` + sheet512K + `</style><style>` + sheet512K + `</style>` +
+		`<link rel="stylesheet" href="/big-0.css"><link rel="stylesheet" href="/big-1.css"><link rel="stylesheet" href="/big-2.css">` +
+		`</head><body></body></html>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheets2 := collectDocumentStylesheets(t.Context(), doc2, base, srv.Client())
+	if len(sheets2) != 3 {
+		t.Fatalf("expected 2 inline + 1 external sheet = 3 total, got %d", len(sheets2))
+	}
+	if sent := bytesSent.Load(); sent > maxSingleStylesheetBytes {
+		t.Fatalf("expected inline CSS to deduct from download budget (<= 512 KiB external), sent=%d reqs=%d", sent, reqCount.Load())
+	}
+	if reqs := reqCount.Load(); reqs != 1 {
+		t.Fatalf("expected exactly 1 external CSS request after 1 MiB inline CSS, got %d", reqs)
+	}
+
+	// 3. 15 references to 1 URL + 14 inline blocks must cap unique requests to 1 AND applied cascade positions to <= 12.
+	reqCount.Store(0)
+	bytesSent.Store(0)
+	var dupHTML strings.Builder
+	for i := 0; i < 15; i++ {
+		dupHTML.WriteString(`<link rel="stylesheet" href="/shared.css">`)
+		if i < 14 {
+			fmt.Fprintf(&dupHTML, `<style>.in-%d{stroke:#333}</style>`, i)
+		}
+	}
+	doc3, err := html.Parse(strings.NewReader(`<!doctype html><html><head>` + dupHTML.String() + `</head><body></body></html>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheets3 := collectDocumentStylesheets(t.Context(), doc3, base, srv.Client())
+	if reqs := reqCount.Load(); reqs != 1 {
+		t.Fatalf("expected 1 unique external fetch, got %d", reqs)
+	}
+	if len(sheets3) > maxAppliedStylesheets {
+		t.Fatalf("expected <= %d applied cascade positions, got %d", maxAppliedStylesheets, len(sheets3))
+	}
+	if len(sheets3) != maxAppliedStylesheets || sheets3[0].IsInline || !sheets3[1].IsInline {
+		t.Fatalf("expected alternating DOM cascade order up to %d positions, got len=%d", maxAppliedStylesheets, len(sheets3))
+	}
+}

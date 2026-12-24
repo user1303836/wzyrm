@@ -46,6 +46,7 @@ const (
 	maxSVGXMLTokens          = 250_000
 
 	maxStylesheets           = 12
+	maxAppliedStylesheets    = 12
 	maxSingleStylesheetBytes = 512 * 1024
 	maxTotalCSSBytes         = 1536 * 1024
 	cssFetchConcurrency      = 4
@@ -371,7 +372,7 @@ func (w *Worker) cacheArticleImageURL(ctx context.Context, fetchURL, keyURL stri
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxArticleImageBytes {
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(resp.Header.Get("Content-Range")) != "" || resp.ContentLength > maxArticleImageBytes {
 		return model.LinkMedia{}, false
 	}
 	if isRejectedImageHeaderCT(resp.Header.Get("Content-Type")) {
@@ -1083,8 +1084,61 @@ type styleSlot struct {
 	href     string
 }
 
+type cssByteBudget struct {
+	mu        sync.Mutex
+	cond      *sync.Cond
+	remaining int
+	active    int
+	closed    bool
+}
+
+func newCSSByteBudget(total int) *cssByteBudget {
+	b := &cssByteBudget{remaining: max(0, total)}
+	b.cond = sync.NewCond(&b.mu)
+	return b
+}
+
+func (b *cssByteBudget) close() {
+	b.mu.Lock()
+	b.closed = true
+	b.cond.Broadcast()
+	b.mu.Unlock()
+}
+
+func (b *cssByteBudget) acquire(maxGrant int) (int, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for !b.closed && b.remaining <= 0 && b.active > 0 {
+		b.cond.Wait()
+	}
+	if b.closed || b.remaining <= 0 {
+		return 0, false
+	}
+	grant := min(maxGrant, b.remaining)
+	b.remaining -= grant
+	b.active++
+	return grant, true
+}
+
+func (b *cssByteBudget) release(grant, bytesRead int) {
+	b.mu.Lock()
+	b.active--
+	if bytesRead < 0 {
+		bytesRead = 0
+	}
+	if bytesRead > grant {
+		bytesRead = grant
+	}
+	b.remaining += grant - bytesRead
+	b.cond.Broadcast()
+	b.mu.Unlock()
+}
+
 // collectDocumentStylesheets gathers inline <style> blocks and fetches bounded,
 // same-origin external <link rel="stylesheet"> assets in exact DOM cascade order.
+// Caps: <= maxStylesheets (12) unique external fetches, <= maxAppliedStylesheets (12)
+// applied cascade positions, <= 512 KiB per sheet, and <= 1.5 MiB aggregate decoded
+// bytes enforced before/during downloading across inline + external sheets.
 func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.URL, client *http.Client) []StyleSheetInput {
 	if doc == nil {
 		return nil
@@ -1093,9 +1147,13 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 	var slots []styleSlot
 	var uniqueURLs []string
 	seenURL := make(map[string]bool)
+	inlineBytes := 0
 
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
+		if len(slots) >= maxAppliedStylesheets {
+			return
+		}
 		if n.Type == html.ElementNode {
 			tag := strings.ToLower(n.Data)
 			switch tag {
@@ -1109,7 +1167,9 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 							b.WriteString(c.Data)
 						}
 					}
-					if css := b.String(); strings.TrimSpace(css) != "" {
+					css := b.String()
+					if strings.TrimSpace(css) != "" && len(css) <= maxSingleStylesheetBytes && inlineBytes+len(css) <= maxTotalCSSBytes {
+						inlineBytes += len(css)
 						slots = append(slots, styleSlot{isInline: true, css: css})
 					}
 				}
@@ -1144,8 +1204,12 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 	}
 	walk(doc)
 
+	remainingDownloadBudget := maxTotalCSSBytes - inlineBytes
 	fetched := make(map[string]string, len(uniqueURLs))
-	if len(uniqueURLs) > 0 && client != nil && base != nil {
+	if len(uniqueURLs) > 0 && remainingDownloadBudget > 0 && client != nil && base != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		budgetCtx, cancel := context.WithTimeout(ctx, cssFetchBudget)
 		defer cancel()
 
@@ -1169,6 +1233,10 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 			},
 		}
 
+		budget := newCSSByteBudget(remainingDownloadBudget)
+		stopCancel := context.AfterFunc(budgetCtx, budget.close)
+		defer stopCancel()
+
 		var (
 			mu  sync.Mutex
 			wg  sync.WaitGroup
@@ -1178,17 +1246,33 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 			if budgetCtx.Err() != nil {
 				break
 			}
-			sem <- struct{}{}
+			grant, ok := budget.acquire(maxSingleStylesheetBytes)
+			if !ok {
+				break
+			}
+			select {
+			case sem <- struct{}{}:
+			case <-budgetCtx.Done():
+				budget.release(grant, 0)
+				break
+			}
+			if budgetCtx.Err() != nil {
+				budget.release(grant, 0)
+				<-sem
+				break
+			}
 			wg.Add(1)
-			go func(cssURL string) {
+			go func(cssURL string, maxRead int) {
 				defer wg.Done()
 				defer func() { <-sem }()
-				if css, ok := fetchSingleStylesheet(budgetCtx, cssClient, cssURL); ok {
+				css, bytesRead, ok := fetchSingleStylesheet(budgetCtx, cssClient, cssURL, maxRead)
+				budget.release(maxRead, bytesRead)
+				if ok {
 					mu.Lock()
 					fetched[cssURL] = css
 					mu.Unlock()
 				}
-			}(target)
+			}(target, grant)
 		}
 		wg.Wait()
 	}
@@ -1198,6 +1282,9 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 		totalBytes int
 	)
 	for _, slot := range slots {
+		if len(out) >= maxAppliedStylesheets {
+			break
+		}
 		css := slot.css
 		if !slot.isInline {
 			var ok bool
@@ -1221,36 +1308,43 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 	return out
 }
 
-func fetchSingleStylesheet(ctx context.Context, client *http.Client, rawURL string) (string, bool) {
+func fetchSingleStylesheet(ctx context.Context, client *http.Client, rawURL string, maxRead int) (css string, bytesRead int, ok bool) {
+	if maxRead <= 0 {
+		return "", 0, false
+	}
+	if maxRead > maxSingleStylesheetBytes {
+		maxRead = maxSingleStylesheetBytes
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, cssFetchReqTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", false
+		return "", 0, false
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; wzyrm/1.0; +https://github.com/user1303836/wzyrm)")
 	req.Header.Set("Accept", "text/css,*/*;q=0.1")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", false
+		return "", 0, false
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxSingleStylesheetBytes {
-		return "", false
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(resp.Header.Get("Content-Range")) != "" || resp.ContentLength > int64(maxRead) {
+		return "", 0, false
 	}
 	ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
 	if ct != "text/css" {
-		return "", false
+		return "", 0, false
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSingleStylesheetBytes+1))
-	if err != nil || len(body) == 0 || len(body) > maxSingleStylesheetBytes {
-		return "", false
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxRead)+1))
+	bytesRead = len(body)
+	if err != nil || bytesRead == 0 || bytesRead > maxRead {
+		return "", min(bytesRead, maxRead), false
 	}
-	if resp.ContentLength > 0 && int64(len(body)) != resp.ContentLength {
-		return "", false
+	if resp.ContentLength > 0 && int64(bytesRead) != resp.ContentLength {
+		return "", bytesRead, false
 	}
-	return string(body), true
+	return string(body), bytesRead, true
 }

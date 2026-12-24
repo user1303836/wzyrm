@@ -78,6 +78,45 @@ func TestParseArticleOmissionsGrammarDedupAndLookalikeEscape(t *testing.T) {
 	}
 }
 
+func TestParseArticleOmissionsNestedQuotesTableCellsAndCaseInsensitivity(t *testing.T) {
+	link := model.LinkEmbed{
+		ID:           "lk-nested",
+		URL:          "https://example.org/nested",
+		CanonicalURL: "https://example.org/nested",
+		ArticleMarkdown: strings.Join([]string{
+			"> > [!OMITTED:canvas id=om-1] Nested chart",
+			"> > > [!omitted:VIDEO id=om-2] Deep clip ([Open original](https://example.org/v.mp4))",
+			"| Name | Visual |",
+			"| --- | --- |",
+			"| Row1 | [!OMITTED:canvas id=om-3 chartOne] |",
+			"| Row2 | [!omitted:embed id=om-4 Widget] ([Open original](https://example.org/w)) |",
+			"| Escaped | \\[!OMITTED:canvas id=om-11 nope] |",
+			"| Code | `[!OMITTED:canvas id=om-12 inCode]` |",
+			"> \\[!omitted:canvas id=om-9] escaped lower",
+			"> > \\[!OMITTED:audio id=om-10] escaped nested",
+		}, "\n"),
+		MediaHydrated: true,
+		Status:        "ready",
+	}
+
+	got := ParseArticleOmissions(link)
+	if len(got) != 4 {
+		t.Fatalf("expected 4 omissions (2 nested quotes + 2 table cells, 0 escaped/code), got %d: %+v", len(got), got)
+	}
+	if got[0].ID != "om-1" || got[0].Kind != "canvas" || got[0].Label != "Nested chart" {
+		t.Errorf("omission[0] mismatch: %+v", got[0])
+	}
+	if got[1].ID != "om-2" || got[1].Kind != "video" || got[1].Label != "Deep clip" || got[1].SourceURL != "https://example.org/v.mp4" {
+		t.Errorf("omission[1] mismatch: %+v", got[1])
+	}
+	if got[2].ID != "om-3" || got[2].Kind != "canvas" || got[2].Label != "chartOne" {
+		t.Errorf("omission[2] mismatch: %+v", got[2])
+	}
+	if got[3].ID != "om-4" || got[3].Kind != "embed" || got[3].Label != "Widget" || got[3].SourceURL != "https://example.org/w" {
+		t.Errorf("omission[3] mismatch: %+v", got[3])
+	}
+}
+
 func TestRefreshLinkEmbedAtomicReplaceFTS5AndGuards(t *testing.T) {
 	ctx := t.Context()
 	d := openTestDB(t)
