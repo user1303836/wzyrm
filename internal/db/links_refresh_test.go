@@ -228,3 +228,59 @@ func TestRefreshLinkEmbedAtomicReplaceFTS5AndGuards(t *testing.T) {
 		t.Fatalf("expected ErrNotFound for deleted item, got %v", err)
 	}
 }
+
+func TestRefreshLinkEmbedUpgradesArchiveVersionAndVisualBundle(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: "https://example.org/holistic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkID := item.Links[0].ID
+	if _, err := d.SetArchivedLink(ctx, model.LinkEmbed{
+		ID:              linkID,
+		CanonicalURL:    "https://example.org/holistic",
+		Domain:          "example.org",
+		Title:           "Holistic",
+		ArticleMarkdown: "Legacy text",
+		ArticleText:     "Legacy text",
+		MediaHydrated:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	styleHash := strings.Repeat("d", 64)
+	bundleHash := strings.Repeat("e", 64)
+	capSlot := "https://example.org/holistic#wzyrm-capsule-cap-1"
+	updated, ev, err := d.RefreshLinkEmbed(ctx, RefreshLinkInput{
+		LinkID:       linkID,
+		ExpectedItem: item.ID,
+		ExpectedURL:  "https://example.org/holistic",
+		ActorID:      "user:refresh",
+		Link: model.LinkEmbed{
+			CanonicalURL:    "https://example.org/holistic",
+			Domain:          "example.org",
+			ArticleMarkdown: "Upgraded prose.\n\n![Diagram](" + capSlot + ")",
+			ArticleText:     "Upgraded prose.",
+			ArchiveVersion:  2,
+			CaptureMode:     "browser",
+			Media: []model.LinkMedia{
+				{URL: "https://example.org/holistic#wzyrm-style-" + styleHash, BlobHash: styleHash, MimeType: "text/css"},
+				{URL: "https://example.org/holistic#wzyrm-capsules-" + bundleHash, BlobHash: bundleHash, MimeType: "application/vnd.wzyrm.capsules+json"},
+			},
+		},
+	})
+	if err != nil || ev == nil {
+		t.Fatalf("RefreshLinkEmbed failed: err=%v", err)
+	}
+	if updated.ArchiveVersion != 2 || updated.CaptureMode != "browser" ||
+		updated.VisualStyleURL != "/api/v1/blobs/"+styleHash ||
+		updated.VisualBundleURL != "/api/v1/blobs/"+bundleHash ||
+		len(updated.Media) != 0 || len(updated.Omissions) != 0 {
+		t.Fatalf("unexpected upgraded link: %+v", updated)
+	}
+}

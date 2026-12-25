@@ -290,7 +290,7 @@ func finishRecovery(ctx context.Context, tx *sql.Tx, policy RecoveryPolicy) erro
 		return err
 	}
 	if policy.Legacy {
-		if _, err := tx.ExecContext(ctx, `UPDATE main.link_embeds SET image_blob_hash='', favicon_hash='', media_hydrated=0;
+		if _, err := tx.ExecContext(ctx, `UPDATE main.link_embeds SET image_blob_hash='', favicon_hash='', media_hydrated=0, archive_version=0, capture_mode='';
 			DELETE FROM main.link_embed_media`); err != nil {
 			return err
 		}

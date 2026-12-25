@@ -188,8 +188,8 @@ func (d *DB) copyContentsTx(ctx context.Context, tx *sql.Tx, batch, stamp string
 		}
 		newLinkID := d.NewID()
 		_, err := tx.ExecContext(ctx, `INSERT INTO link_embeds
-			(id,item_id,url,canonical_url,domain,title,description,image_blob_hash,favicon_hash,article_markdown,article_text,media_hydrated,status,created_at)
-			SELECT ?,?,url,canonical_url,domain,title,description,image_blob_hash,favicon_hash,article_markdown,article_text,media_hydrated,status,?
+			(id,item_id,url,canonical_url,domain,title,description,image_blob_hash,favicon_hash,article_markdown,article_text,archive_version,capture_mode,media_hydrated,status,created_at)
+			SELECT ?,?,url,canonical_url,domain,title,description,image_blob_hash,favicon_hash,article_markdown,article_text,archive_version,capture_mode,media_hydrated,status,?
 			FROM link_embeds WHERE id=?`, newLinkID, id, stamp, old)
 		if err != nil {
 			return err

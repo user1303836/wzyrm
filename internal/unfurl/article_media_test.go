@@ -471,28 +471,45 @@ func TestHydrateLinkMediaRetroactiveSingleflightAndIdempotent(t *testing.T) {
 	}
 }
 
-func TestCollectDocumentStylesheetsBoundsSameOriginAndOrder(t *testing.T) {
+func TestCollectDocumentStylesheetsBoundsCrossOriginDarkAndImport(t *testing.T) {
 	var hits atomic.Int32
-	cross := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+	cdn := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Type", "text/css")
-		_, _ = rw.Write([]byte(`.cross { fill: red; }`))
+		switch r.URL.Path {
+		case "/cdn.css":
+			_, _ = rw.Write([]byte(`.cdn { fill: #444; }`))
+		case "/redir.css":
+			_, _ = rw.Write([]byte(`.redir { fill: #555; }`))
+		default:
+			http.NotFound(rw, r)
+		}
 	}))
-	defer cross.Close()
+	defer cdn.Close()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		switch r.URL.Path {
 		case "/a.css":
 			rw.Header().Set("Content-Type", "text/css; charset=utf-8")
-			_, _ = rw.Write([]byte(`.a { fill: #111; }`))
+			_, _ = rw.Write([]byte(`@import url("/imported.css") (prefers-color-scheme: dark); .a { fill: #111; }`))
+		case "/imported.css":
+			rw.Header().Set("Content-Type", "text/css")
+			_, _ = rw.Write([]byte(`@import url("/depth2.css"); .imp { fill: #999; }`))
+		case "/depth2.css":
+			t.Errorf("depth-2 @import must not be fetched")
+			rw.Header().Set("Content-Type", "text/css")
+			_, _ = rw.Write([]byte(`.depth2 { fill: #000; }`))
 		case "/b.css":
 			rw.Header().Set("Content-Type", "text/css")
 			_, _ = rw.Write([]byte(`.b { fill: #222; }`))
+		case "/dark.css":
+			rw.Header().Set("Content-Type", "text/css")
+			_, _ = rw.Write([]byte(`:root { --bg: #111; }`))
 		case "/wrong-ct.css":
 			rw.Header().Set("Content-Type", "text/html")
 			_, _ = rw.Write([]byte(`<html>not css</html>`))
-		case "/redirect-cross.css":
-			http.Redirect(rw, r, cross.URL+"/x.css", http.StatusFound)
+		case "/redirect-cdn.css":
+			http.Redirect(rw, r, cdn.URL+"/redir.css", http.StatusFound)
 		case "/huge.css":
 			rw.Header().Set("Content-Type", "text/css")
 			_, _ = rw.Write(bytes.Repeat([]byte("a"), maxSingleStylesheetBytes+10))
@@ -507,13 +524,14 @@ func TestCollectDocumentStylesheetsBoundsSameOriginAndOrder(t *testing.T) {
 		<style>.inline-mid { stroke: #333; }</style>
 		<link rel="stylesheet" href="/b.css">
 		<link rel="stylesheet" href="/a.css">
+		<link rel="stylesheet" media="(prefers-color-scheme: dark)" href="/dark.css">
 		<link rel="stylesheet" href="/wrong-ct.css">
-		<link rel="stylesheet" href="/redirect-cross.css">
+		<link rel="stylesheet" href="/redirect-cdn.css">
 		<link rel="stylesheet" href="/huge.css">
 		<link rel="stylesheet" media="print" href="/b.css">
 		<link rel="alternate stylesheet" href="/b.css">
 		<link rel="stylesheet" disabled href="/b.css">
-		<link rel="stylesheet" href="` + cross.URL + `/cross.css">
+		<link rel="stylesheet" href="` + cdn.URL + `/cdn.css">
 	</head><body><article><p>test</p></article></body></html>`
 
 	doc, err := html.Parse(strings.NewReader(rawHTML))
@@ -522,17 +540,67 @@ func TestCollectDocumentStylesheetsBoundsSameOriginAndOrder(t *testing.T) {
 	}
 	base, _ := url.Parse(srv.URL + "/post")
 	sheets := collectDocumentStylesheets(t.Context(), doc, base, srv.Client())
-	// Expected cascade order: /a.css, inline, /b.css, /a.css (replayed without re-fetching).
-	if len(sheets) != 4 {
-		t.Fatalf("expected 4 sheets in cascade order, got %d: %+v", len(sheets), sheets)
+	// Expected cascade order: /a.css (with 1-level @import), inline, /b.css, /a.css, /dark.css (wrapped), /redirect-cdn.css, cdn/cdn.css.
+	if len(sheets) != 7 {
+		t.Fatalf("expected 7 sheets in cascade order, got %d: %+v", len(sheets), sheets)
 	}
-	if sheets[0].CSS != `.a { fill: #111; }` || !sheets[1].IsInline || sheets[2].CSS != `.b { fill: #222; }` || sheets[3].CSS != `.a { fill: #111; }` {
-		t.Fatalf("unexpected stylesheet order: %+v", sheets)
+	if !strings.Contains(sheets[0].CSS, ".imp { fill: #999; }") || !strings.Contains(sheets[0].CSS, "@media (prefers-color-scheme: dark)") || !strings.Contains(sheets[0].CSS, ".a { fill: #111; }") {
+		t.Fatalf("expected 1-level @import inlined with media wrapper: %q", sheets[0].CSS)
+	}
+	if !sheets[1].IsInline || sheets[2].CSS != `.b { fill: #222; }` {
+		t.Fatalf("unexpected inline/b.css order: %+v", sheets[1:3])
+	}
+	if !strings.Contains(sheets[4].CSS, "@media (prefers-color-scheme: dark)") || !strings.Contains(sheets[4].CSS, "--bg: #111") {
+		t.Fatalf("dark media stylesheet not preserved/wrapped: %q", sheets[4].CSS)
+	}
+	if sheets[5].CSS != `.redir { fill: #555; }` || sheets[6].CSS != `.cdn { fill: #444; }` {
+		t.Fatalf("cross-origin CDN stylesheets missing: %+v", sheets[5:])
 	}
 	for _, sh := range sheets {
-		if strings.Contains(sh.CSS, ".cross") || strings.Contains(sh.CSS, "not css") {
+		if strings.Contains(sh.CSS, "not css") || strings.Contains(sh.CSS, ".depth2") {
 			t.Fatalf("rejected stylesheet leaked: %+v", sh)
 		}
+	}
+}
+
+func TestDetectBlobContentTypeVisualBundles(t *testing.T) {
+	styleBytes := []byte(VisualStylePrefix + ".rlm-setup { display: grid; }")
+	if got := DetectBlobContentType(styleBytes); got != "text/plain; charset=utf-8" {
+		t.Fatalf("style blob Content-Type = %q, want text/plain; charset=utf-8", got)
+	}
+	if !IsVisualArchiveBlob(styleBytes) {
+		t.Fatalf("expected IsVisualArchiveBlob=true for style blob")
+	}
+
+	bundleBytes := []byte(`{"schema":"wzyrm.visual_bundle.v1","style_blob_url":"/api/v1/blobs/abc","capsules":{}}`)
+	if got := DetectBlobContentType(bundleBytes); got != "application/json; charset=utf-8" {
+		t.Fatalf("bundle blob Content-Type = %q, want application/json; charset=utf-8", got)
+	}
+	if !IsVisualArchiveBlob(bundleBytes) {
+		t.Fatalf("expected IsVisualArchiveBlob=true for bundle JSON")
+	}
+
+	pngBytes := encodePNG(t, image.NewNRGBA(image.Rect(0, 0, 8, 8)))
+	if IsVisualArchiveBlob(pngBytes) {
+		t.Fatalf("expected IsVisualArchiveBlob=false for PNG")
+	}
+
+	// Inline <svg><style> blocks must be collected, and quoted/brace media preludes must be rejected.
+	doc, err := html.Parse(strings.NewReader(`<!doctype html><html><head>
+		<style media='screen and "evil" { body{} }'>.bad-media { color: red; }</style>
+	</head><body><svg viewBox="0 0 10 10"><style>.svg-in { fill: #333; }</style></svg></body></html>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheets := collectDocumentStylesheets(t.Context(), doc, nil, nil)
+	if len(sheets) != 2 {
+		t.Fatalf("expected 2 inline sheets (including svg style), got %d: %+v", len(sheets), sheets)
+	}
+	if strings.Contains(sheets[0].CSS, "@media") || strings.Contains(sheets[0].CSS, "evil") {
+		t.Fatalf("unsafe media prelude was not neutralized: %q", sheets[0].CSS)
+	}
+	if !strings.Contains(sheets[1].CSS, ".svg-in") {
+		t.Fatalf("inline SVG <style> missing from collected sheets: %+v", sheets)
 	}
 }
 
@@ -673,7 +741,7 @@ func TestWorkerRefreshLinkFailClosedAndSuccess(t *testing.T) {
 }
 
 func TestCollectDocumentStylesheetsPreDownloadBudgetAndAppliedCap(t *testing.T) {
-	// 1. 15 distinct 512 KiB stylesheets must NOT transfer more than 1.5 MiB from the server.
+	// 1. 18 distinct 512 KiB stylesheets must NOT transfer more than 2 MiB from the server.
 	sheet512K := "/*a*/" + strings.Repeat("x", maxSingleStylesheetBytes-len("/*a*/.c{fill:#111}")) + ".c{fill:#111}"
 	var (
 		reqCount  atomic.Int64
@@ -697,7 +765,7 @@ func TestCollectDocumentStylesheetsPreDownloadBudgetAndAppliedCap(t *testing.T) 
 	defer srv.Close()
 
 	var linksHTML strings.Builder
-	for i := 0; i < 15; i++ {
+	for i := 0; i < 18; i++ {
 		fmt.Fprintf(&linksHTML, `<link rel="stylesheet" href="/big-%d.css">`, i)
 	}
 	doc1, err := html.Parse(strings.NewReader(`<!doctype html><html><head>` + linksHTML.String() + `</head><body></body></html>`))
@@ -706,46 +774,44 @@ func TestCollectDocumentStylesheetsPreDownloadBudgetAndAppliedCap(t *testing.T) 
 	}
 	base, _ := url.Parse(srv.URL + "/post")
 	sheets1 := collectDocumentStylesheets(t.Context(), doc1, base, srv.Client())
-	if len(sheets1) != 3 {
-		t.Fatalf("expected exactly 3 retained 512 KiB sheets (1.5 MiB), got %d", len(sheets1))
+	if len(sheets1) != 4 {
+		t.Fatalf("expected exactly 4 retained 512 KiB sheets (2 MiB), got %d", len(sheets1))
 	}
 	if sent := bytesSent.Load(); sent > maxTotalCSSBytes {
 		t.Fatalf("server transferred %d bytes exceeding pre-download budget %d (requests=%d)", sent, maxTotalCSSBytes, reqCount.Load())
 	}
-	if reqs := reqCount.Load(); reqs > 3 {
-		t.Fatalf("expected scheduler to stop after 3 sheets filled budget, got %d requests", reqs)
+	if reqs := reqCount.Load(); reqs > 4 {
+		t.Fatalf("expected scheduler to stop after 4 sheets filled budget, got %d requests", reqs)
 	}
 
 	// 2. Inline <style> bytes deduct from download budget BEFORE external fetching.
 	reqCount.Store(0)
 	bytesSent.Store(0)
 	doc2, err := html.Parse(strings.NewReader(`<!doctype html><html><head>` +
-		`<style>` + sheet512K + `</style><style>` + sheet512K + `</style>` +
+		`<style>` + sheet512K + `</style><style>` + sheet512K + `</style><style>` + sheet512K + `</style>` +
 		`<link rel="stylesheet" href="/big-0.css"><link rel="stylesheet" href="/big-1.css"><link rel="stylesheet" href="/big-2.css">` +
 		`</head><body></body></html>`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	sheets2 := collectDocumentStylesheets(t.Context(), doc2, base, srv.Client())
-	if len(sheets2) != 3 {
-		t.Fatalf("expected 2 inline + 1 external sheet = 3 total, got %d", len(sheets2))
+	if len(sheets2) != 4 {
+		t.Fatalf("expected 3 inline + 1 external sheet = 4 total, got %d", len(sheets2))
 	}
 	if sent := bytesSent.Load(); sent > maxSingleStylesheetBytes {
 		t.Fatalf("expected inline CSS to deduct from download budget (<= 512 KiB external), sent=%d reqs=%d", sent, reqCount.Load())
 	}
 	if reqs := reqCount.Load(); reqs != 1 {
-		t.Fatalf("expected exactly 1 external CSS request after 1 MiB inline CSS, got %d", reqs)
+		t.Fatalf("expected exactly 1 external CSS request after 1.5 MiB inline CSS, got %d", reqs)
 	}
 
-	// 3. 15 references to 1 URL + 14 inline blocks must cap unique requests to 1 AND applied cascade positions to <= 12.
+	// 3. 18 references to 1 URL + 18 inline blocks must cap unique requests to 1 AND applied cascade positions to <= 16.
 	reqCount.Store(0)
 	bytesSent.Store(0)
 	var dupHTML strings.Builder
-	for i := 0; i < 15; i++ {
+	for i := 0; i < 18; i++ {
 		dupHTML.WriteString(`<link rel="stylesheet" href="/shared.css">`)
-		if i < 14 {
-			fmt.Fprintf(&dupHTML, `<style>.in-%d{stroke:#333}</style>`, i)
-		}
+		fmt.Fprintf(&dupHTML, `<style>.in-%d{stroke:#333}</style>`, i)
 	}
 	doc3, err := html.Parse(strings.NewReader(`<!doctype html><html><head>` + dupHTML.String() + `</head><body></body></html>`))
 	if err != nil {

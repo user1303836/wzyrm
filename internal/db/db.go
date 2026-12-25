@@ -227,6 +227,8 @@ func (d *DB) migrate(ctx context.Context) error {
 		{"article_markdown", `ALTER TABLE link_embeds ADD COLUMN article_markdown TEXT NOT NULL DEFAULT ''`},
 		{"article_text", `ALTER TABLE link_embeds ADD COLUMN article_text TEXT NOT NULL DEFAULT ''`},
 		{"media_hydrated", `ALTER TABLE link_embeds ADD COLUMN media_hydrated INTEGER NOT NULL DEFAULT 0`},
+		{"archive_version", `ALTER TABLE link_embeds ADD COLUMN archive_version INTEGER NOT NULL DEFAULT 0`},
+		{"capture_mode", `ALTER TABLE link_embeds ADD COLUMN capture_mode TEXT NOT NULL DEFAULT ''`},
 	} {
 		if err := d.ensureColumn(ctx, "link_embeds", linkCols, spec[0], spec[1]); err != nil {
 			return err

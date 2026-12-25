@@ -816,13 +816,13 @@ func (s *Server) handleServeBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rsc.Close()
 
-	// Sniff initial header bytes for accurate Content-Type (including SVG/AVIF/WebP/ICO) on cached embed images.
+	// Sniff initial header bytes for accurate Content-Type (including SVG/AVIF/WebP/ICO and visual bundles).
 	var buf [4096]byte
 	n, _ := io.ReadFull(rsc, buf[:])
 	_, _ = rsc.Seek(0, io.SeekStart)
 	sniffed := unfurl.DetectBlobContentType(buf[:n])
 	w.Header().Set("Content-Type", sniffed)
-	setAttachmentSecurityHeaders(w, sniffed, "", false)
+	setAttachmentSecurityHeaders(w, sniffed, "", unfurl.IsVisualArchiveBlob(buf[:n]))
 	w.Header().Set("ETag", `"`+hash+`"`)
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	http.ServeContent(w, r, hash, time.Unix(0, 0), rsc)

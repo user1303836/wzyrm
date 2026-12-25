@@ -166,3 +166,151 @@ func TestLinkEmbedMediaMigrationVisibilityCopyGCAndBackup(t *testing.T) {
 		t.Fatalf("expected purged unreferenced article media in orphans, got %+v", res2.Orphans)
 	}
 }
+
+func TestVisualBundleProjectionCopyGCBackupAndOmissions(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := d.CreateItem(ctx, CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      "https://hatchery.build/blog/part2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkID := item.Links[0].ID
+
+	styleHash := strings.Repeat("a", 64)
+	bundleHash := strings.Repeat("b", 64)
+	imgHash := strings.Repeat("c", 64)
+	styleKey := "https://hatchery.build/blog/part2#wzyrm-style-" + styleHash
+	bundleKey := "https://hatchery.build/blog/part2#wzyrm-capsules-" + bundleHash
+	capSlot := "https://hatchery.build/blog/part2#wzyrm-capsule-cap-1"
+	imgKey := "https://hatchery.build/assets/fig.png"
+
+	if !IsReservedFigureURL(styleKey) || !IsReservedFigureURL(bundleKey) || !IsReservedFigureURL(capSlot) {
+		t.Fatalf("expected reserved figure checks true for style/bundle/capsule keys")
+	}
+	if !IsVisualStyleURL(styleKey) || !IsVisualBundleURL(bundleKey) || !IsCapsuleSlotURL(capSlot) {
+		t.Fatalf("unexpected helper classification for visual bundle keys")
+	}
+
+	if _, err := d.SetArchivedLink(ctx, model.LinkEmbed{
+		ID:              linkID,
+		CanonicalURL:    "https://hatchery.build/blog/part2",
+		Domain:          "hatchery.build",
+		Title:           "Part 2",
+		ArticleMarkdown: "Intro.\n\n![Architecture](" + capSlot + ")\n\n![Photo](" + imgKey + ")",
+		ArticleText:     "Intro.",
+		ArchiveVersion:  2,
+		CaptureMode:     "static",
+		MediaHydrated:   true,
+		Media: []model.LinkMedia{
+			{URL: styleKey, BlobHash: styleHash, MimeType: "text/css", SizeBytes: 4096},
+			{URL: bundleKey, BlobHash: bundleHash, MimeType: "application/vnd.wzyrm.capsules+json", SizeBytes: 8192},
+			{URL: imgKey, BlobHash: imgHash, MimeType: "image/png", Width: 600, Height: 300, SizeBytes: 2048},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := d.GetLinkEmbed(ctx, linkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ArchiveVersion != 2 || got.CaptureMode != "static" {
+		t.Fatalf("unexpected archive metadata: version=%d mode=%q", got.ArchiveVersion, got.CaptureMode)
+	}
+	if got.VisualStyleURL != "/api/v1/blobs/"+styleHash || got.VisualBundleURL != "/api/v1/blobs/"+bundleHash {
+		t.Fatalf("visual bundle URLs not projected: style=%q bundle=%q", got.VisualStyleURL, got.VisualBundleURL)
+	}
+	// CRITICAL: style & bundle support blobs MUST be filtered OUT of link.Media!
+	if len(got.Media) != 1 || got.Media[0].URL != imgKey {
+		t.Fatalf("expected link.Media to contain only image rows, got %+v", got.Media)
+	}
+	if len(got.Omissions) != 0 {
+		t.Fatalf("expected 0 omissions when visual bundle present, got %+v", got.Omissions)
+	}
+
+	// Visibility + BackupContents MUST still include style & bundle blobs!
+	for _, h := range []string{styleHash, bundleHash, imgHash} {
+		if vis, err := d.BlobVisible(ctx, h); err != nil || !vis {
+			t.Fatalf("BlobVisible(%s) = %v, %v; want true", h, vis, err)
+		}
+	}
+	bc, err := d.BackupContents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{styleHash, bundleHash, imgHash} {
+		if !slices.Contains(bc.LinkImages, h) {
+			t.Fatalf("BackupContents missing visual blob %s: %+v", h, bc.LinkImages)
+		}
+	}
+
+	// CopyItems preserves archive_version, capture_mode, projected URLs, and protects shared blobs across GC.
+	copied, _, err := d.CopyItems(ctx, CopyItemsInput{
+		ChannelID: ch.ID,
+		Entries:   []CopyEntry{{ItemID: item.ID}},
+	})
+	if err != nil || len(copied) != 1 || len(copied[0].Links) != 1 {
+		t.Fatalf("CopyItems failed: %+v err=%v", copied, err)
+	}
+	cpLink := copied[0].Links[0]
+	if cpLink.ArchiveVersion != 2 || cpLink.CaptureMode != "static" ||
+		cpLink.VisualStyleURL != "/api/v1/blobs/"+styleHash ||
+		cpLink.VisualBundleURL != "/api/v1/blobs/"+bundleHash ||
+		len(cpLink.Media) != 1 {
+		t.Fatalf("copied link lost visual bundle metadata: %+v", cpLink)
+	}
+
+	// Backup snapshot with missing bundleHash -> restored link reports honest omission on cap-1.
+	snap := filepath.Join(t.TempDir(), "snap.db")
+	if err := d.VacuumInto(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareBackup(ctx, snap, nil, []string{bundleHash}); err != nil {
+		t.Fatal(err)
+	}
+	restored := openTestDB(t)
+	if _, err := restored.RestoreFromSnapshot(ctx, snap, ""); err != nil {
+		t.Fatal(err)
+	}
+	rLink, err := restored.GetLinkEmbed(ctx, linkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rLink.VisualBundleURL != "" || rLink.VisualStyleURL != "/api/v1/blobs/"+styleHash {
+		t.Fatalf("expected missing bundle stripped and style kept: %+v", rLink)
+	}
+	if len(rLink.Omissions) != 1 || rLink.Omissions[0].Kind != "svg_failed" || rLink.Omissions[0].Reason != "archived_asset_missing" {
+		t.Fatalf("expected honest archived_asset_missing omission for lost capsule bundle, got %+v", rLink.Omissions)
+	}
+
+	// Purge original -> blobs stay alive due to copied item. Purge copy -> all 3 blobs orphaned.
+	if _, err := d.SoftDeleteItem(ctx, item.ID, "user"); err != nil {
+		t.Fatal(err)
+	}
+	p1, err := d.PurgeTrash(ctx, "item", item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(p1.Orphans, styleHash) || slices.Contains(p1.Orphans, bundleHash) {
+		t.Fatalf("prematurely orphaned shared visual blobs: %+v", p1.Orphans)
+	}
+	if _, err := d.SoftDeleteItem(ctx, copied[0].ID, "user"); err != nil {
+		t.Fatal(err)
+	}
+	p2, err := d.PurgeTrash(ctx, "item", copied[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{styleHash, bundleHash, imgHash} {
+		if !slices.Contains(p2.Orphans, h) {
+			t.Fatalf("expected purged visual blob %s in orphans, got %+v", h, p2.Orphans)
+		}
+	}
+}

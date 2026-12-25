@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -100,7 +103,25 @@ func (s *Server) handleRefreshLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, unfurl.ErrUnfurlDisabled.Error())
 		return
 	}
-	updated, err := s.unfurl.RefreshLink(r.Context(), link.ID, auth.ActorID)
+	var opts unfurl.RefreshOptions
+	if r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid refresh options")
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			var req struct {
+				PreferBrowser bool `json:"prefer_browser"`
+			}
+			if err := json.Unmarshal(raw, &req); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid refresh options")
+				return
+			}
+			opts.PreferBrowser = req.PreferBrowser
+		}
+	}
+	updated, err := s.unfurl.RefreshLinkWithOptions(r.Context(), link.ID, auth.ActorID, opts)
 	if err != nil {
 		switch {
 		case errors.Is(err, unfurl.ErrUnfurlDisabled):

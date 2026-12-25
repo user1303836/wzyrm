@@ -35,11 +35,17 @@ type Worker struct {
 	store        *storage.Manager
 	bus          *events.Bus
 	client       *http.Client
+	capturer     BrowserCapturer
 	fxAPIBase    string
 	enabled      bool
 	notify       chan struct{}
 	hydrateGroup singleflight.Group
 	refreshGroup singleflight.Group
+}
+
+// RefreshOptions configures an explicit link refresh / re-archive request.
+type RefreshOptions struct {
+	PreferBrowser bool
 }
 
 func NewWorker(enabled bool, database *db.DB, store *storage.Manager, bus *events.Bus) *Worker {
@@ -52,6 +58,7 @@ func NewWorker(enabled bool, database *db.DB, store *storage.Manager, bus *event
 		db:        database,
 		store:     store,
 		bus:       bus,
+		capturer:  NewAutoBrowserCapturer(),
 		fxAPIBase: defaultFxAPIBase,
 		enabled:   enabled,
 		notify:    make(chan struct{}, 16),
@@ -68,6 +75,12 @@ func NewWorker(enabled bool, database *db.DB, store *storage.Manager, bus *event
 				return nil
 			},
 		},
+	}
+}
+
+func (w *Worker) SetBrowserCapturer(c BrowserCapturer) {
+	if w != nil {
+		w.capturer = c
 	}
 }
 
@@ -164,6 +177,7 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 	}
 
 	l.ArticleMarkdown, l.ArticleText = fetched.ArticleMarkdown, fetched.ArticleText
+	l.ArchiveVersion, l.CaptureMode = fetched.ArchiveVersion, fetched.CaptureMode
 	l.Title, l.Description = fetched.Title, fetched.Description
 
 	defer w.store.BeginIngest()()
@@ -173,8 +187,8 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 	if fetched.FaviconURL != "" {
 		l.FaviconHash = w.cacheRemoteImage(ctx, fetched.FaviconURL, 512*1024)
 	}
-	if l.ArticleMarkdown != "" || len(fetched.InlineAssets) > 0 {
-		l.Media = w.archiveExtractedMedia(ctx, fetched.InlineAssets, l.ArticleMarkdown, nil)
+	if l.ArticleMarkdown != "" || len(fetched.InlineAssets) > 0 || len(fetched.CapsuleAssetURLs) > 0 {
+		l.Media, _ = w.archiveExtractedMedia(ctx, fetched.InlineAssets, l.ArticleMarkdown, fetched.CapsuleAssetURLs, nil)
 	}
 	l.MediaHydrated = true
 
@@ -185,18 +199,26 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 }
 
 type fetchedPage struct {
-	CanonicalURL    string
-	Domain          string
-	Title           string
-	Description     string
-	ImageURL        string
-	FaviconURL      string
-	ArticleMarkdown string
-	ArticleText     string
-	InlineAssets    []InlineAsset
+	CanonicalURL      string
+	Domain            string
+	Title             string
+	Description       string
+	ImageURL          string
+	FaviconURL        string
+	ArticleMarkdown   string
+	ArticleText       string
+	InlineAssets      []InlineAsset
+	CapsuleAssetURLs  []string
+	HasVisualCapsules bool
+	ArchiveVersion    int
+	CaptureMode       string
 }
 
 func (w *Worker) fetchAndExtractLink(ctx context.Context, rawURL string) (fetchedPage, bool, error) {
+	return w.fetchAndExtractLinkWithOptions(ctx, rawURL, false)
+}
+
+func (w *Worker) fetchAndExtractLinkWithOptions(ctx context.Context, rawURL string, preferBrowser bool) (fetchedPage, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return fetchedPage{}, false, err
@@ -246,6 +268,51 @@ func (w *Worker) fetchAndExtractLink(ctx context.Context, rawURL string) (fetche
 	}
 
 	extract := w.extractContentForURL(ctx, doc, req.URL, finalURL, &meta, htmlTruncated)
+	captureMode := "static"
+
+	// Tier-2 selective browser capture ONLY when static HTML signals JS-hydrated visuals
+	// (or explicit preferBrowser) AND an executable script + local browser binary exist.
+	shouldCapture := w.capturer != nil && w.capturer.Available() &&
+		!isYouTubeURL(req.URL) && !isYouTubeURL(finalURL) &&
+		(preferBrowser || (hasExecutableScript(doc) && (extract.NeedsBrowserCapture || looksLikeEmptySPAShell(doc, extract))))
+	if shouldCapture {
+		if captured, capErr := w.capturer.Capture(ctx, finalURL.String(), w.client); capErr == nil && captured != nil && len(captured.HTML) > 0 {
+			capURL := finalURL
+			if parsed, perr := url.Parse(captured.FinalURL); perr == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" {
+				capURL = parsed
+			}
+			if capDoc, perr := html.Parse(bytes.NewReader(captured.HTML)); perr == nil {
+				capMeta := parseHTMLMetaNode(capDoc, capURL)
+				if capMeta.Title == "" {
+					capMeta.Title = meta.Title
+				}
+				if capMeta.Description == "" {
+					capMeta.Description = meta.Description
+				}
+				if capMeta.ImageURL == "" {
+					capMeta.ImageURL = meta.ImageURL
+				}
+				if capMeta.FaviconURL == "" {
+					capMeta.FaviconURL = meta.FaviconURL
+				}
+				capExtract := w.extractContentForURL(ctx, capDoc, req.URL, capURL, &capMeta, len(captured.HTML) >= maxArticleHTMLBytes)
+				hasCapContent := strings.TrimSpace(capExtract.Markdown) != "" || strings.TrimSpace(capExtract.PlainText) != ""
+				// Accept post-hydration capture if static was empty, canvases/capsules were captured, or prose was preserved.
+				if hasCapContent && (strings.TrimSpace(extract.PlainText) == "" ||
+					captured.CanvasCount > 0 ||
+					capExtract.HasVisualCapsules ||
+					len(capExtract.PlainText) >= len(extract.PlainText)/2) {
+					extract = capExtract
+					meta = capMeta
+					if capMeta.CanonicalURL != "" {
+						out.CanonicalURL = capMeta.CanonicalURL
+					}
+					captureMode = "browser"
+				}
+			}
+		}
+	}
+
 	out.Title = meta.Title
 	out.Description = meta.Description
 	out.ImageURL = meta.ImageURL
@@ -253,33 +320,138 @@ func (w *Worker) fetchAndExtractLink(ctx context.Context, rawURL string) (fetche
 	out.ArticleMarkdown = extract.Markdown
 	out.ArticleText = extract.PlainText
 	out.InlineAssets = extract.InlineAssets
+	out.CapsuleAssetURLs = extract.CapsuleAssetURLs
+	out.HasVisualCapsules = extract.HasVisualCapsules
+	if strings.TrimSpace(out.ArticleMarkdown) != "" || strings.TrimSpace(out.ArticleText) != "" || len(out.InlineAssets) > 0 {
+		out.ArchiveVersion = 2
+		out.CaptureMode = captureMode
+	}
 	return out, true, nil
 }
 
-func (w *Worker) archiveExtractedMedia(ctx context.Context, inlineAssets []InlineAsset, articleMD string, previousMedia []model.LinkMedia) []model.LinkMedia {
+func hasExecutableScript(doc *html.Node) bool {
+	if doc == nil {
+		return false
+	}
+	found := false
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if found || n == nil {
+			return
+		}
+		if n.Type == html.ElementNode && strings.EqualFold(n.Data, "script") {
+			typ := strings.ToLower(strings.TrimSpace(strings.Split(getAttr(n, "type"), ";")[0]))
+			switch typ {
+			case "", "text/javascript", "application/javascript", "module", "text/ecmascript", "application/ecmascript":
+				if strings.TrimSpace(getAttr(n, "src")) != "" {
+					found = true
+					return
+				}
+				for c := n.FirstChild; c != nil; c = c.NextSibling {
+					if c.Type == html.TextNode && strings.TrimSpace(c.Data) != "" {
+						found = true
+						return
+					}
+				}
+			}
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return found
+}
+
+func looksLikeEmptySPAShell(doc *html.Node, extract ArticleExtract) bool {
+	if strings.TrimSpace(extract.Markdown) != "" || strings.TrimSpace(extract.PlainText) != "" || len(extract.InlineAssets) > 0 {
+		return false
+	}
+	if doc == nil {
+		return false
+	}
+	found := false
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if found || n == nil {
+			return
+		}
+		if n.Type == html.ElementNode {
+			id := strings.ToLower(strings.TrimSpace(getAttr(n, "id")))
+			if id == "root" || id == "__next" || id == "app" || id == "__nuxt" || hasAttr(n, "data-reactroot") {
+				found = true
+				return
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return found
+}
+
+func (w *Worker) archiveExtractedMedia(ctx context.Context, inlineAssets []InlineAsset, articleMD string, capsuleAssetURLs []string, previousMedia []model.LinkMedia) ([]model.LinkMedia, bool) {
 	budgetCtx, cancel := context.WithTimeout(ctx, articleImageBudget)
 	defer cancel()
 
 	var merged []model.LinkMedia
 	seen := make(map[string]bool)
+	requiredVisualKeys := make(map[string]bool)
+	for _, a := range inlineAssets {
+		if db.IsVisualBundleURL(a.KeyURL) || db.IsVisualStyleURL(a.KeyURL) {
+			requiredVisualKeys[a.KeyURL] = true
+		}
+	}
 	for _, m := range w.commitInlineAssets(budgetCtx, inlineAssets) {
 		if m.URL != "" && !seen[m.URL] {
 			seen[m.URL] = true
 			merged = append(merged, m)
 		}
 	}
+	visualOK := true
+	for k := range requiredVisualKeys {
+		if !seen[k] {
+			visualOK = false
+			break
+		}
+	}
+
 	referenced := make(map[string]bool)
+	var remoteURLs []string
+	addRemote := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || referenced[raw] || db.IsReservedFigureURL(raw) {
+			return
+		}
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			return
+		}
+		if len(remoteURLs) >= maxArticleImages {
+			return
+		}
+		referenced[raw] = true
+		remoteURLs = append(remoteURLs, raw)
+	}
 	if articleMD != "" {
 		for _, u := range ExtractMarkdownImageURLs(articleMD, maxArticleImages) {
-			referenced[u] = true
+			addRemote(u)
 		}
-		for _, m := range w.cacheArticleImages(budgetCtx, articleMD) {
+	}
+	for _, u := range capsuleAssetURLs {
+		addRemote(u)
+	}
+	if len(remoteURLs) > 0 {
+		for _, m := range w.cacheArticleImageURLs(budgetCtx, remoteURLs) {
 			if m.URL != "" && !seen[m.URL] {
 				seen[m.URL] = true
 				merged = append(merged, m)
 			}
 		}
 	}
+
 	// On refresh, retain verified existing cached blobs for unchanged, still-referenced
 	// remote URLs if their re-fetch temporarily failed, while dropping removed URLs.
 	if len(previousMedia) > 0 && w.store != nil {
@@ -294,13 +466,18 @@ func (w *Worker) archiveExtractedMedia(ctx context.Context, inlineAssets []Inlin
 			}
 		}
 	}
-	return merged
+	return merged, visualOK
 }
 
 // RefreshLink re-fetches and re-archives an existing saved link using the stored URL.
 // Fail-closed: network, HTTP, or empty-extraction errors leave the existing archive intact.
 // Callers MUST verify channel write authorization before invoking RefreshLink.
 func (w *Worker) RefreshLink(ctx context.Context, linkID, actorID string) (*model.LinkEmbed, error) {
+	return w.RefreshLinkWithOptions(ctx, linkID, actorID, RefreshOptions{})
+}
+
+// RefreshLinkWithOptions re-fetches and re-archives an existing saved link with optional capture hints.
+func (w *Worker) RefreshLinkWithOptions(ctx context.Context, linkID, actorID string, opts RefreshOptions) (*model.LinkEmbed, error) {
 	if w == nil || w.db == nil || !w.enabled {
 		return nil, ErrUnfurlDisabled
 	}
@@ -317,7 +494,7 @@ func (w *Worker) RefreshLink(ctx context.Context, linkID, actorID string) (*mode
 			return nil, ErrRefreshFetchFailed
 		}
 
-		fetched, isHTML, err := w.fetchAndExtractLink(opCtx, existing.URL)
+		fetched, isHTML, err := w.fetchAndExtractLinkWithOptions(opCtx, existing.URL, opts.PreferBrowser)
 		if err != nil || !isHTML {
 			return nil, ErrRefreshFetchFailed
 		}
@@ -342,6 +519,8 @@ func (w *Worker) RefreshLink(ctx context.Context, linkID, actorID string) (*mode
 			Description:     fetched.Description,
 			ArticleMarkdown: fetched.ArticleMarkdown,
 			ArticleText:     fetched.ArticleText,
+			ArchiveVersion:  fetched.ArchiveVersion,
+			CaptureMode:     fetched.CaptureMode,
 			MediaHydrated:   true,
 			Status:          "ready",
 		}
@@ -351,8 +530,12 @@ func (w *Worker) RefreshLink(ctx context.Context, linkID, actorID string) (*mode
 		if fetched.FaviconURL != "" {
 			fresh.FaviconHash = w.cacheRemoteImage(opCtx, fetched.FaviconURL, 512*1024)
 		}
-		if fresh.ArticleMarkdown != "" || len(fetched.InlineAssets) > 0 {
-			fresh.Media = w.archiveExtractedMedia(opCtx, fetched.InlineAssets, fresh.ArticleMarkdown, existing.Media)
+		if fresh.ArticleMarkdown != "" || len(fetched.InlineAssets) > 0 || len(fetched.CapsuleAssetURLs) > 0 {
+			mediaRows, visualOK := w.archiveExtractedMedia(opCtx, fetched.InlineAssets, fresh.ArticleMarkdown, fetched.CapsuleAssetURLs, existing.Media)
+			if !visualOK {
+				return nil, errors.New("could not persist archived visual capsule bundle")
+			}
+			fresh.Media = mediaRows
 		}
 
 		updated, ev, err := w.db.RefreshLinkEmbed(opCtx, db.RefreshLinkInput{
@@ -393,18 +576,18 @@ func (w *Worker) extractContentForURL(ctx context.Context, doc *html.Node, reqUR
 		return ArticleExtract{}
 	}
 
-	root := selectContentRoot(doc)
+	// Collect bounded document stylesheets ONCE for ALL HTML pages (including pure HTML/CSS
+	// layout diagrams without any candidate SVG) so visual capsules preserve full CSS cascade.
+	sheets := collectDocumentStylesheets(ctx, doc, finalURL, w.client)
 	var styles *CompiledStyleSheet
-	if rootHasCandidateSVG(root) {
-		if sheets := collectDocumentStylesheets(ctx, doc, finalURL, w.client); len(sheets) > 0 {
-			styles = CompileDocumentStyles(sheets)
-		}
-	} else if sheets := collectDocumentStylesheets(ctx, doc, nil, nil); len(sheets) > 0 {
+	if len(sheets) > 0 {
 		styles = CompileDocumentStyles(sheets)
 	}
 	return extractArticleRichFromNode(doc, finalURL, meta.Title, ExtractOptions{
-		Styles:        styles,
-		HTMLTruncated: htmlTruncated,
+		Styles:         styles,
+		StyleSheets:    sheets,
+		HTMLTruncated:  htmlTruncated,
+		EnableCapsules: true,
 	})
 }
 

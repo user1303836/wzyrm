@@ -604,3 +604,103 @@ func TestRefreshLinkRejectsUnsolicited206AndRetainsCachedMediaOn503(t *testing.T
 		t.Fatalf("retained blob unreadable: code=%d ct=%q", blobRec.Code, blobRec.Header().Get("Content-Type"))
 	}
 }
+
+func TestVisualBundleBlobSecurityHeadersACLAndRefreshOptions(t *testing.T) {
+	ctx := t.Context()
+	srv, database := newTestServerWithUnfurl(t, nil)
+	h := srv.Handler()
+	ch := createChannelForMergeTest(t, h, "Research")
+	other := createChannelForMergeTest(t, h, "Private")
+
+	item, _, err := database.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      "https://hatchery.build/blog/part2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkID := item.Links[0].ID
+
+	styleBytes := []byte(unfurl.VisualStylePrefix + `:root[data-theme="dark"] .rlm-setup-grid { display: grid; }`)
+	styleHash, styleSize, err := srv.store.Store.Put(ctx, bytes.NewReader(styleBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundleBytes := []byte(`{"schema":"` + unfurl.VisualBundleSchema + `","style_blob_url":"/api/v1/blobs/` + styleHash + `","theme_support":"dual","capsules":{"cap-1":{"id":"cap-1","kind":"html_diagram","alt":"Grid","html":"<figure></figure>"}}}`)
+	bundleHash, bundleSize, err := srv.store.Store.Put(ctx, bytes.NewReader(bundleBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := database.SetArchivedLink(ctx, model.LinkEmbed{
+		ID:              linkID,
+		CanonicalURL:    "https://hatchery.build/blog/part2",
+		Domain:          "hatchery.build",
+		Title:           "Part 2",
+		ArticleMarkdown: "Intro.\n\n![Grid](https://hatchery.build/blog/part2#wzyrm-capsule-cap-1)",
+		ArticleText:     "Intro.",
+		ArchiveVersion:  2,
+		CaptureMode:     "static",
+		MediaHydrated:   true,
+		Media: []model.LinkMedia{
+			{URL: "https://hatchery.build/blog/part2#wzyrm-style-" + styleHash, BlobHash: styleHash, MimeType: unfurl.VisualStyleMIME, SizeBytes: styleSize},
+			{URL: "https://hatchery.build/blog/part2#wzyrm-capsules-" + bundleHash, BlobHash: bundleHash, MimeType: unfurl.VisualBundleMIME, SizeBytes: bundleSize},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify item JSON projects visual_bundle_url & visual_style_url and filters them out of media[].
+	itemRec := doReq(h, http.MethodGet, "/api/v1/items/"+item.ID, nil, nil)
+	if itemRec.Code != http.StatusOK {
+		t.Fatalf("GET item failed %d: %s", itemRec.Code, itemRec.Body.String())
+	}
+	var gotItem model.Item
+	if err := json.Unmarshal(itemRec.Body.Bytes(), &gotItem); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotItem.Links) != 1 || gotItem.Links[0].ArchiveVersion != 2 || gotItem.Links[0].CaptureMode != "static" ||
+		gotItem.Links[0].VisualStyleURL != "/api/v1/blobs/"+styleHash ||
+		gotItem.Links[0].VisualBundleURL != "/api/v1/blobs/"+bundleHash ||
+		len(gotItem.Links[0].Media) != 0 || len(gotItem.Links[0].Omissions) != 0 {
+		t.Fatalf("unexpected wire link payload: %+v", gotItem.Links)
+	}
+
+	// Verify strict security headers on both served blobs.
+	for _, tc := range []struct {
+		name, url, wantCT string
+	}{
+		{"style", gotItem.Links[0].VisualStyleURL, "text/plain; charset=utf-8"},
+		{"bundle", gotItem.Links[0].VisualBundleURL, "application/json; charset=utf-8"},
+	} {
+		rec := doReq(h, http.MethodGet, tc.url, nil, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s GET failed: %d", tc.name, rec.Code)
+		}
+		if rec.Header().Get("Content-Type") != tc.wantCT ||
+			rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+			rec.Header().Get("Content-Security-Policy") != "sandbox" ||
+			rec.Header().Get("Content-Disposition") != "attachment" ||
+			!strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
+			t.Fatalf("%s unexpected headers: %v", tc.name, rec.Header())
+		}
+	}
+
+	// Verify channel-scoped ACLs block unauthorized tokens from reading style/bundle blobs.
+	otherTok := createTokenForTest(t, h, "other-ch", []string{"channels:read", "attachments:read", "items:read:" + other.Slug})
+	allowedTok := createTokenForTest(t, h, "ok-ch", []string{"channels:read", "attachments:read", "items:read:" + ch.Slug})
+	for _, blobURL := range []string{gotItem.Links[0].VisualStyleURL, gotItem.Links[0].VisualBundleURL} {
+		if rec := doReq(h, http.MethodGet, blobURL, nil, map[string]string{"Authorization": "Bearer " + otherTok}); rec.Code != http.StatusNotFound {
+			t.Fatalf("unauthorized channel token accessed %s: HTTP %d", blobURL, rec.Code)
+		}
+		if rec := doReq(h, http.MethodGet, blobURL, nil, map[string]string{"Authorization": "Bearer " + allowedTok}); rec.Code != http.StatusOK {
+			t.Fatalf("authorized channel token denied %s: HTTP %d", blobURL, rec.Code)
+		}
+	}
+
+	// Verify malformed JSON body on /refresh returns 400 Bad Request cleanly.
+	badRec := doReq(h, http.MethodPost, "/api/v1/links/"+linkID+"/refresh", strings.NewReader("{bad-json"), nil)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on malformed refresh options, got %d: %s", badRec.Code, badRec.Body.String())
+	}
+}

@@ -17,6 +17,12 @@ const (
 	// ReservedFigureFragmentPrefix marks inline SVG / data-URI assets stored in
 	// link_embed_media using the article URL as a safe external anchor.
 	ReservedFigureFragmentPrefix = "#wzyrm-figure-"
+	// ReservedCapsuleFragmentPrefix marks a visual capsule figure slot in article Markdown.
+	ReservedCapsuleFragmentPrefix = "#wzyrm-capsule-"
+	// ReservedCapsulesBundleFragmentPrefix marks the article's versioned visual capsule bundle JSON blob.
+	ReservedCapsulesBundleFragmentPrefix = "#wzyrm-capsules-"
+	// ReservedStyleBundleFragmentPrefix marks the article's shared sanitized stylesheet blob.
+	ReservedStyleBundleFragmentPrefix = "#wzyrm-style-"
 )
 
 var (
@@ -26,15 +32,37 @@ var (
 	mdImageRefRe          = regexp.MustCompile(`!\[([^\[\]\n]*)\]\(((?:[^()\[\]\n]|\([^()\[\]\n]*\))+)\)`)
 )
 
+func reservedFragment(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	return "#" + u.Fragment
+}
+
+// IsVisualBundleURL reports whether rawURL keys an article's visual capsule bundle JSON blob.
+func IsVisualBundleURL(rawURL string) bool {
+	return strings.HasPrefix(reservedFragment(rawURL), ReservedCapsulesBundleFragmentPrefix)
+}
+
+// IsVisualStyleURL reports whether rawURL keys an article's shared sanitized stylesheet blob.
+func IsVisualStyleURL(rawURL string) bool {
+	return strings.HasPrefix(reservedFragment(rawURL), ReservedStyleBundleFragmentPrefix)
+}
+
+// IsCapsuleSlotURL reports whether rawURL keys an inline visual capsule slot in Markdown.
+func IsCapsuleSlotURL(rawURL string) bool {
+	return strings.HasPrefix(reservedFragment(rawURL), ReservedCapsuleFragmentPrefix)
+}
+
 // IsReservedFigureURL reports whether rawURL uses an internal inline-asset
 // fragment key (which must never be fetched over HTTP during lazy hydration).
 func IsReservedFigureURL(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return false
-	}
-	frag := "#" + u.Fragment
+	frag := reservedFragment(rawURL)
 	return strings.HasPrefix(frag, ReservedFigureFragmentPrefix) ||
+		strings.HasPrefix(frag, ReservedCapsuleFragmentPrefix) ||
+		strings.HasPrefix(frag, ReservedCapsulesBundleFragmentPrefix) ||
+		strings.HasPrefix(frag, ReservedStyleBundleFragmentPrefix) ||
 		strings.HasPrefix(frag, "#wzyrm-svg-") ||
 		strings.HasPrefix(frag, "#wzyrm-inline-img-")
 }
@@ -191,6 +219,12 @@ func ParseArticleOmissions(link model.LinkEmbed) []model.ArticleOmission {
 					if link.Status != "ready" {
 						continue
 					}
+					if IsVisualBundleURL(rawURL) || IsVisualStyleURL(rawURL) {
+						continue
+					}
+					if IsCapsuleSlotURL(rawURL) && strings.TrimSpace(link.VisualBundleURL) != "" {
+						continue
+					}
 					seenMissing[rawURL] = true
 					src := stripURLFragment(rawURL)
 					if strings.HasSuffix(strings.ToLower(u.Hostname()), ".invalid") {
@@ -325,12 +359,14 @@ func (d *DB) RefreshLinkEmbed(ctx context.Context, in RefreshLinkInput) (*model.
 		    favicon_hash = CASE WHEN ? != '' THEN ? ELSE favicon_hash END,
 		    article_markdown = ?,
 		    article_text = ?,
+		    archive_version = ?,
+		    capture_mode = ?,
 		    media_hydrated = 1,
 		    status = 'ready'
 		WHERE id = ?
 	`, l.CanonicalURL, l.CanonicalURL, l.Domain, l.Title, l.Title, l.Description, l.Description,
 		l.ImageBlobHash, l.ImageBlobHash, l.FaviconHash, l.FaviconHash,
-		l.ArticleMarkdown, l.ArticleText, in.LinkID); err != nil {
+		l.ArticleMarkdown, l.ArticleText, l.ArchiveVersion, l.CaptureMode, in.LinkID); err != nil {
 		return nil, nil, err
 	}
 

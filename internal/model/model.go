@@ -198,6 +198,10 @@ type LinkEmbed struct {
 	FaviconURL      string            `json:"favicon_url,omitempty"`
 	ArticleMarkdown string            `json:"article_markdown,omitempty"`
 	ArticleText     string            `json:"article_text,omitempty"`
+	ArchiveVersion  int               `json:"archive_version,omitempty"`
+	CaptureMode     string            `json:"capture_mode,omitempty"`
+	VisualBundleURL string            `json:"visual_bundle_url,omitempty"`
+	VisualStyleURL  string            `json:"visual_style_url,omitempty"`
 	Media           []LinkMedia       `json:"media,omitempty"`
 	MediaHydrated   bool              `json:"media_hydrated,omitempty"`
 	Omissions       []ArticleOmission `json:"omissions,omitempty"`

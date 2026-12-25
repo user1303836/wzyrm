@@ -2024,7 +2024,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 	}
 
 	lrows, err := q.QueryContext(ctx, `
-		SELECT id, item_id, url, canonical_url, domain, title, description, image_blob_hash, favicon_hash, article_markdown, article_text, media_hydrated, status, created_at
+		SELECT id, item_id, url, canonical_url, domain, title, description, image_blob_hash, favicon_hash, article_markdown, article_text, archive_version, capture_mode, media_hydrated, status, created_at
 		FROM link_embeds
 		WHERE item_id IN `+inClause+`
 		ORDER BY created_at ASC
@@ -2038,7 +2038,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		l = model.LinkEmbed{}
 		var hydrated int
 		if err := lrows.Scan(&l.ID, &l.ItemID, &l.URL, &l.CanonicalURL, &l.Domain,
-			&l.Title, &l.Description, &l.ImageBlobHash, &l.FaviconHash, &l.ArticleMarkdown, &l.ArticleText, &hydrated, &l.Status, &createdAt); err != nil {
+			&l.Title, &l.Description, &l.ImageBlobHash, &l.FaviconHash, &l.ArticleMarkdown, &l.ArticleText, &l.ArchiveVersion, &l.CaptureMode, &hydrated, &l.Status, &createdAt); err != nil {
 			lrows.Close()
 			return err
 		}
@@ -3309,9 +3309,10 @@ func (d *DB) updateLink(ctx context.Context, l model.LinkEmbed, mode linkUpdateM
 		actorID = "system:xdl"
 		_, err = tx.ExecContext(ctx, `
 			UPDATE link_embeds SET canonical_url = ?, domain = ?, title = ?, description = ?,
-				image_blob_hash = ?, favicon_hash = ?, article_markdown = ?, article_text = ?, media_hydrated = ?, status = ?
+				image_blob_hash = ?, favicon_hash = ?, article_markdown = ?, article_text = ?,
+				archive_version = ?, capture_mode = ?, media_hydrated = ?, status = ?
 			WHERE id = ?
-		`, l.CanonicalURL, l.Domain, l.Title, l.Description, l.ImageBlobHash, l.FaviconHash, l.ArticleMarkdown, l.ArticleText, hydratedInt, l.Status, l.ID)
+		`, l.CanonicalURL, l.Domain, l.Title, l.Description, l.ImageBlobHash, l.FaviconHash, l.ArticleMarkdown, l.ArticleText, l.ArchiveVersion, l.CaptureMode, hydratedInt, l.Status, l.ID)
 	} else {
 		_, err = tx.ExecContext(ctx, `
 		UPDATE link_embeds
@@ -3323,11 +3324,14 @@ func (d *DB) updateLink(ctx context.Context, l model.LinkEmbed, mode linkUpdateM
 		    favicon_hash = CASE WHEN ? != '' THEN ? ELSE favicon_hash END,
 		    article_markdown = CASE WHEN ? != '' THEN ? ELSE article_markdown END,
 		    article_text = CASE WHEN ? != '' THEN ? ELSE article_text END,
+		    archive_version = CASE WHEN ? > 0 THEN ? ELSE archive_version END,
+		    capture_mode = CASE WHEN ? != '' THEN ? ELSE capture_mode END,
 		    media_hydrated = CASE WHEN ? != 0 THEN 1 ELSE media_hydrated END,
 		    status = ?
 		WHERE id = ?
 	`, l.CanonicalURL, l.CanonicalURL, l.Domain, l.Title, l.Title, l.Description, l.Description, l.ImageBlobHash, l.ImageBlobHash,
-			l.FaviconHash, l.FaviconHash, l.ArticleMarkdown, l.ArticleMarkdown, l.ArticleText, l.ArticleText, hydratedInt, l.Status, l.ID)
+			l.FaviconHash, l.FaviconHash, l.ArticleMarkdown, l.ArticleMarkdown, l.ArticleText, l.ArticleText,
+			l.ArchiveVersion, l.ArchiveVersion, l.CaptureMode, l.CaptureMode, hydratedInt, l.Status, l.ID)
 	}
 	if err != nil {
 		return nil, err
@@ -3409,7 +3413,14 @@ func hydrateLinkMedia(ctx context.Context, q sqlQueryer, linksByID map[string]*m
 		m.BlobURL = "/api/v1/blobs/" + m.BlobHash
 		m.Transparent = transparent != 0
 		if lk, ok := linksByID[linkID]; ok {
-			lk.Media = append(lk.Media, m)
+			switch {
+			case IsVisualBundleURL(m.URL):
+				lk.VisualBundleURL = m.BlobURL
+			case IsVisualStyleURL(m.URL):
+				lk.VisualStyleURL = m.BlobURL
+			default:
+				lk.Media = append(lk.Media, m)
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -3458,12 +3469,12 @@ func (d *DB) getLinkEmbedQ(ctx context.Context, q sqlQueryer, id string) (*model
 	var createdAt string
 	err := q.QueryRowContext(ctx, `
 		SELECT l.id, l.item_id, l.url, l.canonical_url, l.domain, l.title, l.description,
-			l.image_blob_hash, l.favicon_hash, l.article_markdown, l.article_text, l.media_hydrated, l.status, l.created_at
+			l.image_blob_hash, l.favicon_hash, l.article_markdown, l.article_text, l.archive_version, l.capture_mode, l.media_hydrated, l.status, l.created_at
 		FROM link_embeds l
 		JOIN items i ON i.id = l.item_id
 		WHERE l.id = ? AND i.deleted_at IS NULL
 	`, id).Scan(&l.ID, &l.ItemID, &l.URL, &l.CanonicalURL, &l.Domain,
-		&l.Title, &l.Description, &l.ImageBlobHash, &l.FaviconHash, &l.ArticleMarkdown, &l.ArticleText, &hydrated, &l.Status, &createdAt)
+		&l.Title, &l.Description, &l.ImageBlobHash, &l.FaviconHash, &l.ArticleMarkdown, &l.ArticleText, &l.ArchiveVersion, &l.CaptureMode, &hydrated, &l.Status, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

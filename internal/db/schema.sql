@@ -180,6 +180,8 @@ CREATE TABLE IF NOT EXISTS link_embeds (
     favicon_hash TEXT NOT NULL DEFAULT '',
     article_markdown TEXT NOT NULL DEFAULT '',
     article_text TEXT NOT NULL DEFAULT '',
+    archive_version INTEGER NOT NULL DEFAULT 0,
+    capture_mode TEXT NOT NULL DEFAULT '',
     media_hydrated INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL

@@ -38,17 +38,17 @@ const (
 	maxArticleSVGBytes       = 5 * 1024 * 1024
 	maxInlineSVGs            = 40
 	maxInlineSVGBytes        = 1 * 1024 * 1024
-	maxTotalInlineAssetBytes = 12 * 1024 * 1024
+	maxTotalInlineAssetBytes = 16 * 1024 * 1024
 	maxInlineDataImageBytes  = 2 * 1024 * 1024
 	articleImageConcurrency  = 4
 	articleImageBudget       = 45 * time.Second
 	maxTransparencyPixels    = 4_000_000
 	maxSVGXMLTokens          = 250_000
 
-	maxStylesheets           = 12
-	maxAppliedStylesheets    = 12
+	maxStylesheets           = 16
+	maxAppliedStylesheets    = 16
 	maxSingleStylesheetBytes = 512 * 1024
-	maxTotalCSSBytes         = 1536 * 1024
+	maxTotalCSSBytes         = 2 * 1024 * 1024
 	cssFetchConcurrency      = 4
 	cssFetchReqTimeout       = 4 * time.Second
 	cssFetchBudget           = 8 * time.Second
@@ -167,14 +167,32 @@ func findMatchingBackticks(s string, from, runLen int) int {
 	return -1
 }
 
-// DetectBlobContentType sniffs image formats including SVG, AVIF, WebP, and ICO
-// from initial header bytes before falling back to http.DetectContentType.
+// IsVisualArchiveBlob reports whether initial blob bytes belong to a wzyrm visual
+// capsule manifest JSON or sanitized article stylesheet bundle, which must always be
+// served with nosniff, sandbox CSP, and attachment disposition.
+func IsVisualArchiveBlob(head []byte) bool {
+	if bytes.HasPrefix(head, []byte(VisualStylePrefix)) {
+		return true
+	}
+	trimmed := bytes.TrimLeft(head, " \t\r\n")
+	return bytes.HasPrefix(trimmed, []byte(`{"schema":"`+VisualBundleSchema+`"`))
+}
+
+// DetectBlobContentType sniffs image formats including SVG, AVIF, WebP, and ICO,
+// plus wzyrm visual archive bundles, before falling back to http.DetectContentType.
 func DetectBlobContentType(head []byte) string {
 	if mime := detectArticleImageMagic(head); mime != "" {
 		return mime
 	}
 	if len(head) >= 4 && head[0] == 0x00 && head[1] == 0x00 && (head[2] == 0x01 || head[2] == 0x02) && head[3] == 0x00 {
 		return "image/x-icon"
+	}
+	if bytes.HasPrefix(head, []byte(VisualStylePrefix)) {
+		return "text/plain; charset=utf-8"
+	}
+	trimmed := bytes.TrimLeft(head, " \t\r\n")
+	if bytes.HasPrefix(trimmed, []byte(`{"schema":"`+VisualBundleSchema+`"`)) {
+		return "application/json; charset=utf-8"
 	}
 	return http.DetectContentType(head)
 }
@@ -275,9 +293,15 @@ func isRejectedImageHeaderCT(raw string) bool {
 }
 
 func (w *Worker) cacheArticleImages(ctx context.Context, articleMD string) []model.LinkMedia {
-	urls := ExtractMarkdownImageURLs(articleMD, maxArticleImages)
+	return w.cacheArticleImageURLs(ctx, ExtractMarkdownImageURLs(articleMD, maxArticleImages))
+}
+
+func (w *Worker) cacheArticleImageURLs(ctx context.Context, urls []string) []model.LinkMedia {
 	if len(urls) == 0 {
 		return nil
+	}
+	if len(urls) > maxArticleImages {
+		urls = urls[:maxArticleImages]
 	}
 	budgetCtx, cancel := context.WithTimeout(ctx, articleImageBudget)
 	defer cancel()
@@ -1056,13 +1080,38 @@ func isApplicableStyleMedia(mediaAttr string) bool {
 	if strings.Contains(m, "print") && !strings.Contains(m, "screen") && !strings.Contains(m, "all") {
 		return false
 	}
-	if strings.Contains(m, "speech") || strings.Contains(m, "aural") {
-		return false
-	}
-	if strings.Contains(m, "prefers-color-scheme") && strings.Contains(m, "dark") {
+	if strings.Contains(m, "speech") || strings.Contains(m, "aural") ||
+		strings.Contains(m, "braille") || strings.Contains(m, "embossed") || strings.Contains(m, "tty") {
 		return false
 	}
 	return true
+}
+
+func sanitizeStyleMediaQuery(raw string) string {
+	cleaned := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	if cleaned == "" || len(cleaned) > 256 {
+		return ""
+	}
+	lower := strings.ToLower(cleaned)
+	if lower == "all" || lower == "screen" || lower == "only screen" || lower == "only all" {
+		return ""
+	}
+	if strings.ContainsAny(cleaned, "{};@<>\\\"'") ||
+		strings.Contains(lower, "/*") ||
+		strings.Contains(lower, "*/") ||
+		strings.Contains(lower, "url(") ||
+		strings.Contains(lower, "expression(") {
+		return ""
+	}
+	return cleaned
+}
+
+func wrapStyleMedia(mediaAttr, css string) string {
+	q := sanitizeStyleMediaQuery(mediaAttr)
+	if q == "" {
+		return css
+	}
+	return "@media " + q + " {\n" + css + "\n}"
 }
 
 func isStylesheetRel(rel string) bool {
@@ -1082,6 +1131,169 @@ type styleSlot struct {
 	isInline bool
 	css      string
 	href     string
+	media    string
+}
+
+type cssImportDirective struct {
+	start int
+	end   int
+	href  string
+	media string
+}
+
+// extractLeadingCSSImports scans valid leading @import statements (skipping leading
+// whitespace, comments, and @charset) per CSS Syntax rules.
+func extractLeadingCSSImports(css string) []cssImportDirective {
+	var out []cssImportDirective
+	n := len(css)
+	i := 0
+	for i < n && len(out) < maxStylesheets {
+		for i < n {
+			if css[i] == ' ' || css[i] == '\t' || css[i] == '\r' || css[i] == '\n' || css[i] == '\f' {
+				i++
+				continue
+			}
+			if i+1 < n && css[i] == '/' && css[i+1] == '*' {
+				end := strings.Index(css[i+2:], "*/")
+				if end < 0 {
+					return out
+				}
+				i += end + 4
+				continue
+			}
+			break
+		}
+		if i >= n || css[i] != '@' {
+			break
+		}
+		stmtStart := i
+		semi := findCSSImportSemicolon(css, i)
+		if semi < 0 {
+			break
+		}
+		stmt := strings.TrimSpace(css[stmtStart:semi])
+		lower := strings.ToLower(stmt)
+		if strings.HasPrefix(lower, "@charset") {
+			i = semi + 1
+			continue
+		}
+		if !strings.HasPrefix(lower, "@import") {
+			break
+		}
+		rest := strings.TrimSpace(stmt[len("@import"):])
+		href, media, ok := parseCSSImportTarget(rest)
+		if ok {
+			out = append(out, cssImportDirective{
+				start: stmtStart,
+				end:   semi + 1,
+				href:  href,
+				media: media,
+			})
+		}
+		i = semi + 1
+	}
+	return out
+}
+
+func findCSSImportSemicolon(s string, from int) int {
+	var quote byte
+	parenDepth := 0
+	for i := from; i < len(s); i++ {
+		c := s[i]
+		if c == '\\' {
+			i++
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '/' && i+1 < len(s) && s[i+1] == '*' {
+			end := strings.Index(s[i+2:], "*/")
+			if end < 0 {
+				return -1
+			}
+			i += end + 3
+			continue
+		}
+		switch c {
+		case '(':
+			parenDepth++
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+		case '{':
+			return -1
+		case ';':
+			if parenDepth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func parseCSSImportTarget(rest string) (href, media string, ok bool) {
+	rest = strings.TrimSpace(rest)
+	if rest == "" {
+		return "", "", false
+	}
+	if rest[0] == '"' || rest[0] == '\'' {
+		q := rest[0]
+		end := 1
+		for end < len(rest) {
+			if rest[end] == '\\' {
+				end += 2
+				continue
+			}
+			if rest[end] == q {
+				return strings.TrimSpace(rest[1:end]), strings.TrimSpace(rest[end+1:]), true
+			}
+			end++
+		}
+		return "", "", false
+	}
+	if len(rest) >= 4 && strings.EqualFold(rest[:4], "url(") {
+		closeIdx := -1
+		var quote byte
+		for i := 4; i < len(rest); i++ {
+			c := rest[i]
+			if c == '\\' {
+				i++
+				continue
+			}
+			if quote != 0 {
+				if c == quote {
+					quote = 0
+				}
+				continue
+			}
+			if c == '"' || c == '\'' {
+				quote = c
+				continue
+			}
+			if c == ')' {
+				closeIdx = i
+				break
+			}
+		}
+		if closeIdx < 0 {
+			return "", "", false
+		}
+		inner := strings.TrimSpace(rest[4:closeIdx])
+		if len(inner) >= 2 && (inner[0] == '"' || inner[0] == '\'') && inner[len(inner)-1] == inner[0] {
+			inner = inner[1 : len(inner)-1]
+		}
+		return strings.TrimSpace(inner), strings.TrimSpace(rest[closeIdx+1:]), inner != ""
+	}
+	return "", "", false
 }
 
 type cssByteBudget struct {
@@ -1134,11 +1346,17 @@ func (b *cssByteBudget) release(grant, bytesRead int) {
 	b.mu.Unlock()
 }
 
+type fetchedStylesheet struct {
+	css      string
+	finalURL *url.URL
+}
+
 // collectDocumentStylesheets gathers inline <style> blocks and fetches bounded,
-// same-origin external <link rel="stylesheet"> assets in exact DOM cascade order.
-// Caps: <= maxStylesheets (12) unique external fetches, <= maxAppliedStylesheets (12)
-// applied cascade positions, <= 512 KiB per sheet, and <= 1.5 MiB aggregate decoded
-// bytes enforced before/during downloading across inline + external sheets.
+// SSRF-safe external <link rel="stylesheet"> assets (including cross-origin CDNs,
+// dark-mode media sheets, and 1-level @import expansion) in exact DOM cascade order.
+// Caps: <= maxStylesheets (16) unique external fetches, <= maxAppliedStylesheets (16)
+// applied cascade positions, <= 512 KiB per sheet, and <= 2 MiB aggregate decoded
+// bytes enforced before/during downloading across inline + external + imported sheets.
 func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.URL, client *http.Client) []StyleSheetInput {
 	if doc == nil {
 		return nil
@@ -1158,9 +1376,10 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 			tag := strings.ToLower(n.Data)
 			switch tag {
 			case "style":
-				// Skip <style> nested inside an <svg> (handled directly when compiling that SVG)
-				// or non-screen media blocks.
-				if n.Namespace != "svg" && isApplicableStyleMedia(getAttr(n, "media")) {
+				// Collect both HTML <style> and inline SVG <style> blocks in exact DOM cascade order
+				// (skipping strictly non-screen media like print/speech).
+				mediaAttr := getAttr(n, "media")
+				if isApplicableStyleMedia(mediaAttr) {
 					var b strings.Builder
 					for c := n.FirstChild; c != nil; c = c.NextSibling {
 						if c.Type == html.TextNode {
@@ -1170,26 +1389,27 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 					css := b.String()
 					if strings.TrimSpace(css) != "" && len(css) <= maxSingleStylesheetBytes && inlineBytes+len(css) <= maxTotalCSSBytes {
 						inlineBytes += len(css)
-						slots = append(slots, styleSlot{isInline: true, css: css})
+						slots = append(slots, styleSlot{isInline: true, css: css, media: mediaAttr})
 					}
 				}
 				return
 			case "link":
-				if client != nil && base != nil && !hasAttr(n, "disabled") && isStylesheetRel(getAttr(n, "rel")) && isApplicableStyleMedia(getAttr(n, "media")) {
+				mediaAttr := getAttr(n, "media")
+				if client != nil && base != nil && !hasAttr(n, "disabled") && isStylesheetRel(getAttr(n, "rel")) && isApplicableStyleMedia(mediaAttr) {
 					href := strings.TrimSpace(getAttr(n, "href"))
 					if href != "" {
 						u, err := url.Parse(href)
 						if err == nil {
 							u = base.ResolveReference(u)
 							u.Fragment = ""
-							if u.User == nil && sameOrigin(base, u) {
+							if (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil {
 								resolved := u.String()
 								if seenURL[resolved] {
-									slots = append(slots, styleSlot{href: resolved})
+									slots = append(slots, styleSlot{href: resolved, media: mediaAttr})
 								} else if len(uniqueURLs) < maxStylesheets {
 									seenURL[resolved] = true
 									uniqueURLs = append(uniqueURLs, resolved)
-									slots = append(slots, styleSlot{href: resolved})
+									slots = append(slots, styleSlot{href: resolved, media: mediaAttr})
 								}
 							}
 						}
@@ -1205,8 +1425,8 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 	walk(doc)
 
 	remainingDownloadBudget := maxTotalCSSBytes - inlineBytes
-	fetched := make(map[string]string, len(uniqueURLs))
-	if len(uniqueURLs) > 0 && remainingDownloadBudget > 0 && client != nil && base != nil {
+	fetched := make(map[string]fetchedStylesheet, len(uniqueURLs))
+	if remainingDownloadBudget > 0 && client != nil && base != nil {
 		if ctx == nil {
 			ctx = context.Background()
 		}
@@ -1217,17 +1437,17 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 			Transport: client.Transport,
 			Timeout:   cssFetchReqTimeout,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if req.URL.User != nil || !sameOrigin(base, req.URL) {
-					return errors.New("stylesheet redirect crossed origin")
-				}
-				if client.CheckRedirect != nil {
-					return client.CheckRedirect(req, via)
+				if req.URL.User != nil {
+					return errors.New("stylesheet redirect contains credentials")
 				}
 				if len(via) >= 6 {
 					return errors.New("too many redirects")
 				}
 				if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
 					return errors.New("unsupported redirect scheme")
+				}
+				if client.CheckRedirect != nil {
+					return client.CheckRedirect(req, via)
 				}
 				return nil
 			},
@@ -1237,44 +1457,131 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 		stopCancel := context.AfterFunc(budgetCtx, budget.close)
 		defer stopCancel()
 
-		var (
-			mu  sync.Mutex
-			wg  sync.WaitGroup
-			sem = make(chan struct{}, cssFetchConcurrency)
-		)
-		for _, target := range uniqueURLs {
-			if budgetCtx.Err() != nil {
-				break
+		fetchBatch := func(targets []string) {
+			if len(targets) == 0 {
+				return
 			}
-			grant, ok := budget.acquire(maxSingleStylesheetBytes)
-			if !ok {
-				break
-			}
-			select {
-			case sem <- struct{}{}:
-			case <-budgetCtx.Done():
-				budget.release(grant, 0)
-				break
-			}
-			if budgetCtx.Err() != nil {
-				budget.release(grant, 0)
-				<-sem
-				break
-			}
-			wg.Add(1)
-			go func(cssURL string, maxRead int) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				css, bytesRead, ok := fetchSingleStylesheet(budgetCtx, cssClient, cssURL, maxRead)
-				budget.release(maxRead, bytesRead)
-				if ok {
-					mu.Lock()
-					fetched[cssURL] = css
-					mu.Unlock()
+			var (
+				mu  sync.Mutex
+				wg  sync.WaitGroup
+				sem = make(chan struct{}, cssFetchConcurrency)
+			)
+			for _, target := range targets {
+				if budgetCtx.Err() != nil {
+					break
 				}
-			}(target, grant)
+				grant, ok := budget.acquire(maxSingleStylesheetBytes)
+				if !ok {
+					break
+				}
+				select {
+				case sem <- struct{}{}:
+				case <-budgetCtx.Done():
+					budget.release(grant, 0)
+					break
+				}
+				if budgetCtx.Err() != nil {
+					budget.release(grant, 0)
+					<-sem
+					break
+				}
+				wg.Add(1)
+				go func(cssURL string, maxRead int) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					css, finalURL, bytesRead, ok := fetchSingleStylesheet(budgetCtx, cssClient, cssURL, maxRead)
+					budget.release(maxRead, bytesRead)
+					if ok {
+						mu.Lock()
+						fetched[cssURL] = fetchedStylesheet{css: css, finalURL: finalURL}
+						mu.Unlock()
+					}
+				}(target, grant)
+			}
+			wg.Wait()
 		}
-		wg.Wait()
+
+		fetchBatch(uniqueURLs)
+
+		// Bounded 1-level @import expansion sharing the exact same maxStylesheets & byte budget.
+		var importURLs []string
+		collectImports := func(css string, sheetBase *url.URL) {
+			if sheetBase == nil || len(uniqueURLs)+len(importURLs) >= maxStylesheets {
+				return
+			}
+			for _, imp := range extractLeadingCSSImports(css) {
+				if len(uniqueURLs)+len(importURLs) >= maxStylesheets {
+					break
+				}
+				if imp.media != "" && !isApplicableStyleMedia(imp.media) {
+					continue
+				}
+				u, err := url.Parse(imp.href)
+				if err != nil {
+					continue
+				}
+				u = sheetBase.ResolveReference(u)
+				u.Fragment = ""
+				if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+					continue
+				}
+				resolved := u.String()
+				if seenURL[resolved] {
+					continue
+				}
+				seenURL[resolved] = true
+				importURLs = append(importURLs, resolved)
+			}
+		}
+		for _, slot := range slots {
+			if slot.isInline {
+				collectImports(slot.css, base)
+			} else if fs, ok := fetched[slot.href]; ok {
+				sheetBase := fs.finalURL
+				if sheetBase == nil {
+					sheetBase, _ = url.Parse(slot.href)
+				}
+				collectImports(fs.css, sheetBase)
+			}
+		}
+		fetchBatch(importURLs)
+	}
+
+	inlineImports := func(css string, sheetBase *url.URL) string {
+		if sheetBase == nil || !strings.Contains(strings.ToLower(css), "@import") {
+			return css
+		}
+		imps := extractLeadingCSSImports(css)
+		if len(imps) == 0 {
+			return css
+		}
+		var b strings.Builder
+		pos := 0
+		for _, imp := range imps {
+			b.WriteString(css[pos:imp.start])
+			pos = imp.end
+			if imp.media != "" && !isApplicableStyleMedia(imp.media) {
+				continue
+			}
+			u, err := url.Parse(imp.href)
+			if err != nil {
+				continue
+			}
+			u = sheetBase.ResolveReference(u)
+			u.Fragment = ""
+			if fs, ok := fetched[u.String()]; ok && fs.css != "" {
+				part := fs.css
+				if imp.media != "" {
+					part = wrapStyleMedia(imp.media, part)
+				}
+				if b.Len()+len(part)+len(css)-pos <= maxSingleStylesheetBytes {
+					b.WriteString(part)
+					b.WriteByte('\n')
+				}
+			}
+		}
+		b.WriteString(css[pos:])
+		return b.String()
 	}
 
 	var (
@@ -1286,13 +1593,21 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 			break
 		}
 		css := slot.css
+		sheetBase := base
 		if !slot.isInline {
-			var ok bool
-			css, ok = fetched[slot.href]
+			fs, ok := fetched[slot.href]
 			if !ok {
 				continue
 			}
+			css = fs.css
+			if fs.finalURL != nil {
+				sheetBase = fs.finalURL
+			} else if parsed, err := url.Parse(slot.href); err == nil {
+				sheetBase = parsed
+			}
 		}
+		css = inlineImports(css, sheetBase)
+		css = wrapStyleMedia(slot.media, css)
 		if len(css) == 0 || len(css) > maxSingleStylesheetBytes {
 			continue
 		}
@@ -1308,9 +1623,9 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 	return out
 }
 
-func fetchSingleStylesheet(ctx context.Context, client *http.Client, rawURL string, maxRead int) (css string, bytesRead int, ok bool) {
+func fetchSingleStylesheet(ctx context.Context, client *http.Client, rawURL string, maxRead int) (css string, finalURL *url.URL, bytesRead int, ok bool) {
 	if maxRead <= 0 {
-		return "", 0, false
+		return "", nil, 0, false
 	}
 	if maxRead > maxSingleStylesheetBytes {
 		maxRead = maxSingleStylesheetBytes
@@ -1320,31 +1635,35 @@ func fetchSingleStylesheet(ctx context.Context, client *http.Client, rawURL stri
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", 0, false
+		return "", nil, 0, false
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; wzyrm/1.0; +https://github.com/user1303836/wzyrm)")
 	req.Header.Set("Accept", "text/css,*/*;q=0.1")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", 0, false
+		return "", nil, 0, false
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK || strings.TrimSpace(resp.Header.Get("Content-Range")) != "" || resp.ContentLength > int64(maxRead) {
-		return "", 0, false
+		return "", nil, 0, false
 	}
 	ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
 	if ct != "text/css" {
-		return "", 0, false
+		return "", nil, 0, false
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxRead)+1))
 	bytesRead = len(body)
 	if err != nil || bytesRead == 0 || bytesRead > maxRead {
-		return "", min(bytesRead, maxRead), false
+		return "", nil, min(bytesRead, maxRead), false
 	}
 	if resp.ContentLength > 0 && int64(bytesRead) != resp.ContentLength {
-		return "", bytesRead, false
+		return "", nil, bytesRead, false
 	}
-	return string(body), bytesRead, true
+	var resolved *url.URL
+	if resp.Request != nil {
+		resolved = resp.Request.URL
+	}
+	return string(body), resolved, bytesRead, true
 }
