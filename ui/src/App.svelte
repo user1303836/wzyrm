@@ -7442,7 +7442,7 @@
                       onInspectItem={(target) => openInspector(target)}
                       onInspectAttachment={(att, target) => openInspector(target, att.id)}
                       onOpenLightbox={openLightbox}
-                      onOpenReader={openReader}
+                      onOpenReader={openReader} onItemUpdated={upsertLocalItem}
                       onExpandEmbed={feedScroll.release}
                       onOpenThread={openReplyThread}
                       onOpenArena={openArena}
@@ -7652,7 +7652,7 @@
         onInspectItem={(target) => openInspector(target)}
         onInspectAttachment={(att, target) => openInspector(target, att.id)}
         onOpenLightbox={openLightbox}
-        onOpenReader={openReader}
+        onOpenReader={openReader} onItemUpdated={upsertLocalItem}
         onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
         onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
         onTogglePin={handleTogglePin}

@@ -42,6 +42,7 @@
     onOpenArena,
     onOpenLightbox,
     onOpenReader,
+    onItemUpdated,
     onProvenance,
     onJumpChannel,
     onClickTag,
@@ -88,6 +89,7 @@
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onProvenance: (piece: Piece) => void;
     onOpenReader?: (link: LinkEmbed) => void;
+    onItemUpdated?: (item: Item) => void;
     onJumpChannel: (slug: string) => void;
     onClickTag: (tag: string) => void;
     onTogglePin: (item: Item) => void;
@@ -194,6 +196,7 @@
             {onOpenArena}
             {onOpenLightbox}
             {onOpenReader}
+            {onItemUpdated}
             onExpandEmbed={replyScroll.release}
             {onProvenance}
             onOpenThread={focus}
@@ -264,6 +267,7 @@
               {onOpenArena}
               {onOpenLightbox}
               {onOpenReader}
+              {onItemUpdated}
               onExpandEmbed={replyScroll.release}
               {onProvenance}
               {onOpenThread}

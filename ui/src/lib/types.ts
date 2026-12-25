@@ -108,6 +108,64 @@ export interface LinkMedia {
   transparent?: boolean;
 }
 
+export interface ArticleVisualAttr {
+  name: string;
+  value: string;
+}
+
+export interface ArticleVisualThemeHooks {
+  dark_attrs?: ArticleVisualAttr[];
+  light_attrs?: ArticleVisualAttr[];
+  dark_classes?: string[];
+  light_classes?: string[];
+}
+
+export interface ArticleVisualAncestor {
+  tag: string;
+  ns?: 'html' | 'svg' | 'math';
+  attrs?: Record<string, string>;
+}
+
+export interface ArticleVisualAssetRef {
+  original_url: string;
+  mime_type?: string;
+  width?: number;
+  height?: number;
+}
+
+export type ArticleVisualNode =
+  | { text: string }
+  | {
+      tag: string;
+      ns?: 'html' | 'svg' | 'math';
+      attrs?: Record<string, string>;
+      children?: ArticleVisualNode[];
+    };
+
+export interface ArticleVisualCapsule {
+  id: string;
+  kind?: string;
+  alt?: string;
+  ancestors?: ArticleVisualAncestor[];
+  html?: string;
+  root?: ArticleVisualNode;
+  width?: number;
+  height?: number;
+  has_dark_css?: boolean;
+  assets?: Record<string, ArticleVisualAssetRef>;
+}
+
+export interface ArticleVisualBundle {
+  schema: 'wzyrm.visual_bundle.v1' | string;
+  style_blob_url?: string;
+  theme_support?: 'dual' | 'light_only' | 'dark_only' | 'unknown' | string;
+  theme_hooks?: ArticleVisualThemeHooks;
+  html_attrs?: Record<string, string>;
+  body_attrs?: Record<string, string>;
+  stylesheets?: string[];
+  capsules: Record<string, ArticleVisualCapsule>;
+}
+
 export type ArticleOmissionKind =
   | 'canvas'
   | 'interactive_chart'
@@ -142,6 +200,10 @@ export interface LinkEmbed {
   media?: LinkMedia[];
   media_hydrated?: boolean;
   omissions?: ArticleOmission[];
+  archive_version?: number;
+  capture_mode?: '' | 'static' | 'browser' | string;
+  visual_bundle_url?: string;
+  visual_style_url?: string;
   status: 'pending' | 'ready' | 'failed';
   created_at: string;
 }

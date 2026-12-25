@@ -1,18 +1,29 @@
 <script lang="ts">
   import { resolveAssetUrl } from '../lib/api';
   import { isMeaningfulFigureCaption, mediaNeedsMat } from '../lib/article';
+  import { resolveAppAppearance, type CapsuleThemeOverride } from '../lib/articleCapsule';
   import { safeExternalLink } from '../lib/externalLink';
   import { escape, showDialog } from '../lib/focus';
-  import type { LinkMedia } from '../lib/types';
+  import type { ArticleVisualBundle, ArticleVisualCapsule, LinkMedia } from '../lib/types';
+  import ArticleCapsule from './ArticleCapsule.svelte';
   import Icon from './Icon.svelte';
+
+  export interface CapsuleZoomTarget {
+    bundle: ArticleVisualBundle;
+    css: string;
+    capsule: ArticleVisualCapsule;
+    media?: LinkMedia[];
+  }
 
   let {
     media,
+    capsuleView,
     alt = '',
     sourceUrl = '',
     onClose
   }: {
-    media: LinkMedia;
+    media?: LinkMedia;
+    capsuleView?: CapsuleZoomTarget;
     alt?: string;
     sourceUrl?: string;
     onClose: () => void;
@@ -22,29 +33,43 @@
   let naturalWidth = $state(0);
   let naturalHeight = $state(0);
   let matOverride = $state<'light' | 'dark' | null>(null);
+  let capsuleTheme = $state<CapsuleThemeOverride>('auto');
 
-  const src = $derived(resolveAssetUrl(media.blob_url));
-  const isSvg = $derived(media.mime_type === 'image/svg+xml');
-  const canToggleMat = $derived(Boolean(isSvg || media.transparent));
-  const recommendedMat = $derived<'light' | 'none'>(mediaNeedsMat(media) ? 'light' : 'none');
+  const isCapsule = $derived(Boolean(capsuleView));
+  const src = $derived(media ? resolveAssetUrl(media.blob_url) : '');
+  const isSvg = $derived(Boolean(media && media.mime_type === 'image/svg+xml'));
+  const canToggleMat = $derived(Boolean(!isCapsule && media && (isSvg || media.transparent)));
+  const recommendedMat = $derived<'light' | 'none'>(!isCapsule && media && mediaNeedsMat(media) ? 'light' : 'none');
   const activeMat = $derived<'light' | 'dark' | 'none'>(
     matOverride ?? recommendedMat
   );
-  const showingNonRecommendedDarkMat = $derived(recommendedMat === 'light' && activeMat === 'dark');
+  const showingNonRecommendedDarkMat = $derived(!isCapsule && recommendedMat === 'light' && activeMat === 'dark');
+  const capsuleStageMat = $derived<'light' | 'dark' | 'none'>(
+    capsuleTheme === 'auto'
+      ? 'none'
+      : capsuleTheme === 'dark'
+        ? 'dark'
+        : resolveAppAppearance() === 'dark'
+          ? 'light'
+          : 'none'
+  );
 
   $effect(() => {
     void media;
+    void capsuleView;
     matOverride = null;
+    capsuleTheme = 'auto';
     actualSize = false;
   });
-  const title = $derived(isMeaningfulFigureCaption(alt) ? alt.trim() : 'Figure');
+  const effectiveAlt = $derived(alt || capsuleView?.capsule.alt || '');
+  const title = $derived(isMeaningfulFigureCaption(effectiveAlt) ? effectiveAlt.trim() : isCapsule ? 'Diagram' : 'Figure');
   const dims = $derived.by(() => {
-    const w = media.width || naturalWidth;
-    const h = media.height || naturalHeight;
+    const w = capsuleView ? (capsuleView.capsule.width || 0) : (media?.width || naturalWidth);
+    const h = capsuleView ? (capsuleView.capsule.height || 0) : (media?.height || naturalHeight);
     return w > 0 && h > 0 ? `${w} × ${h}` : '';
   });
   const svgZoomStyle = $derived.by(() => {
-    if (!actualSize || !isSvg) return undefined;
+    if (!actualSize || !isSvg || !media) return undefined;
     const baseW = media.width || naturalWidth || 720;
     const targetW = Math.min(1800, Math.max(baseW, Math.round(baseW * 1.75)));
     return `width: ${targetW}px; height: auto;`;
@@ -70,13 +95,37 @@
   <div class="shell">
     <header data-tauri-drag-region>
       <div class="title-group">
-        <span class="title" title={alt.trim() || undefined}>{title}</span>
+        <span class="title" title={effectiveAlt.trim() || undefined}>{title}</span>
         {#if dims}
           <span class="dims font-mono-meta">{dims}</span>
         {/if}
       </div>
       <div class="actions">
-        {#if canToggleMat}
+        {#if isCapsule}
+          <div class="theme-segmented" role="group" aria-label="Diagram appearance" data-capsule-theme-toggle>
+            <button
+              type="button"
+              aria-pressed={capsuleTheme === 'auto'}
+              onclick={() => { capsuleTheme = 'auto'; }}
+            >
+              Auto
+            </button>
+            <button
+              type="button"
+              aria-pressed={capsuleTheme === 'light'}
+              onclick={() => { capsuleTheme = 'light'; }}
+            >
+              Light
+            </button>
+            <button
+              type="button"
+              aria-pressed={capsuleTheme === 'dark'}
+              onclick={() => { capsuleTheme = 'dark'; }}
+            >
+              Dark
+            </button>
+          </div>
+        {:else if canToggleMat}
           <button
             type="button"
             class="action-btn"
@@ -93,10 +142,10 @@
           class="action-btn"
           aria-pressed={actualSize}
           onclick={() => { actualSize = !actualSize; }}
-          title={actualSize ? 'Fit to window' : isSvg ? 'Zoom vector diagram' : 'View actual size'}
+          title={actualSize ? 'Fit to window' : isSvg || isCapsule ? 'Zoom vector diagram' : 'View actual size'}
         >
           <Icon name={actualSize ? 'zoom-out' : 'zoom-in'} size={13} />
-          <span>{actualSize ? 'Fit' : isSvg ? 'Zoom' : '100%'}</span>
+          <span>{actualSize ? 'Fit' : isSvg || isCapsule ? 'Zoom' : '100%'}</span>
         </button>
         {#if safeSource}
           <a
@@ -140,27 +189,47 @@
     {/if}
 
     <div class="stage" class:actual={actualSize}>
-      <button
-        type="button"
-        class="stage-frame"
-        class:has-mat={activeMat === 'light'}
-        class:has-dark-mat={activeMat === 'dark'}
-        class:actual={actualSize}
-        onclick={() => { actualSize = !actualSize; }}
-        aria-label={actualSize ? 'Fit image to window' : 'Zoom image'}
-      >
-        <img
-          {src}
-          alt={alt || ''}
-          style={svgZoomStyle}
-          draggable="false"
-          onload={(e) => {
-            const el = e.currentTarget as HTMLImageElement;
-            naturalWidth = el.naturalWidth;
-            naturalHeight = el.naturalHeight;
-          }}
-        />
-      </button>
+      {#if capsuleView}
+        <div
+          class="capsule-stage-frame"
+          class:has-mat={capsuleStageMat === 'light'}
+          class:has-dark-mat={capsuleStageMat === 'dark'}
+          class:actual={actualSize}
+        >
+          <ArticleCapsule
+            bundle={capsuleView.bundle}
+            css={capsuleView.css}
+            capsule={capsuleView.capsule}
+            media={capsuleView.media}
+            alt={effectiveAlt}
+            zoomMode={true}
+            zoomScale={actualSize ? 1.5 : 1}
+            themeOverride={capsuleTheme}
+          />
+        </div>
+      {:else if media}
+        <button
+          type="button"
+          class="stage-frame"
+          class:has-mat={activeMat === 'light'}
+          class:has-dark-mat={activeMat === 'dark'}
+          class:actual={actualSize}
+          onclick={() => { actualSize = !actualSize; }}
+          aria-label={actualSize ? 'Fit image to window' : 'Zoom image'}
+        >
+          <img
+            {src}
+            alt={alt || ''}
+            style={svgZoomStyle}
+            draggable="false"
+            onload={(e) => {
+              const el = e.currentTarget as HTMLImageElement;
+              naturalWidth = el.naturalWidth;
+              naturalHeight = el.naturalHeight;
+            }}
+          />
+        </button>
+      {/if}
     </div>
   </div>
 </dialog>
@@ -248,6 +317,31 @@
     border-color: var(--accent-border);
     background: var(--accent-soft);
     color: var(--accent);
+  }
+  .theme-segmented {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-subtle);
+  }
+  .theme-segmented button {
+    height: 22px;
+    padding: 0 7px;
+    border-radius: calc(var(--radius-control) - 2px);
+    color: var(--ink-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 110ms ease, color 110ms ease;
+  }
+  .theme-segmented button:hover {
+    color: var(--ink-primary);
+  }
+  .theme-segmented button[aria-pressed='true'] {
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
   }
   .close-btn {
     display: grid;
@@ -351,5 +445,24 @@
   .stage-frame.actual img {
     max-width: none;
     max-height: none;
+  }
+  .capsule-stage-frame {
+    width: min(860px, calc(94vw - 64px));
+    max-width: 100%;
+    padding: 16px;
+    border-radius: var(--radius-card);
+    border: 1px solid var(--border-subtle);
+    background: transparent;
+  }
+  .capsule-stage-frame.actual {
+    width: max-content;
+    min-width: min(860px, calc(94vw - 64px));
+    max-width: none;
+  }
+  .capsule-stage-frame.has-mat {
+    background: var(--figure-mat);
+  }
+  .capsule-stage-frame.has-dark-mat {
+    background: var(--bg-media);
   }
 </style>

@@ -63,6 +63,7 @@
   let busy = $state(false);
   let refreshing = $state(false);
   let failedMediaUrls = $state<ReadonlySet<string>>(new Set());
+  let failedCapsuleIds = $state<ReadonlySet<string>>(new Set());
   let message = $state<string | SavedLink>('');
   let timer: ReturnType<typeof setTimeout>;
 
@@ -107,6 +108,7 @@
     matchStatus = 'idle';
     quoteMissing = false;
     failedMediaUrls = new Set();
+    failedCapsuleIds = new Set();
   });
 
   $effect(() => {
@@ -239,7 +241,7 @@
     })
   );
   const omissions = $derived(
-    activeLink && !viewingSavedText ? articleOmissions(activeLink, content?.blocks ?? [], failedMediaUrls) : []
+    activeLink && !viewingSavedText ? articleOmissions(activeLink, content?.blocks ?? [], failedMediaUrls, failedCapsuleIds) : []
   );
   const omissionSummary = $derived(summarizeArticleOmissions(omissions));
   const hasMissingInlineDiagram = $derived(
@@ -289,11 +291,13 @@
             type="button"
             onclick={refreshArticle}
             disabled={refreshing}
-            aria-label="Re-archive article"
+            data-reader-refresh
+            aria-label="Refresh archived article"
             title="Re-archive article from source"
-            class="h-7 w-7 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center justify-center transition-[border-color,color,background-color] duration-120 cursor-pointer disabled:opacity-60 disabled:cursor-default"
+            class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition-[border-color,color,background-color] duration-120 cursor-pointer disabled:opacity-60 disabled:cursor-default"
           >
-            <Icon name="refresh" size={13} class={refreshing ? 'wzyrm-spin' : ''} />
+            <Icon name="refresh" size={12} class={refreshing ? 'wzyrm-spin' : ''} />
+            <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
           </button>
           <button
             type="button"
@@ -389,10 +393,13 @@
                 article="reader"
                 media={activeLink.media}
                 mediaHydrated={Boolean(activeLink.media_hydrated)}
+                visualBundleUrl={activeLink.visual_bundle_url}
+                visualStyleUrl={activeLink.visual_style_url}
                 articleUrl={safeOriginalUrl}
                 omissions={activeLink.omissions}
                 preferSourceBlocks={Boolean(highlightQuery || quote)}
                 onFailedMediaChange={(next) => { failedMediaUrls = next; }}
+                onFailedCapsulesChange={(next) => { failedCapsuleIds = next; }}
                 onRefreshArticle={refreshArticle}
               />
             {/if}

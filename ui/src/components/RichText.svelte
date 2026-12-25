@@ -6,6 +6,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { resolveAssetUrl } from '../lib/api';
   import {
+    capsuleIdFromUrl,
     cleanExternalFigureUrl,
     formatOmissionReason,
     isInlineFigureUrl,
@@ -15,14 +16,16 @@
     omissionKindTitle,
     shouldShowAltAsCaption
   } from '../lib/article';
+  import { loadArticleVisualBundle, type LoadedVisualBundle } from '../lib/articleCapsule';
   import { copyTextWithFallback } from '../lib/assetActions';
   import { channelLabel } from '../lib/channels';
   import { safeExternalLink } from '../lib/externalLink';
   import { parseMarkdown, type Block, type CalloutTone, type Inline } from '../lib/markdown';
   import { parseTeXToMathML } from '../lib/math';
-  import type { ArticleOmission, ArticleOmissionKind, LinkMedia } from '../lib/types';
+  import type { ArticleOmission, ArticleOmissionKind, ArticleVisualCapsule, LinkMedia } from '../lib/types';
+  import ArticleCapsule from './ArticleCapsule.svelte';
   import CodeBlock from './CodeBlock.svelte';
-  import FigureZoomModal from './FigureZoomModal.svelte';
+  import FigureZoomModal, { type CapsuleZoomTarget } from './FigureZoomModal.svelte';
   import Icon, { type IconName } from './Icon.svelte';
   import MathNode from './MathNode.svelte';
   import MermaidBlock from './MermaidBlock.svelte';
@@ -35,10 +38,13 @@
     article,
     media,
     mediaHydrated = false,
+    visualBundleUrl = '',
+    visualStyleUrl = '',
     articleUrl = '',
     omissions,
     preferSourceBlocks = false,
     onFailedMediaChange,
+    onFailedCapsulesChange,
     onRefreshArticle,
     onClickTag,
     onJumpChannel
@@ -49,10 +55,13 @@
     article?: 'inline' | 'reader' | 'preview';
     media?: LinkMedia[];
     mediaHydrated?: boolean;
+    visualBundleUrl?: string;
+    visualStyleUrl?: string;
     articleUrl?: string;
     omissions?: ArticleOmission[];
     preferSourceBlocks?: boolean;
     onFailedMediaChange?: (failed: ReadonlySet<string>) => void;
+    onFailedCapsulesChange?: (failed: ReadonlySet<string>) => void;
     onRefreshArticle?: () => void;
     onClickTag?: (name: string) => void;
     onJumpChannel?: (slug: string) => void;
@@ -61,6 +70,7 @@
   const blocks = $derived(typeof body === 'string' ? parseMarkdown(compact ? body.slice(0, 800) : body) : body);
   const revealed = new SvelteSet<Inline>();
   const failedMedia = new SvelteSet<string>();
+  const failedCapsules = new SvelteSet<string>();
   const canRenderFigures = $derived(!compact && (article === 'reader' || article === 'inline'));
   const mediaByUrl = $derived(canRenderFigures && media?.length ? linkMediaMap(media) : null);
   const omissionsById = $derived.by(() => {
@@ -74,7 +84,9 @@
   const fnScope = `wzyrm-fn-${++nextFootnoteScope}`;
 
   let rootEl = $state<HTMLElement>();
-  let zoomed = $state<{ media: LinkMedia; alt: string; sourceUrl: string } | null>(null);
+  let zoomed = $state<{ media?: LinkMedia; capsuleView?: CapsuleZoomTarget; alt: string; sourceUrl: string } | null>(null);
+  let loadedVisual = $state<LoadedVisualBundle | null>(null);
+  let visualBundleLoading = $state(false);
   let copiedMath = $state<string | null>(null);
   let copyTimer: ReturnType<typeof setTimeout>;
 
@@ -82,6 +94,40 @@
     void media;
     failedMedia.clear();
     onFailedMediaChange?.(failedMedia);
+  });
+
+  $effect(() => {
+    const bundleUrl = canRenderFigures ? visualBundleUrl.trim() : '';
+    const styleUrl = canRenderFigures ? visualStyleUrl.trim() : '';
+    failedCapsules.clear();
+    onFailedCapsulesChange?.(failedCapsules);
+    if (!bundleUrl) {
+      loadedVisual = null;
+      visualBundleLoading = false;
+      return;
+    }
+    let cancelled = false;
+    visualBundleLoading = true;
+    loadArticleVisualBundle(bundleUrl, styleUrl)
+      .then((res) => {
+        if (cancelled) return;
+        loadedVisual = res;
+        visualBundleLoading = false;
+        if (!res) {
+          failedCapsules.add('__bundle__');
+          onFailedCapsulesChange?.(new Set(failedCapsules));
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        loadedVisual = null;
+        visualBundleLoading = false;
+        failedCapsules.add('__bundle__');
+        onFailedCapsulesChange?.(new Set(failedCapsules));
+      });
+    return () => {
+      cancelled = true;
+    };
   });
 
   $effect(() => () => clearTimeout(copyTimer));
@@ -92,6 +138,40 @@
     if (failedMedia.has(blobUrl)) return;
     failedMedia.add(blobUrl);
     onFailedMediaChange?.(new Set(failedMedia));
+  }
+
+  function recordFailedCapsule(capId: string) {
+    if (failedCapsules.has(capId)) return;
+    failedCapsules.add(capId);
+    onFailedCapsulesChange?.(new Set(failedCapsules));
+  }
+
+  function resolveCapsuleForImage(node: ImageInline): { id: string; capsule: ArticleVisualCapsule } | undefined {
+    if (!canRenderFigures || !loadedVisual) return undefined;
+    const target = node.src ?? node.href;
+    const capId = capsuleIdFromUrl(target) ?? capsuleIdFromUrl(node.href);
+    if (!capId || failedCapsules.has(capId) || failedCapsules.has('__bundle__')) return undefined;
+    const hit = loadedVisual.bundle.capsules?.[capId] ?? loadedVisual.bundle.capsules?.[target];
+    return hit ? { id: capId, capsule: hit } : undefined;
+  }
+
+  function isPendingCapsuleImage(node: ImageInline): boolean {
+    if (!canRenderFigures || !visualBundleUrl.trim() || !visualBundleLoading) return false;
+    const target = node.src ?? node.href;
+    return Boolean(capsuleIdFromUrl(target) ?? capsuleIdFromUrl(node.href));
+  }
+
+  function standaloneCapsule(block: Block): { node: ImageInline; id: string; capsule: ArticleVisualCapsule } | undefined {
+    const found = standaloneImageNode(block);
+    if (!found) return undefined;
+    const hit = resolveCapsuleForImage(found);
+    return hit ? { node: found, id: hit.id, capsule: hit.capsule } : undefined;
+  }
+
+  function standalonePendingCapsule(block: Block): ImageInline | undefined {
+    const found = standaloneImageNode(block);
+    if (!found || !isPendingCapsuleImage(found)) return undefined;
+    return found;
   }
 
   function cachedFigure(node: ImageInline): LinkMedia | undefined {
@@ -130,6 +210,7 @@
     if (!canRenderFigures) return undefined;
     const found = standaloneImageNode(block);
     if (!found) return undefined;
+    if (resolveCapsuleForImage(found) || isPendingCapsuleImage(found)) return undefined;
     if (cachedFigure(found)) return undefined;
     const target = found.src ?? found.href;
     const inline = isInlineFigureUrl(target);
@@ -337,8 +418,34 @@
         matched?.reason === 'archived_asset_missing' || (kind === 'svg_failed' && isInlineFigureUrl(rawTarget))
       )}
     {:else if node.kind === 'image'}
-      {@const cached = cachedFigure(node)}
-      {#if cached}
+      {@const capHit = resolveCapsuleForImage(node)}
+      {@const cached = !capHit ? cachedFigure(node) : undefined}
+      {#if capHit && loadedVisual}
+        <span class="inline-capsule-wrap" data-article-capsule-inline>
+          <ArticleCapsule
+            bundle={loadedVisual.bundle}
+            css={loadedVisual.css}
+            capsule={capHit.capsule}
+            {media}
+            alt={node.value || capHit.capsule.alt || ''}
+            onZoom={() => {
+              zoomed = {
+                capsuleView: {
+                  bundle: loadedVisual!.bundle,
+                  css: loadedVisual!.css,
+                  capsule: capHit.capsule,
+                  media
+                },
+                alt: node.value || capHit.capsule.alt || '',
+                sourceUrl: cleanExternalFigureUrl(node.href, safeArticleHref)
+              };
+            }}
+            onError={() => recordFailedCapsule(capHit.id)}
+          />
+        </span>
+      {:else if isPendingCapsuleImage(node)}
+        <span class="article-capsule-loading-inline" data-article-capsule-loading data-search-ignore aria-hidden="true"></span>
+      {:else if cached}
         {@const needsMat = mediaNeedsMat(cached)}
         <button
           type="button"
@@ -417,9 +524,43 @@
 
 {#snippet content(parts: Block[])}
   {#each parts as block, idx}
-    {@const fig = standaloneFigure(block)}
-    {@const missingFig = !fig ? standaloneMissingFigure(block) : undefined}
-    {#if fig}
+    {@const cap = standaloneCapsule(block)}
+    {@const pendingCap = !cap ? standalonePendingCapsule(block) : undefined}
+    {@const fig = !cap && !pendingCap ? standaloneFigure(block) : undefined}
+    {@const missingFig = !cap && !pendingCap && !fig ? standaloneMissingFigure(block) : undefined}
+    {#if cap && loadedVisual}
+      {@const hasInternalCaption = Boolean(cap.capsule.html && /<figcaption\b/i.test(cap.capsule.html))}
+      {@const showCaption = !hasInternalCaption && shouldShowAltAsCaption(cap.node.value, isItalicCaptionBlock(parts[idx + 1]))}
+      <figure class="article-figure article-figure-capsule" data-article-figure>
+        <ArticleCapsule
+          bundle={loadedVisual.bundle}
+          css={loadedVisual.css}
+          capsule={cap.capsule}
+          {media}
+          alt={cap.node.value || cap.capsule.alt || ''}
+          onZoom={() => {
+            zoomed = {
+              capsuleView: {
+                bundle: loadedVisual!.bundle,
+                css: loadedVisual!.css,
+                capsule: cap.capsule,
+                media
+              },
+              alt: cap.node.value || cap.capsule.alt || '',
+              sourceUrl: cleanExternalFigureUrl(cap.node.href, safeArticleHref)
+            };
+          }}
+          onError={() => recordFailedCapsule(cap.id)}
+        />
+        {#if showCaption}
+          <figcaption class="article-figcaption">{cap.node.value.trim()}</figcaption>
+        {/if}
+      </figure>
+    {:else if pendingCap}
+      <figure class="article-figure article-figure-capsule" data-article-capsule-loading data-search-ignore>
+        <div class="article-capsule-skeleton" aria-hidden="true"></div>
+      </figure>
+    {:else if fig}
       {@const needsMat = mediaNeedsMat(fig.media)}
       {@const hasDims = Boolean(fig.media.width && fig.media.height)}
       {@const showCaption = shouldShowAltAsCaption(fig.node.value, isItalicCaptionBlock(parts[idx + 1]))}
@@ -592,6 +733,7 @@
 {#if zoomed}
   <FigureZoomModal
     media={zoomed.media}
+    capsuleView={zoomed.capsuleView}
     alt={zoomed.alt}
     sourceUrl={zoomed.sourceUrl}
     onClose={() => { zoomed = null; }}
@@ -707,6 +849,32 @@
     flex-direction: column;
     align-items: flex-start;
     max-width: 100%;
+  }
+  .article-figure-capsule {
+    width: 100%;
+    align-items: stretch;
+  }
+  .article-capsule-skeleton {
+    width: 100%;
+    height: 160px;
+    border-radius: var(--radius-card);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    opacity: 0.45;
+  }
+  .inline-capsule-wrap {
+    display: block;
+    width: 100%;
+    margin: 6px 0;
+  }
+  .article-capsule-loading-inline {
+    display: inline-block;
+    width: 120px;
+    height: 24px;
+    border-radius: var(--radius-control);
+    background: var(--bg-subtle);
+    opacity: 0.5;
+    vertical-align: middle;
   }
   [data-article-body] .article-figure:first-child {
     margin-top: 0;

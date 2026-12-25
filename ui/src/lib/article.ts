@@ -3,10 +3,16 @@ import type { ArticleOmission, ArticleOmissionKind, LinkEmbed, LinkMedia } from 
 
 type Archive = Partial<LinkEmbed>;
 
-const inlineFigureFragment = /#wzyrm-(?:figure|svg|inline-img)-[a-z0-9_-]+$/i;
+const inlineFigureFragment = /#wzyrm-(?:figure|svg|inline-img|capsule)-[a-z0-9_-]+$/i;
+const capsuleFigureFragment = /#wzyrm-capsule-([a-z0-9_-]+)$/i;
 
 export function isInlineFigureUrl(url?: string): boolean {
   return Boolean(url && inlineFigureFragment.test(url.trim()));
+}
+
+export function capsuleIdFromUrl(url?: string): string | null {
+  const m = url?.trim().match(capsuleFigureFragment);
+  return m ? m[1] : null;
 }
 
 function stripUrlFragment(raw?: string): string {
@@ -465,7 +471,8 @@ export function articleNeedsMediaHydration(link?: Archive): boolean {
 export function articleOmissions(
   link?: Archive | null,
   blocks?: Block[],
-  failedBlobUrls?: ReadonlySet<string>
+  failedBlobUrls?: ReadonlySet<string>,
+  failedCapsuleIds?: ReadonlySet<string>
 ): ArticleOmission[] {
   const parsedBlocks = blocks ?? (link ? articleContent(link).blocks : []);
   const out: ArticleOmission[] = [];
@@ -632,11 +639,17 @@ export function articleOmissions(
     return chosen;
   }
 
+  const hasVisualBundle = Boolean(link?.visual_bundle_url?.trim());
+  const bundleFailed = Boolean(failedCapsuleIds?.has('__bundle__'));
+
   for (const url of articleImageUrls(parsedBlocks)) {
     const inline = isInlineFigureUrl(url);
+    const capId = capsuleIdFromUrl(url);
     const hit = media.get(url);
     const runtimeFailed = Boolean(hit && failedBlobUrls?.has(hit.blob_url));
-    const missingInline = inline && !hit && link?.status !== 'pending';
+    const capsuleFailed = Boolean(capId && (bundleFailed || failedCapsuleIds?.has(capId)));
+    const capsuleSatisfied = Boolean(capId && hasVisualBundle && !capsuleFailed);
+    const missingInline = inline && !capsuleSatisfied && !hit && link?.status !== 'pending';
     const missingHydratedRemote = !inline && hydrated && !hit;
 
     if (missingInline) {
@@ -648,7 +661,7 @@ export function articleOmissions(
         source_url: url,
         reason: matched?.reason || 'archived_asset_missing'
       });
-    } else if (inline && runtimeFailed) {
+    } else if (inline && !capsuleSatisfied && (runtimeFailed || (capsuleFailed && (!hit || runtimeFailed)))) {
       pushById({
         id: `om-img-${++seq}`,
         kind: 'svg_failed',

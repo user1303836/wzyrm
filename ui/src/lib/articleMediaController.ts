@@ -5,6 +5,8 @@ export interface CachedLinkEntry {
   fromRefresh: boolean;
   baseMarkdown: string;
   baseText: string;
+  baseBundleUrl: string;
+  baseStyleUrl: string;
   itemSeq?: number;
 }
 
@@ -22,8 +24,9 @@ export function articleContentRevision(link?: Partial<LinkEmbed> | null): string
   const text = link.article_text ?? '';
   const mediaKey = (link.media ?? []).map((m) => `${m.url}:${m.blob_url}`).join(',');
   const omKey = (link.omissions ?? []).map((o) => `${o.id}:${o.kind}`).join(',');
+  const bundleKey = `${link.archive_version ?? 0}|${link.capture_mode ?? ''}|${link.visual_bundle_url ?? ''}|${link.visual_style_url ?? ''}`;
   let h = 2166136261;
-  for (const s of [md, text, mediaKey, omKey]) {
+  for (const s of [md, text, mediaKey, omKey, bundleKey]) {
     for (let i = 0; i < s.length; i++) {
       h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
     }
@@ -68,8 +71,15 @@ export function createArticleMediaController(deps: ArticleMediaDeps) {
     if (!cached) return link;
     const linkMd = link.article_markdown ?? '';
     const linkText = link.article_text ?? '';
+    const linkBundle = link.visual_bundle_url ?? '';
+    const linkStyle = link.visual_style_url ?? '';
     if (cached.fromRefresh) {
-      if (linkMd === cached.baseMarkdown && linkText === cached.baseText) {
+      if (
+        linkMd === cached.baseMarkdown &&
+        linkText === cached.baseText &&
+        linkBundle === cached.baseBundleUrl &&
+        linkStyle === cached.baseStyleUrl
+      ) {
         return cached.link;
       }
       return link;
@@ -79,7 +89,11 @@ export function createArticleMediaController(deps: ArticleMediaDeps) {
       ...link,
       media: cached.link.media ?? link.media,
       media_hydrated: cached.link.media_hydrated || link.media_hydrated,
-      omissions: cached.link.omissions ?? link.omissions
+      omissions: cached.link.omissions ?? link.omissions,
+      archive_version: cached.link.archive_version ?? link.archive_version,
+      capture_mode: cached.link.capture_mode ?? link.capture_mode,
+      visual_bundle_url: cached.link.visual_bundle_url ?? link.visual_bundle_url,
+      visual_style_url: cached.link.visual_style_url ?? link.visual_style_url
     };
   }
 
@@ -110,6 +124,8 @@ export function createArticleMediaController(deps: ArticleMediaDeps) {
     const startRev = revisionByKey.get(key) ?? 0;
     const baseMarkdown = link.article_markdown ?? '';
     const baseText = link.article_text ?? '';
+    const baseBundleUrl = link.visual_bundle_url ?? '';
+    const baseStyleUrl = link.visual_style_url ?? '';
 
     let pending = inflightHydrate.get(key);
     if (!pending) {
@@ -130,6 +146,8 @@ export function createArticleMediaController(deps: ArticleMediaDeps) {
               fromRefresh: false,
               baseMarkdown,
               baseText,
+              baseBundleUrl,
+              baseStyleUrl,
               itemSeq: res?.item?.seq
             });
           }
@@ -195,6 +213,8 @@ export function createArticleMediaController(deps: ArticleMediaDeps) {
     const startRev = nextRevision(key);
     const baseMarkdown = link.article_markdown ?? '';
     const baseText = link.article_text ?? '';
+    const baseBundleUrl = link.visual_bundle_url ?? '';
+    const baseStyleUrl = link.visual_style_url ?? '';
     let committedLink: LinkEmbed | undefined;
 
     const pending = deps.refreshLinkArticle(link.id)
@@ -216,6 +236,8 @@ export function createArticleMediaController(deps: ArticleMediaDeps) {
             fromRefresh: true,
             baseMarkdown,
             baseText,
+            baseBundleUrl,
+            baseStyleUrl,
             itemSeq: res?.item?.seq
           });
           attempted.add(key);

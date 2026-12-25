@@ -4,7 +4,7 @@
   import { copyFeedback } from '../lib/copyFeedback';
   import { tick } from 'svelte';
   import { articleContent, articlePreview, articleSource, isSocialDomain, paperSummary } from '../lib/article';
-  import { ensureLinkMediaCached, resolvedLinkEmbed } from '../lib/articleMedia.svelte';
+  import { ensureLinkMediaCached, refreshLinkEmbed, resolvedLinkEmbed } from '../lib/articleMedia.svelte';
   import ExpiryBadge from './ExpiryBadge.svelte';
   import { channelLabel } from '../lib/channels';
   import { fromOtherDevice, type DeviceIdentity } from '../lib/transfers';
@@ -69,6 +69,7 @@
     onInspectAttachment,
     onOpenLightbox,
     onOpenReader,
+    onItemUpdated,
     onExpandEmbed,
     onOpenArena,
     onOpenThread,
@@ -113,6 +114,7 @@
     onInspectAttachment?: (att: Attachment, item: Item) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onOpenReader?: (link: LinkEmbed) => void;
+    onItemUpdated?: (item: Item) => void;
     onExpandEmbed?: () => void;
     onOpenArena?: OpenArena;
     onOpenThread: (item: Item) => void;
@@ -182,7 +184,15 @@
   let tagDraft = $state('');
   let tagInput: TagInput | undefined = $state();
   let expandedEmbedIds = $state<Set<string>>(new Set());
+  let refreshingEmbedIds = $state<Set<string>>(new Set());
+  let refreshedEmbedIds = $state<Set<string>>(new Set());
   let brokenEmbedImgs = $state<Set<string>>(new Set());
+  const refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  $effect(() => () => {
+    for (const t of refreshTimers.values()) clearTimeout(t);
+    refreshTimers.clear();
+  });
   let failedMediaIds = $state<Set<string>>(new Set());
   let failedThumbs = $state<Record<string, string>>({});
   let mediaRetryNonce = $state<Record<string, number>>({});
@@ -299,11 +309,43 @@
       onExpandEmbed?.();
       next.add(id);
       const target = links?.find((entry) => entry.id === id);
-      if (target) ensureLinkMediaCached(resolvedLinkEmbed(target));
+      if (target) ensureLinkMediaCached(resolvedLinkEmbed(target), (updated) => onItemUpdated?.(updated));
     }
     expandedEmbedIds = next;
     await tick();
     card?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  }
+
+  async function refreshInlineEmbed(lk: LinkEmbed) {
+    if (refreshingEmbedIds.has(lk.id)) return;
+    const next = new Set(refreshingEmbedIds);
+    next.add(lk.id);
+    refreshingEmbedIds = next;
+    try {
+      const res = await refreshLinkEmbed(lk, (updated) => onItemUpdated?.(updated));
+      if (res?.link) {
+        const doneSet = new Set(refreshedEmbedIds);
+        doneSet.add(lk.id);
+        refreshedEmbedIds = doneSet;
+        const prevTimer = refreshTimers.get(lk.id);
+        if (prevTimer) clearTimeout(prevTimer);
+        refreshTimers.set(
+          lk.id,
+          setTimeout(() => {
+            refreshTimers.delete(lk.id);
+            const cleared = new Set(refreshedEmbedIds);
+            cleared.delete(lk.id);
+            refreshedEmbedIds = cleared;
+          }, 2200)
+        );
+      }
+    } catch (err) {
+      onDragError?.(err instanceof Error && err.message ? err.message : 'Could not refresh archived copy.');
+    } finally {
+      const done = new Set(refreshingEmbedIds);
+      done.delete(lk.id);
+      refreshingEmbedIds = done;
+    }
   }
 
   async function copyEmbedText(e: MouseEvent, text: string) {
@@ -696,6 +738,21 @@
                           <Icon name="copy" size={13} />Copy text
                         </button>
                       {/if}
+                      {#if expanded}
+                        {@const isRefreshing = refreshingEmbedIds.has(lk.id)}
+                        {@const isRefreshed = refreshedEmbedIds.has(lk.id)}
+                        <button
+                          type="button"
+                          data-inline-refresh
+                          disabled={isRefreshing}
+                          title="Re-archive article from source"
+                          aria-label="Refresh archived article"
+                          onclick={(e) => { e.stopPropagation(); void refreshInlineEmbed(lk); }}
+                        >
+                          <Icon name={isRefreshed ? 'check' : 'refresh'} size={13} class={isRefreshing ? 'wzyrm-spin' : ''} />
+                          <span>{isRefreshing ? 'Refreshing…' : isRefreshed ? 'Refreshed' : 'Refresh'}</span>
+                        </button>
+                      {/if}
                     </div>
                   {/if}
                 {:else if !arenaFile && lk.title}
@@ -722,7 +779,18 @@
             </div>
             {#if content}
               <div class:embed-body={!arenaFile} class:mt-2={!!arenaFile}>
-                <RichText body={paper ? content.blocks.slice(1) : content.blocks} itemId={item.id} article="inline" media={lk.media} mediaHydrated={Boolean(lk.media_hydrated)} articleUrl={lk.canonical_url || lk.url} omissions={lk.omissions} />
+                <RichText
+                  body={paper ? content.blocks.slice(1) : content.blocks}
+                  itemId={item.id}
+                  article="inline"
+                  media={lk.media}
+                  mediaHydrated={Boolean(lk.media_hydrated)}
+                  visualBundleUrl={lk.visual_bundle_url}
+                  visualStyleUrl={lk.visual_style_url}
+                  articleUrl={lk.canonical_url || lk.url}
+                  omissions={lk.omissions}
+                  onRefreshArticle={() => void refreshInlineEmbed(lk)}
+                />
               </div>
             {/if}
           </div>
@@ -1403,6 +1471,7 @@
     border: 1px solid var(--border-subtle);
   }
   .embed-actions button:hover { color: var(--ink-primary); }
+  .embed-actions button:disabled { opacity: 0.6; cursor: default; }
   .embed-actions .read:hover { border-color: var(--border-strong); }
   .embed-body {
     background: var(--bg-canvas);
