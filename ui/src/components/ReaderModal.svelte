@@ -7,6 +7,7 @@
     articleOmissions,
     articleRepresentation,
     isInlineFigureUrl,
+    quoteExistsInSavedText,
     resolveReaderMatchBanner,
     summarizeArticleOmissions
   } from '../lib/article';
@@ -57,6 +58,7 @@
   let article = $state<HTMLElement>();
   let articleBody = $state<HTMLElement>();
   let showSavedText = $state(false);
+  let userToggledSavedText = $state(false);
   let matchStatus = $state<'idle' | 'verified' | 'missing' | 'ambiguous'>('idle');
   let quoteMissing = $state(false);
   let selection = $state<{ text: string; offset: number; x: number; y: number } | null>(null);
@@ -105,6 +107,7 @@
     void highlightQuery;
     void quote;
     showSavedText = false;
+    userToggledSavedText = false;
     matchStatus = 'idle';
     quoteMissing = false;
     failedMediaUrls = new Set();
@@ -134,18 +137,25 @@
     void rev;
     if (quote) {
       const range = quoteRange(article, quote.quote, quote.quote_offset);
-      quoteMissing = !range;
-      if (range) {
-        openRangeAncestors(range);
-        if (CSS.highlights && typeof Highlight !== 'undefined') {
-          CSS.highlights.set('reader-quote', new Highlight(range));
-        } else {
-          const sel = window.getSelection();
-          sel?.removeAllRanges();
-          sel?.addRange(range);
+      if (!range && !savedMode && !userToggledSavedText && quoteInSavedText) {
+        quoteMissing = false;
+        showSavedText = true;
+      } else {
+        quoteMissing = !range;
+        if (range) {
+          openRangeAncestors(range);
+          if (CSS.highlights && typeof Highlight !== 'undefined') {
+            CSS.highlights.set('reader-quote', new Highlight(range));
+          } else {
+            const sel = window.getSelection();
+            sel?.removeAllRanges();
+            sel?.addRange(range);
+          }
+          revealHighlightedRange(range, scroller);
+        } else if (!quoteInSavedText) {
+          feedback('This passage has changed.');
         }
-        revealHighlightedRange(range, scroller);
-      } else feedback('This passage has changed.');
+      }
     } else {
       quoteMissing = false;
     }
@@ -229,11 +239,15 @@
       ? verifyPassageInText(activeLink.article_text, highlightQuery).status
       : 'missing'
   );
+  const quoteInSavedText = $derived(
+    Boolean(quote && representation?.hasSavedText && quoteExistsInSavedText(activeLink?.article_text, quote.quote, quote.quote_offset))
+  );
   const matchBanner = $derived(
     resolveReaderMatchBanner({
       hasHighlightQuery: Boolean(highlightQuery),
       hasQuote: Boolean(quote),
       quoteMissing,
+      quoteInSavedText,
       viewingSavedText,
       matchStatus,
       savedTextStatus,
@@ -260,7 +274,7 @@
 
 {#if activeLink && content}
   <div
-    class="fixed inset-0 z-50 bg-[var(--bg-overlay)] flex items-center justify-center p-4"
+    class="fixed inset-0 z-50 bg-[var(--bg-overlay)] flex items-center justify-center p-2 sm:p-4"
     role="dialog"
     aria-modal="true"
     data-history-overlay
@@ -276,17 +290,17 @@
       class="relative z-10 w-full max-w-[740px] max-h-[86vh] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col overflow-hidden animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
-      <div data-tauri-drag-region class="h-12 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 shrink-0">
-        <div class="flex items-center gap-2 min-w-0">
+      <div data-tauri-drag-region class="min-h-12 px-3 sm:px-4 py-1.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
+        <div class="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
           {#if activeLink.favicon_url}
             <img src={resolveAssetUrl(activeLink.favicon_url)} alt="" class="favicon w-4 h-4 shrink-0" />
           {:else}
-            <Icon name="book-open" size={14} class="text-[var(--ink-muted)]" />
+            <Icon name="book-open" size={14} class="text-[var(--ink-muted)] shrink-0" />
           {/if}
           <span class="font-mono-meta text-[11.5px] text-[var(--ink-muted)] truncate">{activeLink.domain}</span>
         </div>
 
-        <div class="flex items-center gap-1.5 shrink-0">
+        <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
             onclick={refreshArticle}
@@ -294,7 +308,7 @@
             data-reader-refresh
             aria-label="Refresh archived article"
             title="Re-archive article from source"
-            class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition-[border-color,color,background-color] duration-120 cursor-pointer disabled:opacity-60 disabled:cursor-default"
+            class="h-7 px-2 sm:px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 sm:gap-1.5 transition-[border-color,color,background-color] duration-120 cursor-pointer disabled:opacity-60 disabled:cursor-default"
           >
             <Icon name="refresh" size={12} class={refreshing ? 'wzyrm-spin' : ''} />
             <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
@@ -303,26 +317,29 @@
             type="button"
             onclick={(e) => copyText(e, representation?.copyText)}
             aria-label={representation?.copyLabel ?? 'Copy Saved Text'}
-            class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition-[border-color,background-color] duration-120 cursor-pointer"
+            title={representation?.copyLabel ?? 'Copy Saved Text'}
+            class="h-7 w-7 sm:w-auto sm:px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center justify-center sm:gap-1.5 transition-[border-color,background-color] duration-120 cursor-pointer"
           >
             <Icon name="copy" size={12} />
-            <span>{representation?.copyLabel ?? 'Copy Saved Text'}</span>
+            <span class="hidden sm:inline">{representation?.copyLabel ?? 'Copy Saved Text'}</span>
           </button>
           {#if safeOriginalUrl}
             <a
               href={safeOriginalUrl}
               target="_blank"
               rel="noopener noreferrer"
-              class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 transition-[border-color,color] duration-120"
+              aria-label="Open original source"
+              title="Open original source"
+              class="h-7 w-7 sm:w-auto sm:px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center justify-center sm:gap-1 transition-[border-color,color] duration-120"
             >
               <Icon name="external-link" size={12} />
-              <span>Source</span>
+              <span class="hidden sm:inline">Source</span>
             </a>
           {/if}
           <button
             type="button"
             onclick={onClose}
-            class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition-[color,background-color] duration-120 cursor-pointer"
+            class="h-7 w-7 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center justify-center transition-[color,background-color] duration-120 cursor-pointer shrink-0"
             aria-label="Close reader" data-shortcut="Esc"
           >
             <Icon name="x" size={15} />
@@ -340,7 +357,10 @@
             <button
               type="button"
               class="match-banner-action"
-              onclick={() => { showSavedText = !viewingSavedText; }}
+              onclick={() => {
+                userToggledSavedText = true;
+                showSavedText = !viewingSavedText;
+              }}
             >
               {matchBanner.toggleLabel}
             </button>

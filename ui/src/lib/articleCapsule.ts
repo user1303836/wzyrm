@@ -54,6 +54,7 @@ export interface CapsuleLayoutMeasurement {
   naturalHeight: number;
   scale: number;
   clipped: boolean;
+  empty: boolean;
 }
 
 const CLOBBERING_IDS = new Set([
@@ -299,6 +300,19 @@ const SVG_FRAGMENT_REF_TAGS = new Set([
   'pattern',
   'textPath',
   'filter'
+]);
+
+const SVG_PAINTABLE_TAGS = new Set([
+  'path',
+  'rect',
+  'circle',
+  'ellipse',
+  'line',
+  'polyline',
+  'polygon',
+  'text',
+  'tspan',
+  'textPath'
 ]);
 
 const SVG_ATTR_CANONICAL = new Map<string, string>(
@@ -598,12 +612,14 @@ export function sanitizeInlineStyleValue(raw: string): string {
     return LOCAL_FRAGMENT_RE.test(cleaned) ? `url(${cleaned})` : 'none';
   });
 
-  // Neutralize position: fixed and viewport-height units that can trigger ResizeObserver loops.
+  // Neutralize position: fixed and viewport-height rules that create blank voids or ResizeObserver loops.
   out = out.replace(/(\bposition\s*:\s*)fixed\b/gi, '$1relative');
+  out = out.replace(/(\bmin-height\s*:\s*)-?\d*\.?\d+\s*(?:dvh|svh|lvh|vh)\b/gi, '$10');
+  out = out.replace(/(\bheight\s*:\s*)-?\d*\.?\d+\s*(?:dvh|svh|lvh|vh)\b/gi, '$1auto');
   out = out.replace(/(-?\d*\.?\d+)\s*(?:dvh|svh|lvh|vh)\b/gi, (_m, num: string) => {
     const val = Number(num);
-    if (!Number.isFinite(val)) return '0px';
-    const px = Math.max(-2400, Math.min(2400, Math.round(val * 6)));
+    if (!Number.isFinite(val) || Math.abs(val) >= 40) return '0px';
+    const px = Math.max(-120, Math.min(120, Math.round(val * 2)));
     return `${px}px`;
   });
 
@@ -629,12 +645,14 @@ export function sanitizeCapsuleCSS(raw: string): string {
     return LOCAL_FRAGMENT_RE.test(cleaned) ? `url(${cleaned})` : 'none';
   });
 
-  // Neutralize fixed positioning and viewport height units.
+  // Neutralize fixed positioning and viewport height units that cause blank voids or RO loops.
   out = out.replace(/(\bposition\s*:\s*)fixed\b/gi, '$1relative');
+  out = out.replace(/(\bmin-height\s*:\s*)-?\d*\.?\d+\s*(?:dvh|svh|lvh|vh)\b/gi, '$10');
+  out = out.replace(/(\bheight\s*:\s*)-?\d*\.?\d+\s*(?:dvh|svh|lvh|vh)\b/gi, '$1auto');
   out = out.replace(/(-?\d*\.?\d+)\s*(?:dvh|svh|lvh|vh)\b/gi, (_m, num: string) => {
     const val = Number(num);
-    if (!Number.isFinite(val)) return '0px';
-    const px = Math.max(-2400, Math.min(2400, Math.round(val * 6)));
+    if (!Number.isFinite(val) || Math.abs(val) >= 40) return '0px';
+    const px = Math.max(-120, Math.min(120, Math.round(val * 2)));
     return `${px}px`;
   });
 
@@ -735,6 +753,7 @@ export function capsuleBaseCSS(appearance: CapsuleAppearance): string {
   return `
 :root {
   color-scheme: ${appearance};
+  color: CanvasText;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
@@ -742,6 +761,11 @@ html, body {
   margin: 0;
   padding: 0;
   background: transparent;
+  color: CanvasText;
+}
+a:not([href]) {
+  color: inherit;
+  text-decoration: none;
 }
 *, *::before, *::after {
   box-sizing: border-box;
@@ -780,8 +804,8 @@ html, body {
 }
 #wzyrm-mount {
   display: flow-root !important;
-  width: 100% !important;
-  max-width: 100% !important;
+  width: 100%;
+  max-width: 100%;
   margin: 0 !important;
   padding: 0 !important;
   overflow: visible !important;
@@ -810,8 +834,8 @@ html, body {
 }
 [data-wzyrm-inner="1"] {
   display: flow-root !important;
-  width: 100% !important;
-  max-width: 100% !important;
+  width: 100%;
+  max-width: 100%;
   margin: 0 !important;
   padding: 0 !important;
   overflow: visible !important;
@@ -820,9 +844,23 @@ html, body {
   margin-block: 0 !important;
   margin-inline: auto !important;
   max-width: 100% !important;
+  min-height: 0 !important;
   left: auto !important;
   right: auto !important;
   inset-inline: auto !important;
+}
+[data-wzyrm-missing-asset="1"] {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  min-height: 44px !important;
+  max-width: 100% !important;
+  padding: 8px 12px !important;
+  border: 1px dashed currentColor !important;
+  border-radius: 6px !important;
+  opacity: 0.72 !important;
+  font: 400 12px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif !important;
+  text-align: center !important;
 }
 ${filterRule}
 `;
@@ -1093,6 +1131,20 @@ function buildFromAST(
   const resolved = resolveAllowedTag(node.tag, parentNs, node.ns);
   if (!resolved) return null;
   budget.remaining -= 1;
+
+  // Surface a calm alt/unavailable state if an archived HTML <img> asset is missing instead of a blank box.
+  if (resolved.ns === HTML_NS && resolved.tag === 'img' && node.attrs) {
+    const assetEntry = Object.entries(node.attrs).find(([k]) => k.toLowerCase() === 'data-wzyrm-asset');
+    if (assetEntry && !resolvedAssets.has(String(assetEntry[1] ?? '').trim())) {
+      const placeholder = Document.prototype.createElementNS.call(doc, HTML_NS, 'span');
+      Element.prototype.setAttribute.call(placeholder, 'data-wzyrm-missing-asset', '1');
+      const altEntry = Object.entries(node.attrs).find(([k]) => k.toLowerCase() === 'alt');
+      const label = String(altEntry?.[1] ?? '').trim() || 'Image unavailable offline';
+      Node.prototype.appendChild.call(placeholder, Document.prototype.createTextNode.call(doc, label));
+      return placeholder;
+    }
+  }
+
   const el = Document.prototype.createElementNS.call(doc, resolved.ns, resolved.tag);
   if (resolved.ns === HTML_NS && resolved.tag === 'button') {
     Element.prototype.setAttribute.call(el, 'type', 'button');
@@ -1140,6 +1192,19 @@ function buildFromParsedNode(
   if (!resolved) return null;
 
   budget.remaining -= 1;
+
+  // Surface a calm alt/unavailable state if an archived HTML <img> asset is missing instead of a blank box.
+  if (resolved.ns === HTML_NS && resolved.tag === 'img') {
+    const missingKey = Element.prototype.getAttribute.call(srcEl, 'data-wzyrm-asset')?.trim();
+    if (missingKey && !resolvedAssets.has(missingKey)) {
+      const placeholder = Document.prototype.createElementNS.call(doc, HTML_NS, 'span');
+      Element.prototype.setAttribute.call(placeholder, 'data-wzyrm-missing-asset', '1');
+      const altText = Element.prototype.getAttribute.call(srcEl, 'alt')?.trim() || 'Image unavailable offline';
+      Node.prototype.appendChild.call(placeholder, Document.prototype.createTextNode.call(doc, altText));
+      return placeholder;
+    }
+  }
+
   const el = Document.prototype.createElementNS.call(doc, resolved.ns, resolved.tag);
   if (resolved.ns === HTML_NS && resolved.tag === 'button') {
     Element.prototype.setAttribute.call(el, 'type', 'button');
@@ -1243,27 +1308,169 @@ export function mountCapsuleContent(
   return { innerEl: inner, rootEl: primaryRoot };
 }
 
-function parseRgbColor(raw: string): [number, number, number, number] | null {
-  if (!raw || raw === 'none' || raw === 'transparent') return null;
-  const m = raw.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)/i);
-  if (!m) return null;
-  const r = Number(m[1]);
-  const g = Number(m[2]);
-  const b = Number(m[3]);
-  let a = 1;
-  if (m[4] !== undefined) {
-    a = m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]);
-  }
-  if (![r, g, b, a].every(Number.isFinite) || a <= 0.05) return null;
-  return [r, g, b, Math.min(1, Math.max(0, a))];
+function srgbChannelToLinear(c: number): number {
+  const clamped = Math.max(0, Math.min(1, c));
+  return clamped <= 0.04045 ? clamped / 12.92 : ((clamped + 0.055) / 1.055) ** 2.4;
 }
 
-function relativeLuminance(r: number, g: number, b: number): number {
-  const norm = [r, g, b].map((v) => {
-    const c = Math.max(0, Math.min(255, v)) / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * norm[0] + 0.7152 * norm[1] + 0.0722 * norm[2];
+function linearSrgbLum(r: number, g: number, b: number): number {
+  return Math.max(0, Math.min(1, 0.2126 * r + 0.7152 * g + 0.0722 * b));
+}
+
+function parseAlphaToken(raw?: string): number {
+  if (!raw) return 1;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed === 'none') return 0;
+  const val = trimmed.endsWith('%') ? parseFloat(trimmed) / 100 : parseFloat(trimmed);
+  return Number.isFinite(val) ? Math.max(0, Math.min(1, val)) : 1;
+}
+
+function parseNumToken(raw: string, pctScale = 1): number {
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === 'none') return 0;
+  return trimmed.endsWith('%') ? (parseFloat(trimmed) / 100) * pctScale : parseFloat(trimmed);
+}
+
+function parseAngleRad(raw: string): number {
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === 'none') return 0;
+  const val = parseFloat(trimmed);
+  if (!Number.isFinite(val)) return 0;
+  if (trimmed.endsWith('rad')) return val;
+  if (trimmed.endsWith('grad')) return (val * Math.PI) / 200;
+  if (trimmed.endsWith('turn')) return val * 2 * Math.PI;
+  return (val * Math.PI) / 180;
+}
+
+export function parseColorLuminance(raw: string): { lum: number; alpha: number } | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed === 'none' || trimmed === 'transparent') return null;
+
+  // rgb(...) / rgba(...)
+  const rgbMatch = trimmed.match(/^rgba?\(\s*([^\s,/]+)[,\s]+([^\s,/]+)[,\s]+([^\s,/]+)(?:\s*[,/]\s*([^\s)]+))?\s*\)$/);
+  if (rgbMatch) {
+    const r = parseNumToken(rgbMatch[1], 255) / 255;
+    const g = parseNumToken(rgbMatch[2], 255) / 255;
+    const b = parseNumToken(rgbMatch[3], 255) / 255;
+    const alpha = parseAlphaToken(rgbMatch[4]);
+    if (![r, g, b, alpha].every(Number.isFinite) || alpha <= 0.05) return null;
+    return { lum: linearSrgbLum(srgbChannelToLinear(r), srgbChannelToLinear(g), srgbChannelToLinear(b)), alpha };
+  }
+
+  // color(<space> c1 c2 c3 [/ alpha]) — srgb, srgb-linear, display-p3, a98-rgb, rec2020, xyz*
+  const colorFnMatch = trimmed.match(
+    /^color\(\s*([a-z0-9-]+)\s+([^\s/]+)\s+([^\s/]+)\s+([^\s/]+)(?:\s*\/\s*([^\s)]+))?\s*\)$/
+  );
+  if (colorFnMatch) {
+    const space = colorFnMatch[1];
+    const c1 = parseNumToken(colorFnMatch[2], 1);
+    const c2 = parseNumToken(colorFnMatch[3], 1);
+    const c3 = parseNumToken(colorFnMatch[4], 1);
+    const alpha = parseAlphaToken(colorFnMatch[5]);
+    if (![c1, c2, c3, alpha].every(Number.isFinite) || alpha <= 0.05) return null;
+    if (space === 'srgb') {
+      return { lum: linearSrgbLum(srgbChannelToLinear(c1), srgbChannelToLinear(c2), srgbChannelToLinear(c3)), alpha };
+    }
+    if (space === 'srgb-linear') {
+      return { lum: linearSrgbLum(c1, c2, c3), alpha };
+    }
+    if (space === 'display-p3') {
+      const r = srgbChannelToLinear(c1);
+      const g = srgbChannelToLinear(c2);
+      const b = srgbChannelToLinear(c3);
+      return { lum: Math.max(0, Math.min(1, 0.2289746 * r + 0.6917385 * g + 0.0792869 * b)), alpha };
+    }
+    if (space === 'a98-rgb') {
+      const r = Math.max(0, Math.min(1, c1)) ** (563 / 256);
+      const g = Math.max(0, Math.min(1, c2)) ** (563 / 256);
+      const b = Math.max(0, Math.min(1, c3)) ** (563 / 256);
+      return { lum: Math.max(0, Math.min(1, 0.297345 * r + 0.627364 * g + 0.075291 * b)), alpha };
+    }
+    if (space === 'rec2020') {
+      const r = srgbChannelToLinear(c1);
+      const g = srgbChannelToLinear(c2);
+      const b = srgbChannelToLinear(c3);
+      return { lum: Math.max(0, Math.min(1, 0.2627 * r + 0.678 * g + 0.0593 * b)), alpha };
+    }
+    if (space === 'xyz' || space === 'xyz-d65' || space === 'xyz-d50') {
+      return { lum: Math.max(0, Math.min(1, c2)), alpha };
+    }
+  }
+
+  // oklch(L C H [/ alpha]) / oklab(L a b [/ alpha])
+  const okMatch = trimmed.match(/^(oklch|oklab)\(\s*([^\s/]+)\s+([^\s/]+)\s+([^\s/]+)(?:\s*\/\s*([^\s)]+))?\s*\)$/);
+  if (okMatch) {
+    const kind = okMatch[1];
+    const L = Math.max(0, Math.min(1, parseNumToken(okMatch[2], 1)));
+    const alpha = parseAlphaToken(okMatch[5]);
+    let a: number;
+    let b: number;
+    if (kind === 'oklch') {
+      const C = Math.max(0, parseNumToken(okMatch[3], 0.4));
+      const hRad = parseAngleRad(okMatch[4]);
+      a = C * Math.cos(hRad);
+      b = C * Math.sin(hRad);
+    } else {
+      a = parseNumToken(okMatch[3], 0.4);
+      b = parseNumToken(okMatch[4], 0.4);
+    }
+    if (![L, a, b, alpha].every(Number.isFinite) || alpha <= 0.05) return null;
+    const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+    const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+    const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+    const l = l_ * l_ * l_;
+    const m = m_ * m_ * m_;
+    const s = s_ * s_ * s_;
+    const r = Math.max(0, Math.min(1, +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s));
+    const g = Math.max(0, Math.min(1, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s));
+    const bl = Math.max(0, Math.min(1, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s));
+    return { lum: linearSrgbLum(r, g, bl), alpha };
+  }
+
+  // lab(L a b [/ alpha]) / lch(L C H [/ alpha])
+  const cieMatch = trimmed.match(/^(lab|lch)\(\s*([^\s/]+)\s+([^\s/]+)\s+([^\s/]+)(?:\s*\/\s*([^\s)]+))?\s*\)$/);
+  if (cieMatch) {
+    const lStar = Math.max(0, Math.min(100, parseNumToken(cieMatch[2], 100)));
+    const alpha = parseAlphaToken(cieMatch[5]);
+    if (!Number.isFinite(lStar) || !Number.isFinite(alpha) || alpha <= 0.05) return null;
+    const y = lStar > 8 ? ((lStar + 16) / 116) ** 3 : lStar / 903.296296;
+    return { lum: Math.max(0, Math.min(1, y)), alpha };
+  }
+
+  // hsl(...) / hsla(...)
+  const hslMatch = trimmed.match(/^hsla?\(\s*([^\s,/]+)[,\s]+([^\s,/]+)[,\s]+([^\s,/]+)(?:\s*[,/]\s*([^\s)]+))?\s*\)$/);
+  if (hslMatch) {
+    const hDeg = ((parseAngleRad(hslMatch[1]) * 180) / Math.PI) % 360;
+    const h = hDeg < 0 ? hDeg + 360 : hDeg;
+    const sat = Math.max(0, Math.min(1, parseNumToken(hslMatch[2], 1)));
+    const lig = Math.max(0, Math.min(1, parseNumToken(hslMatch[3], 1)));
+    const alpha = parseAlphaToken(hslMatch[4]);
+    if (![h, sat, lig, alpha].every(Number.isFinite) || alpha <= 0.05) return null;
+    const c = (1 - Math.abs(2 * lig - 1)) * sat;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = lig - c / 2;
+    let r = 0,
+      g = 0,
+      b = 0;
+    if (h < 60) [r, g, b] = [c, x, 0];
+    else if (h < 120) [r, g, b] = [x, c, 0];
+    else if (h < 180) [r, g, b] = [0, c, x];
+    else if (h < 240) [r, g, b] = [0, x, c];
+    else if (h < 300) [r, g, b] = [x, 0, c];
+    else [r, g, b] = [c, 0, x];
+    return {
+      lum: linearSrgbLum(srgbChannelToLinear(r + m), srgbChannelToLinear(g + m), srgbChannelToLinear(b + m)),
+      alpha
+    };
+  }
+
+  return null;
+}
+
+function sortedPercentile(values: number[], p: number): number {
+  const idx = Math.max(0, Math.min(values.length - 1, Math.floor((values.length - 1) * p)));
+  return values[idx];
 }
 
 export function detectCapsuleAdaptMode(
@@ -1282,11 +1489,14 @@ export function detectCapsuleAdaptMode(
   let svgCount = 0;
   let vectorOrDiagramCount = 0;
   const fgLums: number[] = [];
+  const textLums: number[] = [];
   let opaqueRootBgLum: number | null = null;
   let hasLargeLightBg = false;
+  let hasLargeDarkBg = false;
 
   const rootRect = rootEl.getBoundingClientRect();
   const rootArea = Math.max(1, rootRect.width * rootRect.height);
+  const svgAreas = new WeakMap<Element, number>();
 
   const stack: Element[] = [rootEl];
   let visited = 0;
@@ -1299,7 +1509,11 @@ export function detectCapsuleAdaptMode(
     visited += 1;
 
     if (tag === 'img' || tag === 'picture') imgCount += 1;
-    if (tag === 'svg') svgCount += 1;
+    if (tag === 'svg') {
+      svgCount += 1;
+      const sr = el.getBoundingClientRect();
+      svgAreas.set(el, Math.max(1, sr.width * sr.height));
+    }
     if (
       tag === 'path' ||
       tag === 'rect' ||
@@ -1317,28 +1531,39 @@ export function detectCapsuleAdaptMode(
       continue;
     }
 
-    const bg = parseRgbColor(cs.backgroundColor);
-    if (bg && bg[3] >= 0.7) {
-      const lum = relativeLuminance(bg[0], bg[1], bg[2]);
-      if (el === rootEl) opaqueRootBgLum = lum;
+    const bg = parseColorLuminance(cs.backgroundColor);
+    if (bg && bg.alpha >= 0.7) {
+      if (el === rootEl) opaqueRootBgLum = bg.lum;
       const r = el.getBoundingClientRect();
-      if (r.width * r.height >= rootArea * 0.45 && lum > 0.65) {
-        hasLargeLightBg = true;
+      if (r.width * r.height >= rootArea * 0.4) {
+        if (bg.lum > 0.65) hasLargeLightBg = true;
+        else if (bg.lum <= 0.28) hasLargeDarkBg = true;
       }
     }
 
-    // Collect foreground ink/stroke/fill luminances.
+    // Collect foreground ink/stroke/fill luminances strictly from actual paintable elements
+    // (never unpainted <svg>/<g> browser-default black fills or text halo strokes).
     if (el.namespaceURI === SVG_NS) {
-      const stroke = parseRgbColor(cs.stroke);
-      if (stroke) fgLums.push(relativeLuminance(stroke[0], stroke[1], stroke[2]));
-      const fill = parseRgbColor(cs.fill);
-      if (fill) {
-        const lum = relativeLuminance(fill[0], fill[1], fill[2]);
-        const r = el.getBoundingClientRect();
-        if (tag === 'rect' && r.width * r.height >= rootArea * 0.55 && lum > 0.68) {
-          hasLargeLightBg = true;
-        } else {
-          fgLums.push(lum);
+      if (SVG_PAINTABLE_TAGS.has(el.localName)) {
+        const isTextNode = tag === 'text' || tag === 'tspan' || tag === 'textpath';
+        if (!isTextNode) {
+          const stroke = parseColorLuminance(cs.stroke);
+          if (stroke) fgLums.push(stroke.lum);
+        }
+        const fill = parseColorLuminance(cs.fill);
+        if (fill) {
+          const r = el.getBoundingClientRect();
+          const ownerSvg = (el as SVGElement).ownerSVGElement;
+          const refArea = ownerSvg && svgAreas.has(ownerSvg) ? Math.min(rootArea, svgAreas.get(ownerSvg)!) : rootArea;
+          if (tag === 'rect' && r.width * r.height >= refArea * 0.45) {
+            if (fill.lum > 0.65) hasLargeLightBg = true;
+            else if (fill.lum <= 0.28) hasLargeDarkBg = true;
+          } else if (isTextNode) {
+            textLums.push(fill.lum);
+            fgLums.push(fill.lum);
+          } else {
+            fgLums.push(fill.lum);
+          }
         }
       }
     } else {
@@ -1350,8 +1575,11 @@ export function detectCapsuleAdaptMode(
         }
       }
       if (hasDirectText) {
-        const fg = parseRgbColor(cs.color);
-        if (fg) fgLums.push(relativeLuminance(fg[0], fg[1], fg[2]));
+        const fg = parseColorLuminance(cs.color);
+        if (fg) {
+          textLums.push(fg.lum);
+          fgLums.push(fg.lum);
+        }
       }
     }
 
@@ -1366,25 +1594,47 @@ export function detectCapsuleAdaptMode(
   }
 
   fgLums.sort((a, b) => a - b);
-  const medianFgLum = fgLums.length > 0 ? fgLums[Math.floor(fgLums.length / 2)] : null;
+  textLums.sort((a, b) => a - b);
+  const maxFgLum = fgLums.length > 0 ? fgLums[fgLums.length - 1] : null;
+  const maxTextLum = textLums.length > 0 ? textLums[textLums.length - 1] : null;
   const dualNative = bundle.theme_support === 'dual' || capsule.has_dark_css === true;
 
   if (appearance === 'dark') {
-    if (dualNative && !hasLargeLightBg && (medianFgLum === null || medianFgLum >= 0.2)) {
-      return 'none';
-    }
+    // Glaring light canvas/card inside dark mode always adapts cleanly.
     if (hasLargeLightBg || (opaqueRootBgLum !== null && opaqueRootBgLum > 0.65)) {
       return 'invert-dark';
     }
-    if (opaqueRootBgLum === null && medianFgLum !== null && medianFgLum < 0.24) {
-      return 'invert-dark';
+    // Native dark surface painted (e.g. Tailwind v4 / oklch dark container or dark chart rect) stays untouched.
+    if ((opaqueRootBgLum !== null && opaqueRootBgLum <= 0.3) || hasLargeDarkBg) {
+      return 'none';
+    }
+    // Dual-theme transparent capsules (e.g. Hatchery dark charts & sparse grids): trust native dark styling
+    // unless every painted foreground & text sample is invisible dark-on-dark.
+    if (dualNative) {
+      const bestVisible = Math.max(maxTextLum ?? -1, maxFgLum ?? -1);
+      if (bestVisible >= 0 && bestVisible < 0.16) return 'invert-dark';
+      return 'none';
+    }
+    // Light-only transparent diagram: only adapt if inverting genuinely improves contrast on dark canvas.
+    if (opaqueRootBgLum === null) {
+      if (textLums.length > 0 && sortedPercentile(textLums, 0.75) < 0.24) {
+        return 'invert-dark';
+      }
+      if (textLums.length === 0 && fgLums.length > 0 && sortedPercentile(fgLums, 0.85) < 0.24) {
+        return 'invert-dark';
+      }
     }
     return 'none';
   }
 
   // In light themes, rescue transparent dark-only white-ink diagrams onto dark backing.
-  if (opaqueRootBgLum === null && !hasLargeLightBg && medianFgLum !== null && medianFgLum > 0.78) {
-    return 'dark-backdrop';
+  if (opaqueRootBgLum === null && !hasLargeLightBg && !hasLargeDarkBg && fgLums.length > 0) {
+    if (textLums.length > 0 && sortedPercentile(textLums, 0.25) > 0.78) {
+      return 'dark-backdrop';
+    }
+    if (textLums.length === 0 && sortedPercentile(fgLums, 0.25) > 0.78) {
+      return 'dark-backdrop';
+    }
   }
   return 'none';
 }
@@ -1401,21 +1651,30 @@ export function measureCapsuleLayout(
   const safeZoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
   const { mountEl } = skeleton;
 
-  // Measure at unscaled 1:1 width first.
+  // Single-owner layout: always measure unscaled at exact target base width first.
   mountEl.style.transform = '';
-  mountEl.style.width = '100%';
-  mountEl.style.maxWidth = '100%';
+  if (safeZoom > 1) {
+    mountEl.style.width = `${safeContainerW}px`;
+    mountEl.style.maxWidth = 'none';
+  } else {
+    mountEl.style.width = '100%';
+    mountEl.style.maxWidth = '100%';
+  }
 
   const innerRect = innerEl.getBoundingClientRect();
   let minLeft = innerRect.left;
-  let maxRight = Math.max(innerRect.right, innerRect.left + innerEl.scrollWidth);
-  let maxBottom = Math.max(innerRect.bottom, innerRect.top + innerEl.scrollHeight);
+  let maxRight = innerRect.left;
+  let maxBottom = innerRect.top;
+  let hasVisibleBox = false;
 
   if (rootEl) {
     const r = rootEl.getBoundingClientRect();
-    minLeft = Math.min(minLeft, r.left);
-    maxRight = Math.max(maxRight, r.right);
-    maxBottom = Math.max(maxBottom, r.bottom);
+    if (r.width >= 2 && r.height >= 2) {
+      hasVisibleBox = true;
+      minLeft = Math.min(minLeft, r.left);
+      maxRight = Math.max(maxRight, r.right);
+      maxBottom = Math.max(maxBottom, r.bottom);
+    }
 
     // Inspect direct/near descendants to catch full-bleed negative-margin overflow (Trap #4 / #324).
     const stack: Element[] = Array.from(rootEl.children);
@@ -1426,7 +1685,8 @@ export function measureCapsuleLayout(
       if (tag === 'defs' || tag === 'marker' || tag === 'clippath' || tag === 'mask') continue;
       count += 1;
       const cr = child.getBoundingClientRect();
-      if (cr.width > 0 || cr.height > 0) {
+      if (cr.width >= 1 && cr.height >= 1) {
+        hasVisibleBox = true;
         minLeft = Math.min(minLeft, cr.left);
         maxRight = Math.max(maxRight, cr.right);
         maxBottom = Math.max(maxBottom, cr.bottom);
@@ -1439,17 +1699,48 @@ export function measureCapsuleLayout(
     }
   }
 
-  const naturalWidth = Math.max(1, Math.ceil(Math.max(innerEl.scrollWidth, maxRight - Math.min(0, minLeft) - innerRect.left)));
-  const naturalHeight = Math.max(24, Math.ceil(maxBottom - innerRect.top));
-
-  let scale = safeZoom;
-  if (safeZoom === 1 && naturalWidth > safeContainerW + 2) {
-    scale = Math.max(0.25, safeContainerW / naturalWidth);
+  const measuredW = Math.max(innerEl.scrollWidth, maxRight - Math.min(0, minLeft) - innerRect.left);
+  const measuredH = Math.max(innerEl.scrollHeight, maxBottom - innerRect.top);
+  const empty = !rootEl || (!hasVisibleBox && measuredH < 2);
+  if (empty) {
+    return {
+      width: 0,
+      height: 0,
+      naturalWidth: 0,
+      naturalHeight: 0,
+      scale: 1,
+      clipped: false,
+      empty: true
+    };
   }
+
+  const naturalWidth = Math.max(1, Math.ceil(measuredW));
+  const naturalHeight = Math.max(24, Math.ceil(measuredH));
+
+  if (safeZoom > 1) {
+    const unscaledW = Math.max(safeContainerW, naturalWidth);
+    mountEl.style.width = `${unscaledW}px`;
+    mountEl.style.maxWidth = 'none';
+    mountEl.style.transform = `scale(${safeZoom})`;
+    const zoomedW = Math.ceil(unscaledW * safeZoom) + 2;
+    const zoomedH = Math.ceil(naturalHeight * safeZoom) + 2;
+    const clampedHeight = Math.max(32, Math.min(maxHeight, zoomedH));
+    return {
+      width: zoomedW,
+      height: clampedHeight,
+      naturalWidth,
+      naturalHeight,
+      scale: safeZoom,
+      clipped: zoomedH > maxHeight,
+      empty: false
+    };
+  }
+
+  let scale = 1;
   let finalHeight = naturalHeight + 2;
-  if (Math.abs(scale - 1) > 0.005) {
-    const baseW = scale < 1 ? naturalWidth : Math.min(naturalWidth, safeContainerW);
-    mountEl.style.width = `${baseW}px`;
+  if (naturalWidth > safeContainerW + 2) {
+    scale = Math.max(0.25, safeContainerW / naturalWidth);
+    mountEl.style.width = `${naturalWidth}px`;
     mountEl.style.maxWidth = 'none';
     mountEl.style.transform = `scale(${scale})`;
     finalHeight = Math.ceil(naturalHeight * scale) + 2;
@@ -1457,12 +1748,13 @@ export function measureCapsuleLayout(
 
   const clampedHeight = Math.max(32, Math.min(maxHeight, finalHeight));
   return {
-    width: Math.ceil((scale > 1 ? Math.min(naturalWidth, safeContainerW) : naturalWidth) * scale),
+    width: safeContainerW,
     height: clampedHeight,
     naturalWidth,
     naturalHeight,
     scale,
-    clipped: finalHeight > maxHeight
+    clipped: finalHeight > maxHeight,
+    empty: false
   };
 }
 
@@ -1494,20 +1786,21 @@ function lruSet<K, V>(map: Map<K, V>, key: K, val: V, max: number, onEvict?: (k:
   }
 }
 
+const SAFE_BLOB_PATH_RE = /^\/api\/v1\/blobs\/[A-Za-z0-9_-]+$/;
+
 export function isTrustedHubPath(raw?: string): boolean {
   if (!raw) return false;
   const trimmed = raw.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith('/api/v1/blobs/')) return true;
-  if (typeof window !== 'undefined' && isSameHubOrigin(trimmed)) {
-    try {
-      const parsed = new URL(trimmed, window.location.origin);
-      return parsed.pathname.startsWith('/api/v1/blobs/');
-    } catch {
-      return false;
-    }
+  if (!trimmed || trimmed.startsWith('//') || /\.\.|\\|%2e|%2f|%5c/i.test(trimmed)) return false;
+  try {
+    const base = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1';
+    const parsed = new URL(trimmed, base);
+    if (!SAFE_BLOB_PATH_RE.test(parsed.pathname)) return false;
+    if (trimmed.startsWith('/')) return true;
+    return typeof window !== 'undefined' && isSameHubOrigin(trimmed);
+  } catch {
+    return false;
   }
-  return false;
 }
 
 function isTauriOriginRuntime(): boolean {

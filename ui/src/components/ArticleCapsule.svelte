@@ -48,6 +48,7 @@
   let iframeEl = $state<HTMLIFrameElement>();
   let visible = $state(false);
   let ready = $state(false);
+  let emptyRender = $state(false);
   let measuredHeight = $state(0);
   let measuredWidth = $state(0);
   let appAppearance = $state<CapsuleAppearance>(resolveAppAppearance());
@@ -75,6 +76,7 @@
   let rafId = 0;
   let mountGeneration = 0;
   let lastHydratedKey = '';
+  let fitBaseWidth = 0;
   let consecutiveMeasures = 0;
   let lastMeasureAt = 0;
   let hostObserver: ResizeObserver | null = null;
@@ -99,17 +101,35 @@
       }
       lastMeasureAt = now;
 
-      const baseZoomW = Math.min(760, Math.max(320, stageEl.parentElement?.clientWidth ? stageEl.parentElement.clientWidth - 32 : 680));
-      const frameW = zoomMode && zoomScale > 1
-        ? baseZoomW
-        : iframeEl?.clientWidth || (zoomMode ? stageEl.clientWidth : Math.max(120, stageEl.clientWidth - 28));
-      const measured = measureCapsuleLayout(skeleton, innerEl, rootEl, frameW || 620, maxHeight, zoomMode ? zoomScale : 1);
+      let layoutW: number;
+      if (zoomMode && zoomScale > 1) {
+        if (fitBaseWidth <= 0) {
+          fitBaseWidth = Math.min(820, Math.max(240, iframeEl?.clientWidth || stageEl.clientWidth || 620));
+        }
+        layoutW = fitBaseWidth;
+      } else {
+        const rawW = iframeEl?.clientWidth || (zoomMode ? stageEl.clientWidth : Math.max(120, stageEl.clientWidth - 28));
+        layoutW = rawW || 620;
+        if (zoomMode) fitBaseWidth = Math.min(820, Math.max(240, layoutW));
+      }
+
+      const measured = measureCapsuleLayout(skeleton, innerEl, rootEl, layoutW, maxHeight, zoomMode ? zoomScale : 1);
+      if (measured.empty) {
+        emptyRender = true;
+        measuredHeight = 0;
+        measuredWidth = 0;
+        onError?.();
+        return;
+      }
+      emptyRender = false;
       if (Math.abs(measured.height - measuredHeight) >= 1) {
         measuredHeight = measured.height;
       }
-      if (zoomMode && zoomScale > 1 && Math.abs(measured.width - measuredWidth) >= 1) {
-        measuredWidth = measured.width;
-      } else if (!zoomMode || zoomScale <= 1) {
+      if (zoomMode && zoomScale > 1) {
+        if (Math.abs(measured.width - measuredWidth) >= 1) {
+          measuredWidth = measured.width;
+        }
+      } else if (measuredWidth !== 0) {
         measuredWidth = 0;
       }
     });
@@ -246,7 +266,10 @@
   $effect(() => {
     void effectiveAppearance;
     void themeOverride;
-    void zoomScale;
+    const scale = zoomScale;
+    if (!zoomMode || scale <= 1) {
+      measuredWidth = 0;
+    }
     if (skeleton && ready) {
       syncThemeAndContrast();
     }
@@ -261,6 +284,7 @@
   });
 </script>
 
+{#if !emptyRender}
 <div
   bind:this={stageEl}
   class="capsule-shell"
@@ -271,6 +295,7 @@
   data-capsule-kind={capsule.kind || 'diagram'}
   data-capsule-adapt={adaptMode}
   data-search-ignore
+  style:width={zoomMode && zoomScale > 1 && measuredWidth > 0 ? `${measuredWidth}px` : undefined}
 >
   {#if visible}
     <iframe
@@ -307,6 +332,7 @@
     </button>
   {/if}
 </div>
+{/if}
 
 <style>
   .capsule-shell {
@@ -332,6 +358,7 @@
     border: 0;
     padding: 0;
     border-radius: 0;
+    max-width: none;
     overflow: visible;
   }
   .capsule-frame {

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { resolveAssetUrl } from '../lib/api';
   import { isMeaningfulFigureCaption, mediaNeedsMat } from '../lib/article';
-  import { resolveAppAppearance, type CapsuleThemeOverride } from '../lib/articleCapsule';
+  import type { CapsuleThemeOverride } from '../lib/articleCapsule';
   import { safeExternalLink } from '../lib/externalLink';
   import { escape, showDialog } from '../lib/focus';
   import type { ArticleVisualBundle, ArticleVisualCapsule, LinkMedia } from '../lib/types';
@@ -44,15 +44,7 @@
     matOverride ?? recommendedMat
   );
   const showingNonRecommendedDarkMat = $derived(!isCapsule && recommendedMat === 'light' && activeMat === 'dark');
-  const capsuleStageMat = $derived<'light' | 'dark' | 'none'>(
-    capsuleTheme === 'auto'
-      ? 'none'
-      : capsuleTheme === 'dark'
-        ? 'dark'
-        : resolveAppAppearance() === 'dark'
-          ? 'light'
-          : 'none'
-  );
+  const capsuleStageSurface = $derived<CapsuleThemeOverride>(capsuleTheme);
 
   $effect(() => {
     void media;
@@ -152,11 +144,12 @@
             href={safeSource}
             target="_blank"
             rel="noopener noreferrer"
-            class="action-btn"
+            class="action-btn source-btn"
+            aria-label="Open original image source"
             title="Open original image source"
           >
             <Icon name="external-link" size={12} />
-            <span>Source</span>
+            <span class="action-label-desktop">Source</span>
           </a>
         {/if}
         <button
@@ -192,9 +185,10 @@
       {#if capsuleView}
         <div
           class="capsule-stage-frame"
-          class:has-mat={capsuleStageMat === 'light'}
-          class:has-dark-mat={capsuleStageMat === 'dark'}
+          class:surface-light={capsuleStageSurface === 'light'}
+          class:surface-dark={capsuleStageSurface === 'dark'}
           class:actual={actualSize}
+          data-capsule-stage-surface={capsuleStageSurface}
         >
           <ArticleCapsule
             bundle={capsuleView.bundle}
@@ -256,23 +250,29 @@
     flex-direction: column;
     max-width: min(1180px, 94vw);
     max-height: 92vh;
-    min-width: min(360px, 90vw);
+    min-width: min(300px, 90vw);
+    width: 100%;
+    box-sizing: border-box;
   }
   header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    height: 44px;
-    padding: 0 12px 0 16px;
+    gap: 8px 10px;
+    flex-wrap: wrap;
+    min-height: 44px;
+    padding: 6px 10px 6px 14px;
     border-bottom: 1px solid var(--border-hairline);
     flex: none;
+    min-width: 0;
+    box-sizing: border-box;
   }
   .title-group {
     display: flex;
     align-items: baseline;
     gap: 8px;
     min-width: 0;
+    flex: 1 1 120px;
   }
   .title {
     font-size: 13px;
@@ -290,8 +290,12 @@
   .actions {
     display: flex;
     align-items: center;
-    gap: 6px;
-    flex: none;
+    gap: 5px;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-left: auto;
+    max-width: 100%;
   }
   .action-btn {
     display: inline-flex;
@@ -450,6 +454,7 @@
     width: min(860px, calc(94vw - 64px));
     max-width: 100%;
     padding: 16px;
+    box-sizing: border-box;
     border-radius: var(--radius-card);
     border: 1px solid var(--border-subtle);
     background: transparent;
@@ -459,10 +464,41 @@
     min-width: min(860px, calc(94vw - 64px));
     max-width: none;
   }
-  .capsule-stage-frame.has-mat {
-    background: var(--figure-mat);
+  .capsule-stage-frame.surface-light {
+    background: var(--media-light);
+    color-scheme: light;
   }
-  .capsule-stage-frame.has-dark-mat {
+  .capsule-stage-frame.surface-dark {
     background: var(--bg-media);
+    color-scheme: dark;
+  }
+  @media (max-width: 480px) {
+    header {
+      padding: 6px 8px 6px 10px;
+      gap: 6px;
+    }
+    .stage {
+      padding: 10px;
+    }
+    .capsule-stage-frame {
+      padding: 10px;
+    }
+    .dims,
+    .action-label-desktop {
+      display: none;
+    }
+    .action-btn {
+      padding: 0 7px;
+      font-size: 11.5px;
+    }
+    .source-btn {
+      width: 26px;
+      padding: 0;
+      justify-content: center;
+    }
+    .theme-segmented button {
+      padding: 0 5px;
+      font-size: 11px;
+    }
   }
 </style>

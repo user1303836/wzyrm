@@ -1,4 +1,5 @@
 import { fencedLineMask, parseInline, parseMarkdown, type Block, type Inline } from './markdown.ts';
+import { quoteOffsets } from './quoteRange.ts';
 import type { ArticleOmission, ArticleOmissionKind, LinkEmbed, LinkMedia } from './types';
 
 type Archive = Partial<LinkEmbed>;
@@ -273,10 +274,20 @@ export interface ReaderMatchBannerState {
   toggleLabel: 'Show saved text that matched' | 'Show formatted Markdown' | null;
 }
 
+export function quoteExistsInSavedText(
+  savedText?: string | null,
+  quote?: string,
+  preferredOffset?: number
+): boolean {
+  if (!savedText || !quote?.trim()) return false;
+  return quoteOffsets(savedText, quote, preferredOffset) !== null;
+}
+
 export function resolveReaderMatchBanner(opts: {
   hasHighlightQuery: boolean;
   hasQuote: boolean;
   quoteMissing?: boolean;
+  quoteInSavedText?: boolean;
   viewingSavedText: boolean;
   matchStatus: ReaderMatchStatus;
   savedTextStatus: 'verified' | 'missing' | 'ambiguous';
@@ -284,7 +295,23 @@ export function resolveReaderMatchBanner(opts: {
 }): ReaderMatchBannerState {
   if (opts.hasQuote) {
     if (!opts.quoteMissing) {
+      if (opts.viewingSavedText) {
+        return {
+          visible: true,
+          dataStatus: 'saved-text',
+          message: 'Showing saved plain text for this highlight.',
+          toggleLabel: opts.canToggleSavedText ? 'Show formatted Markdown' : null
+        };
+      }
       return { visible: false, dataStatus: null, message: '', toggleLabel: null };
+    }
+    if (!opts.viewingSavedText && opts.canToggleSavedText && opts.quoteInSavedText) {
+      return {
+        visible: true,
+        dataStatus: 'missing',
+        message: 'Saved highlight is shown in saved plain text.',
+        toggleLabel: 'Show saved text that matched'
+      };
     }
     return {
       visible: true,

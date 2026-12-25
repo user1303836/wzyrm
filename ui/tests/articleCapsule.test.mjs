@@ -7,8 +7,10 @@ import {
   CAPSULE_CSP,
   CAPSULE_SRCDOC,
   capsuleAdaptCSS,
+  capsuleBaseCSS,
   isSafeCapsuleId,
   isTrustedHubPath,
+  parseColorLuminance,
   rewritePrefersColorSchemeMedia,
   sanitizeCapsuleCSS,
   sanitizeInlineStyleValue,
@@ -20,7 +22,9 @@ import {
   articleOmissions,
   capsuleIdFromUrl,
   cleanExternalFigureUrl,
-  isInlineFigureUrl
+  isInlineFigureUrl,
+  quoteExistsInSavedText,
+  resolveReaderMatchBanner
 } from '../src/lib/article.ts';
 import { articleContentRevision } from '../src/lib/articleMediaController.ts';
 
@@ -72,6 +76,8 @@ test('CSS and inline-style sanitizers strip exfiltration, imports, fonts, and ne
   assert.equal(clean.includes('</style'), false);
   assert.equal(/position\s*:\s*fixed/i.test(clean), false);
   assert.equal(/\b(?:dvh|svh|lvh|vh)\b/i.test(clean), false);
+  assert.equal(clean.includes('min-height: 0;'), true, 'min-height: 100dvh must collapse to 0, not 600px void');
+  assert.equal(clean.includes('height: auto;'), true, 'height: 50vh must collapse to auto');
   assert.equal(clean.includes('color-mix(in srgb, var(--ink) 14%, var(--bg))'), true);
   assert.equal(clean.includes('url(#_R_5mb_)'), true);
 
@@ -82,6 +88,7 @@ test('CSS and inline-style sanitizers strip exfiltration, imports, fonts, and ne
   assert.equal(inlineClean.includes('evil.example'), false);
   assert.equal(/position\s*:\s*fixed/i.test(inlineClean), false);
   assert.equal(/\bvh\b/i.test(inlineClean), false);
+  assert.equal(inlineClean.includes('min-height: 0'), true);
   assert.equal(inlineClean.includes('url(#grad-1)'), true);
 });
 
@@ -144,23 +151,118 @@ test('DOM clobbering ID guard and trusted hub path validator reject dangerous va
   }
 
   assert.equal(isTrustedHubPath('/api/v1/blobs/deadbeef'), true);
+  assert.equal(isTrustedHubPath('/api/v1/blobs/../../items'), false);
+  assert.equal(isTrustedHubPath('/api/v1/blobs/%2e%2e/items'), false);
+  assert.equal(isTrustedHubPath('//evil.example/api/v1/blobs/deadbeef'), false);
   assert.equal(isTrustedHubPath('https://evil.example/api/v1/blobs/deadbeef'), false);
   assert.equal(isTrustedHubPath('javascript:alert(1)'), false);
   assert.equal(isTrustedHubPath('data:text/html,<script>alert(1)</script>'), false);
   assert.equal(isTrustedHubPath('/api/v1/items'), false);
 });
 
-test('capsule adapt CSS neutralizes full-bleed negative margins and scrollbar-gutter', () => {
+test('parseColorLuminance supports CSS Color 4 oklch, oklab, color(srgb/display-p3), lab, lch, hsl & rgb', () => {
+  const darkOklch = parseColorLuminance('oklch(0.17 0.01 250)');
+  assert.ok(darkOklch && darkOklch.lum < 0.02 && darkOklch.alpha === 1);
+
+  const lightOklch = parseColorLuminance('oklch(0.90 0.01 250)');
+  assert.ok(lightOklch && lightOklch.lum > 0.65);
+
+  const hitOklch = parseColorLuminance('oklch(0.74 0.16 260)');
+  assert.ok(hitOklch && hitOklch.lum > 0.3 && hitOklch.lum < 0.65);
+
+  const darkSrgb = parseColorLuminance('color(srgb 0.172 0.171 0.164)');
+  assert.ok(darkSrgb && darkSrgb.lum < 0.05);
+
+  const lightSrgb = parseColorLuminance('color(srgb 0.873 0.869 0.86)');
+  assert.ok(lightSrgb && lightSrgb.lum > 0.65);
+
+  const p3White = parseColorLuminance('color(display-p3 1 1 1)');
+  assert.ok(p3White && p3White.lum > 0.98);
+
+  const oklabDark = parseColorLuminance('oklab(20% 0.01 -0.02)');
+  assert.ok(oklabDark && oklabDark.lum < 0.03);
+
+  const labLight = parseColorLuminance('lab(88 0 0)');
+  assert.ok(labLight && labLight.lum > 0.68);
+
+  const hslDark = parseColorLuminance('hsl(220 20% 10%)');
+  assert.ok(hslDark && hslDark.lum < 0.04);
+
+  assert.equal(parseColorLuminance('rgba(255, 255, 255, 0)'), null);
+  assert.equal(parseColorLuminance('oklch(0.9 0.01 250 / 0)'), null);
+  assert.equal(parseColorLuminance('transparent'), null);
+});
+
+test('capsule base & adapt CSS ensure readable inert links, single-owner zoom width, and full-bleed reset', () => {
+  const baseDark = capsuleBaseCSS('dark');
+  assert.equal(baseDark.includes('color: CanvasText;'), true);
+  assert.equal(baseDark.includes('a:not([href])'), true);
+
   const darkAdapt = capsuleAdaptCSS('dark', 'none');
   assert.equal(darkAdapt.includes('scrollbar-gutter: auto !important;'), true);
   assert.equal(darkAdapt.includes('margin-inline: auto !important;'), true);
   assert.equal(darkAdapt.includes('margin-block: 0 !important;'), true);
   assert.equal(darkAdapt.includes('display: flow-root !important;'), true);
+  assert.equal(darkAdapt.includes('min-height: 0 !important;'), true);
+  // #wzyrm-mount must NOT force width: 100% !important so zoom scaling has a single owner.
+  const mountRule = darkAdapt.slice(darkAdapt.indexOf('#wzyrm-mount {'), darkAdapt.indexOf('[data-wzyrm-ancestor'));
+  assert.equal(mountRule.includes('width: 100% !important'), false);
   assert.equal(darkAdapt.includes('filter: invert'), false);
 
   const invertAdapt = capsuleAdaptCSS('dark', 'invert-dark');
   assert.equal(invertAdapt.includes('filter: invert(0.9) hue-rotate(180deg);'), true);
   assert.equal(invertAdapt.includes('filter: invert(1) hue-rotate(180deg);'), true);
+});
+
+test('Reader saved-quote fallback locates figure-text highlights in saved plain text both initially and after refresh', () => {
+  const savedText = 'Intro paragraph.\n\nA blue ink thread weaves through two interlocking lobes and curls back underneath.\n\nBody continues.';
+  assert.equal(quoteExistsInSavedText(savedText, 'weaves through two interlocking lobes', 138), true);
+  assert.equal(quoteExistsInSavedText(savedText, 'weaves through two interlocking lobes', 0), true);
+  assert.equal(quoteExistsInSavedText(savedText, 'nonexistent removed sentence', 20), false);
+
+  // When reopened in saved plain text, banner explains view and allows switching back to formatted Markdown.
+  const inSaved = resolveReaderMatchBanner({
+    hasHighlightQuery: false,
+    hasQuote: true,
+    quoteMissing: false,
+    quoteInSavedText: true,
+    viewingSavedText: true,
+    matchStatus: 'idle',
+    savedTextStatus: 'missing',
+    canToggleSavedText: true
+  });
+  assert.equal(inSaved.visible, true);
+  assert.equal(inSaved.dataStatus, 'saved-text');
+  assert.equal(inSaved.toggleLabel, 'Show formatted Markdown');
+
+  // If user manually switches back to Markdown where figure quote isn't shown, offer saved-text toggle instead of claiming removed.
+  const toggledBack = resolveReaderMatchBanner({
+    hasHighlightQuery: false,
+    hasQuote: true,
+    quoteMissing: true,
+    quoteInSavedText: true,
+    viewingSavedText: false,
+    matchStatus: 'idle',
+    savedTextStatus: 'missing',
+    canToggleSavedText: true
+  });
+  assert.equal(toggledBack.visible, true);
+  assert.equal(toggledBack.toggleLabel, 'Show saved text that matched');
+
+  // When genuinely removed from both Markdown and saved text, report missing with no toggle.
+  const trulyGone = resolveReaderMatchBanner({
+    hasHighlightQuery: false,
+    hasQuote: true,
+    quoteMissing: true,
+    quoteInSavedText: false,
+    viewingSavedText: false,
+    matchStatus: 'idle',
+    savedTextStatus: 'missing',
+    canToggleSavedText: true
+  });
+  assert.equal(trulyGone.visible, true);
+  assert.equal(trulyGone.dataStatus, 'missing');
+  assert.equal(trulyGone.toggleLabel, null);
 });
 
 test('article.ts and articleMediaController reconcile #wzyrm-capsule-* slots and bundle/style revisions', () => {
@@ -237,12 +339,25 @@ test('ArticleCapsule, ReaderModal, ItemCard, FigureZoomModal & App.svelte obey l
   assert.equal(itemCardSrc.includes('visualBundleUrl={lk.visual_bundle_url}'), true);
   assert.equal(itemCardSrc.includes('onRefreshArticle='), true);
 
-  // Zoom modal exposes Auto/Light/Dark toggle for capsules while preserving legacy mat hint.
+  // Zoom modal exposes Auto/Light/Dark toggle with pure light/dark surface tokens while preserving legacy mat hint.
   assert.equal(zoomSrc.includes('data-capsule-theme-toggle'), true);
+  assert.equal(zoomSrc.includes('data-capsule-stage-surface'), true);
+  assert.equal(zoomSrc.includes('var(--media-light)'), true);
+  assert.equal(zoomSrc.includes('var(--bg-media)'), true);
   assert.equal(zoomSrc.includes('data-figure-mat-hint'), true);
 
-  // RichText integrates ArticleCapsule.
+  // RichText integrates ArticleCapsule and wraps long inline <code> tokens without overflowing narrow viewports.
   assert.equal(richSrc.includes('<ArticleCapsule'), true);
+  assert.match(richSrc, /code\s*\{[^}]*overflow-wrap:\s*anywhere;/);
+
+  // ReaderModal keeps Refresh labeled and Close reachable on narrow mobile viewports (hides secondary copy/source labels below sm:).
+  assert.equal(readerSrc.includes('<span class="hidden sm:inline">{representation?.copyLabel'), true);
+  assert.equal(readerSrc.includes('<span class="hidden sm:inline">Source</span>'), true);
+  assert.equal(readerSrc.includes('aria-label="Close reader"'), true);
+
+  // FigureZoomModal wraps/compacts toolbar actions cleanly on narrow mobile viewports.
+  assert.match(zoomSrc, /@media\s*\(max-width:\s*480px\)/);
+  assert.equal(zoomSrc.includes('action-label-desktop'), true);
 
   // App.svelte strict LOC guardrail (<= 8221).
   const appLines = readFileSync(resolve(root, 'src/App.svelte'), 'utf8').split('\n').length - 1;

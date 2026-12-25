@@ -756,7 +756,8 @@
   u { text-underline-offset: 2px; }
   a, .link, .channel { color: var(--accent); }
   a:hover { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 2px; }
-  code { font: 400 .91em/1.4 var(--font-mono); }
+  code { font: 400 .91em/1.4 var(--font-mono); overflow-wrap: anywhere; word-break: break-word; }
+  [data-article-body] code { -webkit-box-decoration-break: slice; box-decoration-break: slice; }
   .mention {
     font: 400 min(12px, .94em)/1.4 var(--font-mono);
     letter-spacing: normal;
