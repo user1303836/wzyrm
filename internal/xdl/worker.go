@@ -737,33 +737,38 @@ func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.
 	}
 	quoteErrs := make(map[string]error)
 	if link.Platform == "x" && ytdlpBin != "" {
-		var quoteURLs []string
+		var quotes []MediaLink
 		seenQuotes := make(map[string]bool)
 		for _, f := range files {
-			if !f.isVideo() || !f.fromQuote || f.fromArticle || f.sourceURL == "" || f.sourceURL == link.CanonicalURL || seenQuotes[f.sourceURL] {
+			if !f.isVideo() || !f.fromQuote || f.fromArticle || f.sourceURL == "" {
 				continue
 			}
-			seenQuotes[f.sourceURL] = true
-			quoteURLs = append(quoteURLs, f.sourceURL)
+			qLink, ok := ParseMediaURL(f.sourceURL)
+			if !ok || qLink.Platform != "x" || qLink.ItemID == "" || qLink.ItemID == link.ItemID || seenQuotes[qLink.ItemID] {
+				continue
+			}
+			seenQuotes[qLink.ItemID] = true
+			quotes = append(quotes, qLink)
 		}
-		for _, qURL := range quoteURLs {
+		for _, qLink := range quotes {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			qLink, ok := ParseMediaURL(qURL)
-			if !ok {
-				continue
-			}
-			qDownloaded, qErr := w.downloadWithYtdlp(ctx, ytdlpBin, item, qLink, existingHashes, maxBytes)
+			qDownloaded, qErr := w.downloadWithYtdlpOpts(ctx, ytdlpBin, item, qLink, existingHashes, maxBytes, false)
 			if qDownloaded > 0 {
+				qID := qLink.ItemID
 				files = slices.DeleteFunc(files, func(it fxMediaItem) bool {
-					return it.isVideo() && it.fromQuote && !it.fromArticle && it.sourceURL == qURL
+					if !it.isVideo() || !it.fromQuote || it.fromArticle {
+						return false
+					}
+					parsed, ok := ParseMediaURL(it.sourceURL)
+					return ok && parsed.Platform == "x" && parsed.ItemID == qID
 				})
 				if qErr != nil && downloadErr == nil {
 					downloadErr = qErr
 				}
 			} else if qErr != nil {
-				quoteErrs[qURL] = qErr
+				quoteErrs[qLink.ItemID] = qErr
 			}
 		}
 	}
@@ -773,8 +778,10 @@ func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.
 		}
 		if file.requiresYtdlp() {
 			errForFile := ytErr
-			if file.fromQuote && quoteErrs[file.sourceURL] != nil {
-				errForFile = quoteErrs[file.sourceURL]
+			if file.fromQuote {
+				if qLink, ok := ParseMediaURL(file.sourceURL); ok && qLink.Platform == "x" && quoteErrs[qLink.ItemID] != nil {
+					errForFile = quoteErrs[qLink.ItemID]
+				}
 			}
 			switch {
 			case ytdlpBin == "" && setupErr != nil:
@@ -808,6 +815,10 @@ func trimErrMsg(s string, max int) string {
 }
 
 func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) (int, error) {
+	return w.downloadWithYtdlpOpts(ctx, ytdlpBin, item, link, existingHashes, maxBytes, true)
+}
+
+func (w *Worker) downloadWithYtdlpOpts(ctx context.Context, ytdlpBin string, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64, enrichLink bool) (int, error) {
 	tmpDir, err := os.MkdirTemp(w.store.TempDir, "xdl-*")
 	if err != nil {
 		return 0, err
@@ -838,8 +849,10 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 	}
 	sort.Strings(names)
 
-	if info := readYtdlpInfoJSON(tmpDir, names); info != nil {
-		w.enrichLinkFromInfoJSON(ctx, item.ID, link, info)
+	if enrichLink {
+		if info := readYtdlpInfoJSON(tmpDir, names); info != nil {
+			w.enrichLinkFromInfoJSON(ctx, item.ID, link, info)
+		}
 	}
 
 	if runErr != nil {
@@ -1959,7 +1972,14 @@ func collectFxMedia(t *fxTweet) []fxMediaItem {
 
 	registerURLs := func(idx int, urls ...string) {
 		for _, u := range urls {
-			if u != "" {
+			if u = strings.TrimSpace(u); u != "" {
+				idxByURL[u] = idx
+			}
+		}
+	}
+	registerVariants := func(idx int, variants []fxVideoVariant) {
+		for _, v := range variants {
+			if u := strings.TrimSpace(v.URL); u != "" {
 				idxByURL[u] = idx
 			}
 		}
@@ -2003,6 +2023,16 @@ func collectFxMedia(t *fxTweet) []fxMediaItem {
 				}
 			}
 		}
+		if existingIdx < 0 {
+			for _, v := range m.Variants {
+				if u := strings.TrimSpace(v.URL); u != "" {
+					if idx, ok := idxByURL[u]; ok {
+						existingIdx = idx
+						break
+					}
+				}
+			}
+		}
 
 		if existingIdx >= 0 {
 			if out[existingIdx].isVideo() && m.isVideo() && (len(m.Variants) > 0 || len(m.candidateURLs) > 0 || m.hasHLS) {
@@ -2042,6 +2072,7 @@ func collectFxMedia(t *fxTweet) []fxMediaItem {
 				}
 				registerURLs(existingIdx, origURL, m.URL)
 				registerURLs(existingIdx, out[existingIdx].candidateURLs...)
+				registerVariants(existingIdx, out[existingIdx].Variants)
 			}
 			return
 		}
@@ -2058,6 +2089,7 @@ func collectFxMedia(t *fxTweet) []fxMediaItem {
 		out = append(out, m)
 		registerURLs(idx, origURL, m.URL)
 		registerURLs(idx, m.candidateURLs...)
+		registerVariants(idx, m.Variants)
 	}
 
 	var player, playerFromQuote bool

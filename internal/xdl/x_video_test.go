@@ -474,6 +474,34 @@ func TestRankFxVideoVariantsAndFallbackStepDown(t *testing.T) {
 		}
 	})
 
+	t.Run("media.all m3u8 deduplicates against media.videos mp4 sharing m3u8 in variants", func(t *testing.T) {
+		var tweet fxTweet
+		if err := json.Unmarshal([]byte(`{
+			"id": "1900000000000000203",
+			"author": {"screen_name": "alice"},
+			"media": {
+				"all": [{"type":"video","url":"https://cdn.test/pl/master.m3u8","format":"m3u8"}],
+				"videos": [{
+					"type":"video",
+					"url":"https://cdn.test/vid/2160x3840/4k.mp4",
+					"variants":[
+						{"content_type":"application/x-mpegURL","url":"https://cdn.test/pl/master.m3u8"},
+						{"bitrate":25128000,"content_type":"video/mp4","url":"https://cdn.test/vid/2160x3840/4k.mp4"}
+					]
+				}]
+			}
+		}`), &tweet); err != nil {
+			t.Fatal(err)
+		}
+		files := collectFxMedia(&tweet)
+		if len(files) != 1 {
+			t.Fatalf("expected 1 deduplicated video (no duplicate HLS item), got %d: %+v", len(files), files)
+		}
+		if files[0].URL != "https://cdn.test/vid/2160x3840/4k.mp4" || !files[0].hasHLS || files[0].requiresYtdlp() {
+			t.Fatalf("unexpected merged video item: %+v", files[0])
+		}
+	})
+
 	t.Run("direct HTTP fallback tries ranked candidates and steps down cleanly on errDownloadLimit", func(t *testing.T) {
 		ctx := context.Background()
 		w, database, _, _ := newTestWorkerEnv(t)
@@ -751,6 +779,108 @@ func TestXQuotedAndArticleVideoPreservation(t *testing.T) {
 		item, _ := processPost(t, w, xPost, "ok")
 		if len(item.Attachments) != 2 {
 			t.Fatalf("expected 2 video attachments (main + article), got %d: %+v", len(item.Attachments), item.Attachments)
+		}
+	})
+
+	t.Run("quoted tweet yt-dlp info.json does not clobber main tweet LinkEmbed", func(t *testing.T) {
+		w, _, _, _ := newTestWorkerEnv(t)
+		w.ytdlpPath = "/mock/yt-dlp"
+		w.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host == "api.fxtwitter.com" {
+				body := `{
+					"code": 200,
+					"tweet": {
+						"id": "1900000000000000001",
+						"text": "Short main tweet note",
+						"author": {"name": "Alice", "screen_name": "alice"},
+						"media": {"videos": [{"type":"video","url":"https://cdn.test/main.mp4"}]},
+						"quote": {
+							"id": "1900000000000000099",
+							"text": "Quoted summary",
+							"author": {"name": "Bob", "screen_name": "bob"},
+							"media": {"videos": [{"type":"video","url":"https://cdn.test/quote.mp4"}]}
+						}
+					}
+				}`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}
+			t.Fatalf("unexpected direct HTTP fetch %s", r.URL)
+			return nil, nil
+		})
+
+		longQuoteDesc := strings.Repeat("Quoted tweet verbose info.json description that must never overwrite the main tweet embed. ", 8)
+		w.runYtdlp = func(_ context.Context, _, target, outDir string) error {
+			switch target {
+			case xPost:
+				return os.WriteFile(filepath.Join(outDir, "main_1.mp4"), []byte("main-video-bytes"), 0o644)
+			case "https://x.com/bob/status/1900000000000000099":
+				infoJSON, _ := json.Marshal(map[string]any{
+					"title":       "Bob Quoted Title",
+					"uploader":    "Bob",
+					"description": longQuoteDesc,
+				})
+				if err := os.WriteFile(filepath.Join(outDir, "quote_1.info.json"), infoJSON, 0o644); err != nil {
+					return err
+				}
+				return os.WriteFile(filepath.Join(outDir, "quote_1.mp4"), []byte("quote-video-bytes"), 0o644)
+			default:
+				t.Fatalf("unexpected yt-dlp target %s", target)
+				return nil
+			}
+		}
+
+		item, _ := processPost(t, w, xPost, "ok")
+		if len(item.Attachments) != 2 {
+			t.Fatalf("expected 2 video attachments, got %d", len(item.Attachments))
+		}
+		if len(item.Links) != 1 {
+			t.Fatalf("expected 1 link embed, got %+v", item.Links)
+		}
+		l := item.Links[0]
+		if l.Title != "Alice (@alice)" || l.CanonicalURL != xPost || l.Description != "Short main tweet note" {
+			t.Fatalf("main LinkEmbed was clobbered by quoted info.json: %+v", l)
+		}
+		if strings.Contains(l.ArticleText, "must never overwrite") || strings.Contains(l.ArticleMarkdown, "must never overwrite") {
+			t.Fatalf("main LinkEmbed article text was clobbered by quoted info.json: %+v", l)
+		}
+	})
+
+	t.Run("quoted tweet dedup ignores handle-case/i-status mismatch with main tweet ID", func(t *testing.T) {
+		w, _, _, _ := newTestWorkerEnv(t)
+		w.ytdlpPath = "/mock/yt-dlp"
+		w.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host == "api.fxtwitter.com" {
+				body := `{
+					"code": 200,
+					"tweet": {
+						"id": "1900000000000000001",
+						"author": {"screen_name": "alice"},
+						"media": {"videos": [{"type":"video","url":"https://cdn.test/main.mp4"}]},
+						"quote": {
+							"id": "1900000000000000001",
+							"url": "https://x.com/i/status/1900000000000000001",
+							"media": {"videos": [{"type":"video","url":"https://cdn.test/dup.mp4"}]}
+						}
+					}
+				}`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}
+			return &http.Response{
+				StatusCode: 200,
+				Header:     http.Header{"Content-Type": {"video/mp4"}},
+				Body:       io.NopCloser(strings.NewReader("fallback-dup")),
+			}, nil
+		})
+
+		var ytdlpTargets []string
+		w.runYtdlp = func(_ context.Context, _, target, outDir string) error {
+			ytdlpTargets = append(ytdlpTargets, target)
+			return os.WriteFile(filepath.Join(outDir, "main_1.mp4"), []byte("main-video-bytes"), 0o644)
+		}
+
+		processPost(t, w, xPost, "ok")
+		if !slices.Equal(ytdlpTargets, []string{xPost}) {
+			t.Fatalf("expected yt-dlp to run only once for main tweet ID, got targets=%v", ytdlpTargets)
 		}
 	})
 }
