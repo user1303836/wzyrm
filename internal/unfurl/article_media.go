@@ -293,12 +293,13 @@ func isRejectedImageHeaderCT(raw string) bool {
 }
 
 func (w *Worker) cacheArticleImages(ctx context.Context, articleMD string) []model.LinkMedia {
-	return w.cacheArticleImageURLs(ctx, ExtractMarkdownImageURLs(articleMD, maxArticleImages))
+	out, _ := w.cacheArticleImageURLsWithErr(ctx, ExtractMarkdownImageURLs(articleMD, maxArticleImages))
+	return out
 }
 
-func (w *Worker) cacheArticleImageURLs(ctx context.Context, urls []string) []model.LinkMedia {
+func (w *Worker) cacheArticleImageURLsWithErr(ctx context.Context, urls []string) ([]model.LinkMedia, bool) {
 	if len(urls) == 0 {
-		return nil
+		return nil, false
 	}
 	if len(urls) > maxArticleImages {
 		urls = urls[:maxArticleImages]
@@ -307,6 +308,7 @@ func (w *Worker) cacheArticleImageURLs(ctx context.Context, urls []string) []mod
 	defer cancel()
 
 	results := make([]*model.LinkMedia, len(urls))
+	persistFails := make([]bool, len(urls))
 	sem := make(chan struct{}, articleImageConcurrency)
 	var wg sync.WaitGroup
 	for i, rawURL := range urls {
@@ -318,36 +320,52 @@ func (w *Worker) cacheArticleImageURLs(ctx context.Context, urls []string) []mod
 		go func(idx int, imgURL string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if m, ok := w.cacheArticleImage(budgetCtx, imgURL); ok {
+			if m, ok, persistErr := w.cacheArticleImageWithErr(budgetCtx, imgURL); ok {
 				results[idx] = &m
+			} else if persistErr {
+				persistFails[idx] = true
 			}
 		}(i, rawURL)
 	}
 	wg.Wait()
 
 	var out []model.LinkMedia
-	for _, r := range results {
+	anyPersistErr := false
+	for i, r := range results {
 		if r != nil {
 			out = append(out, *r)
+		} else if persistFails[i] {
+			anyPersistErr = true
 		}
 	}
-	return out
+	return out, anyPersistErr
 }
 
 func (w *Worker) cacheArticleImage(ctx context.Context, rawURL string) (model.LinkMedia, bool) {
+	m, ok, _ := w.cacheArticleImageWithErr(ctx, rawURL)
+	return m, ok
+}
+
+func (w *Worker) cacheArticleImageWithErr(ctx context.Context, rawURL string) (model.LinkMedia, bool, bool) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" || db.IsReservedFigureURL(rawURL) {
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, false
 	}
-	if m, ok := w.cacheArticleImageURL(ctx, rawURL, rawURL); ok {
-		return m, true
+	m, ok, persistErr := w.cacheArticleImageURL(ctx, rawURL, rawURL)
+	if ok {
+		return m, true, false
+	}
+	if persistErr {
+		return model.LinkMedia{}, false, true
 	}
 	if fallback := unwrapNextImageURL(rawURL); fallback != "" && fallback != rawURL {
-		if m, ok := w.cacheArticleImageURL(ctx, fallback, rawURL); ok {
-			return m, true
+		if m, ok, fbPersist := w.cacheArticleImageURL(ctx, fallback, rawURL); ok {
+			return m, true, false
+		} else if fbPersist {
+			return model.LinkMedia{}, false, true
 		}
 	}
-	return model.LinkMedia{}, false
+	return model.LinkMedia{}, false, false
 }
 
 func unwrapNextImageURL(rawURL string) string {
@@ -375,51 +393,51 @@ func unwrapNextImageURL(rawURL string) string {
 	return parsed.String()
 }
 
-func (w *Worker) cacheArticleImageURL(ctx context.Context, fetchURL, keyURL string) (model.LinkMedia, bool) {
+func (w *Worker) cacheArticleImageURL(ctx context.Context, fetchURL, keyURL string) (model.LinkMedia, bool, bool) {
 	u, err := url.Parse(strings.TrimSpace(fetchURL))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, false
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, false
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; wzyrm/1.0; +https://github.com/user1303836/wzyrm)")
 	req.Header.Set("Accept", "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,*/*;q=0.5")
 
 	resp, err := w.client.Do(req)
 	if err != nil {
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, false
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK || strings.TrimSpace(resp.Header.Get("Content-Range")) != "" || resp.ContentLength > maxArticleImageBytes {
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, false
 	}
 	if isRejectedImageHeaderCT(resp.Header.Get("Content-Type")) {
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, false
 	}
 
 	limited := http.MaxBytesReader(nil, resp.Body, maxArticleImageBytes)
 	head := make([]byte, 4096)
 	n, readErr := io.ReadFull(limited, head)
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, false
 	}
 	head = head[:n]
 	mime := detectArticleImageMagic(head)
 	if mime == "" {
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, false
 	}
 
 	maxAllowed := int64(maxArticleImageBytes)
 	if mime == "image/svg+xml" {
 		maxAllowed = maxArticleSVGBytes
 		if resp.ContentLength > maxAllowed {
-			return model.LinkMedia{}, false
+			return model.LinkMedia{}, false, false
 		}
 		var svgBuf bytes.Buffer
 		svgBuf.Write(head)
@@ -427,21 +445,21 @@ func (w *Worker) cacheArticleImageURL(ctx context.Context, fetchURL, keyURL stri
 			rem := maxAllowed - int64(svgBuf.Len())
 			nc, err := io.Copy(&svgBuf, io.LimitReader(limited, rem+1))
 			if err != nil {
-				return model.LinkMedia{}, false
+				return model.LinkMedia{}, false, false
 			}
 			_ = nc
 		}
 		rawSVG := svgBuf.Bytes()
 		if int64(len(rawSVG)) == 0 || int64(len(rawSVG)) > maxAllowed || (resp.ContentLength > 0 && int64(len(rawSVG)) != resp.ContentLength) {
-			return model.LinkMedia{}, false
+			return model.LinkMedia{}, false, false
 		}
 		compiled, err := SanitizeStandaloneSVG(rawSVG, maxArticleSVGBytes)
 		if err != nil || len(compiled.Bytes) == 0 || isTrackingPixel(compiled.Width, compiled.Height) {
-			return model.LinkMedia{}, false
+			return model.LinkMedia{}, false, false
 		}
 		hash, size, err := w.store.Store.Put(ctx, bytes.NewReader(compiled.Bytes))
 		if err != nil || hash == "" {
-			return model.LinkMedia{}, false
+			return model.LinkMedia{}, false, true
 		}
 		return model.LinkMedia{
 			URL:         keyURL,
@@ -452,12 +470,12 @@ func (w *Worker) cacheArticleImageURL(ctx context.Context, fetchURL, keyURL stri
 			Height:      compiled.Height,
 			SizeBytes:   size,
 			Transparent: compiled.Transparent,
-		}, true
+		}, true, false
 	}
 
 	tmp, err := os.CreateTemp(w.store.TempDir, "article-img-*")
 	if err != nil {
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, true
 	}
 	tmpPath := tmp.Name()
 	cleanup := true
@@ -470,7 +488,7 @@ func (w *Worker) cacheArticleImageURL(ctx context.Context, fetchURL, keyURL stri
 	var written int64
 	if nw, err := tmp.Write(head); err != nil {
 		tmp.Close()
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, true
 	} else {
 		written += int64(nw)
 	}
@@ -482,26 +500,26 @@ func (w *Worker) cacheArticleImageURL(ctx context.Context, fetchURL, keyURL stri
 		nc, err := io.Copy(tmp, src)
 		if err != nil {
 			tmp.Close()
-			return model.LinkMedia{}, false
+			return model.LinkMedia{}, false, false
 		}
 		written += nc
 	}
 	if written == 0 || written > maxAllowed || resp.ContentLength > 0 && written != resp.ContentLength {
 		tmp.Close()
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, false
 	}
 	if err := tmp.Close(); err != nil {
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, true
 	}
 
 	width, height, transparent, valid := inspectImageFile(tmpPath, mime)
 	if !valid {
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, false
 	}
 
 	hash, size, err := w.store.CommitTempFile(ctx, tmpPath)
 	if err != nil || hash == "" {
-		return model.LinkMedia{}, false
+		return model.LinkMedia{}, false, true
 	}
 	cleanup = false
 
@@ -514,7 +532,7 @@ func (w *Worker) cacheArticleImageURL(ctx context.Context, fetchURL, keyURL stri
 		Height:      height,
 		SizeBytes:   size,
 		Transparent: transparent,
-	}, true
+	}, true, false
 }
 
 func inspectImageFile(path, mime string) (width, height int, transparent, valid bool) {
@@ -1351,15 +1369,25 @@ type fetchedStylesheet struct {
 	finalURL *url.URL
 }
 
-// collectDocumentStylesheets gathers inline <style> blocks and fetches bounded,
+type stylesheetCollectionStats struct {
+	declaredExternal int
+	fetchedExternal  int
+}
+
+func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.URL, client *http.Client) []StyleSheetInput {
+	sheets, _ := collectDocumentStylesheetsWithStats(ctx, doc, base, client)
+	return sheets
+}
+
+// collectDocumentStylesheetsWithStats gathers inline <style> blocks and fetches bounded,
 // SSRF-safe external <link rel="stylesheet"> assets (including cross-origin CDNs,
 // dark-mode media sheets, and 1-level @import expansion) in exact DOM cascade order.
 // Caps: <= maxStylesheets (16) unique external fetches, <= maxAppliedStylesheets (16)
 // applied cascade positions, <= 512 KiB per sheet, and <= 2 MiB aggregate decoded
 // bytes enforced before/during downloading across inline + external + imported sheets.
-func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.URL, client *http.Client) []StyleSheetInput {
+func collectDocumentStylesheetsWithStats(ctx context.Context, doc *html.Node, base *url.URL, client *http.Client) ([]StyleSheetInput, stylesheetCollectionStats) {
 	if doc == nil {
-		return nil
+		return nil, stylesheetCollectionStats{}
 	}
 
 	var slots []styleSlot
@@ -1620,7 +1648,15 @@ func collectDocumentStylesheets(ctx context.Context, doc *html.Node, base *url.U
 			IsInline: slot.isInline,
 		})
 	}
-	return out
+	stats := stylesheetCollectionStats{
+		declaredExternal: len(uniqueURLs),
+	}
+	for _, u := range uniqueURLs {
+		if _, ok := fetched[u]; ok {
+			stats.fetchedExternal++
+		}
+	}
+	return out, stats
 }
 
 func fetchSingleStylesheet(ctx context.Context, client *http.Client, rawURL string, maxRead int) (css string, finalURL *url.URL, bytesRead int, ok bool) {

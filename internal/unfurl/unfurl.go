@@ -25,9 +25,11 @@ import (
 const maxArticleHTMLBytes = 2 * 1024 * 1024
 
 var (
-	ErrUnfurlDisabled      = errors.New("link archiving is disabled")
-	ErrRefreshFetchFailed  = errors.New("could not fetch article from source")
-	ErrRefreshEmptyArticle = errors.New("refreshed page did not contain an extractable article")
+	ErrUnfurlDisabled           = errors.New("link archiving is disabled")
+	ErrRefreshFetchFailed       = errors.New("could not fetch article from source")
+	ErrRefreshEmptyArticle      = errors.New("refreshed page did not contain an extractable article")
+	ErrRefreshCaptureIncomplete = errors.New("could not capture dynamic visuals; kept previous archived copy")
+	ErrRefreshPersistFailed     = errors.New("could not save archived article assets; kept previous archived copy")
 )
 
 type Worker struct {
@@ -199,19 +201,24 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 }
 
 type fetchedPage struct {
-	CanonicalURL      string
-	Domain            string
-	Title             string
-	Description       string
-	ImageURL          string
-	FaviconURL        string
-	ArticleMarkdown   string
-	ArticleText       string
-	InlineAssets      []InlineAsset
-	CapsuleAssetURLs  []string
-	HasVisualCapsules bool
-	ArchiveVersion    int
-	CaptureMode       string
+	CanonicalURL             string
+	Domain                   string
+	Title                    string
+	Description              string
+	ImageURL                 string
+	FaviconURL               string
+	ArticleMarkdown          string
+	ArticleText              string
+	InlineAssets             []InlineAsset
+	CapsuleAssetURLs         []string
+	HasVisualCapsules        bool
+	NeedsBrowserCapture      bool
+	BrowserCaptureNeeded     bool
+	BrowserCaptureErr        error
+	BrowserFailedSubresources int
+	StyleStats               stylesheetCollectionStats
+	ArchiveVersion           int
+	CaptureMode              string
 }
 
 func (w *Worker) fetchAndExtractLink(ctx context.Context, rawURL string) (fetchedPage, bool, error) {
@@ -267,47 +274,63 @@ func (w *Worker) fetchAndExtractLinkWithOptions(ctx context.Context, rawURL stri
 		out.CanonicalURL = meta.CanonicalURL
 	}
 
-	extract := w.extractContentForURL(ctx, doc, req.URL, finalURL, &meta, htmlTruncated)
+	extract, styleStats := w.extractContentForURLWithStats(ctx, doc, req.URL, finalURL, &meta, htmlTruncated)
 	captureMode := "static"
 
-	// Tier-2 selective browser capture ONLY when static HTML signals JS-hydrated visuals
-	// (or explicit preferBrowser) AND an executable script + local browser binary exist.
-	shouldCapture := w.capturer != nil && w.capturer.Available() &&
-		!isYouTubeURL(req.URL) && !isYouTubeURL(finalURL) &&
+	// Tier-2 selective browser capture when static HTML signals JS-hydrated visuals
+	// (or explicit preferBrowser) and the page carries executable script.
+	browserNeeded := !isYouTubeURL(req.URL) && !isYouTubeURL(finalURL) &&
 		(preferBrowser || (hasExecutableScript(doc) && (extract.NeedsBrowserCapture || looksLikeEmptySPAShell(doc, extract))))
-	if shouldCapture {
-		if captured, capErr := w.capturer.Capture(ctx, finalURL.String(), w.client); capErr == nil && captured != nil && len(captured.HTML) > 0 {
-			capURL := finalURL
-			if parsed, perr := url.Parse(captured.FinalURL); perr == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" {
-				capURL = parsed
-			}
-			if capDoc, perr := html.Parse(bytes.NewReader(captured.HTML)); perr == nil {
-				capMeta := parseHTMLMetaNode(capDoc, capURL)
-				if capMeta.Title == "" {
-					capMeta.Title = meta.Title
+	out.BrowserCaptureNeeded = browserNeeded
+	if browserNeeded {
+		if w.capturer == nil || !w.capturer.Available() {
+			out.BrowserCaptureErr = ErrBrowserUnavailable
+		} else {
+			captured, capErr := w.capturer.Capture(ctx, finalURL.String(), w.client)
+			if capErr != nil {
+				out.BrowserCaptureErr = capErr
+			} else if captured == nil || len(captured.HTML) == 0 {
+				out.BrowserCaptureErr = ErrBrowserCapture
+			} else {
+				out.BrowserFailedSubresources = captured.FailedSubresources
+				capURL := finalURL
+				if parsed, perr := url.Parse(captured.FinalURL); perr == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" {
+					capURL = parsed
 				}
-				if capMeta.Description == "" {
-					capMeta.Description = meta.Description
-				}
-				if capMeta.ImageURL == "" {
-					capMeta.ImageURL = meta.ImageURL
-				}
-				if capMeta.FaviconURL == "" {
-					capMeta.FaviconURL = meta.FaviconURL
-				}
-				capExtract := w.extractContentForURL(ctx, capDoc, req.URL, capURL, &capMeta, len(captured.HTML) >= maxArticleHTMLBytes)
-				hasCapContent := strings.TrimSpace(capExtract.Markdown) != "" || strings.TrimSpace(capExtract.PlainText) != ""
-				// Accept post-hydration capture if static was empty, canvases/capsules were captured, or prose was preserved.
-				if hasCapContent && (strings.TrimSpace(extract.PlainText) == "" ||
-					captured.CanvasCount > 0 ||
-					capExtract.HasVisualCapsules ||
-					len(capExtract.PlainText) >= len(extract.PlainText)/2) {
-					extract = capExtract
-					meta = capMeta
-					if capMeta.CanonicalURL != "" {
-						out.CanonicalURL = capMeta.CanonicalURL
+				capDoc, perr := html.Parse(bytes.NewReader(captured.HTML))
+				if perr != nil {
+					out.BrowserCaptureErr = ErrBrowserCapture
+				} else {
+					capMeta := parseHTMLMetaNode(capDoc, capURL)
+					if capMeta.Title == "" {
+						capMeta.Title = meta.Title
 					}
-					captureMode = "browser"
+					if capMeta.Description == "" {
+						capMeta.Description = meta.Description
+					}
+					if capMeta.ImageURL == "" {
+						capMeta.ImageURL = meta.ImageURL
+					}
+					if capMeta.FaviconURL == "" {
+						capMeta.FaviconURL = meta.FaviconURL
+					}
+					capExtract, capStyleStats := w.extractContentForURLWithStats(ctx, capDoc, req.URL, capURL, &capMeta, len(captured.HTML) >= maxArticleHTMLBytes)
+					hasCapContent := strings.TrimSpace(capExtract.Markdown) != "" || strings.TrimSpace(capExtract.PlainText) != ""
+					// Accept post-hydration capture if static was empty, canvases/capsules were captured, or prose was preserved.
+					if hasCapContent && (strings.TrimSpace(extract.PlainText) == "" ||
+						captured.CanvasCount > 0 ||
+						capExtract.HasVisualCapsules ||
+						len(capExtract.PlainText) >= len(extract.PlainText)/2) {
+						extract = capExtract
+						styleStats = capStyleStats
+						meta = capMeta
+						if capMeta.CanonicalURL != "" {
+							out.CanonicalURL = capMeta.CanonicalURL
+						}
+						captureMode = "browser"
+					} else {
+						out.BrowserCaptureErr = ErrBrowserCapture
+					}
 				}
 			}
 		}
@@ -322,6 +345,8 @@ func (w *Worker) fetchAndExtractLinkWithOptions(ctx context.Context, rawURL stri
 	out.InlineAssets = extract.InlineAssets
 	out.CapsuleAssetURLs = extract.CapsuleAssetURLs
 	out.HasVisualCapsules = extract.HasVisualCapsules
+	out.NeedsBrowserCapture = extract.NeedsBrowserCapture
+	out.StyleStats = styleStats
 	if strings.TrimSpace(out.ArticleMarkdown) != "" || strings.TrimSpace(out.ArticleText) != "" || len(out.InlineAssets) > 0 {
 		out.ArchiveVersion = 2
 		out.CaptureMode = captureMode
@@ -398,10 +423,10 @@ func (w *Worker) archiveExtractedMedia(ctx context.Context, inlineAssets []Inlin
 
 	var merged []model.LinkMedia
 	seen := make(map[string]bool)
-	requiredVisualKeys := make(map[string]bool)
+	requiredInlineKeys := make(map[string]bool)
 	for _, a := range inlineAssets {
-		if db.IsVisualBundleURL(a.KeyURL) || db.IsVisualStyleURL(a.KeyURL) {
-			requiredVisualKeys[a.KeyURL] = true
+		if a.KeyURL != "" && len(a.Bytes) > 0 {
+			requiredInlineKeys[a.KeyURL] = true
 		}
 	}
 	for _, m := range w.commitInlineAssets(budgetCtx, inlineAssets) {
@@ -411,7 +436,7 @@ func (w *Worker) archiveExtractedMedia(ctx context.Context, inlineAssets []Inlin
 		}
 	}
 	visualOK := true
-	for k := range requiredVisualKeys {
+	for k := range requiredInlineKeys {
 		if !seen[k] {
 			visualOK = false
 			break
@@ -444,7 +469,11 @@ func (w *Worker) archiveExtractedMedia(ctx context.Context, inlineAssets []Inlin
 		addRemote(u)
 	}
 	if len(remoteURLs) > 0 {
-		for _, m := range w.cacheArticleImageURLs(budgetCtx, remoteURLs) {
+		cachedRemote, remotePersistErr := w.cacheArticleImageURLsWithErr(budgetCtx, remoteURLs)
+		if remotePersistErr {
+			visualOK = false
+		}
+		for _, m := range cachedRemote {
 			if m.URL != "" && !seen[m.URL] {
 				seen[m.URL] = true
 				merged = append(merged, m)
@@ -508,6 +537,12 @@ func (w *Worker) RefreshLinkWithOptions(ctx context.Context, linkID, actorID str
 			return nil, ErrRefreshEmptyArticle
 		}
 
+		// Fail closed before replacing an intact archive if required dynamic capture or
+		// external stylesheet dependencies failed and would downgrade visuals into omissions.
+		if isIncompleteRefreshReplacement(existing, fetched, opts) {
+			return nil, ErrRefreshCaptureIncomplete
+		}
+
 		defer w.store.BeginIngest()()
 		fresh := model.LinkEmbed{
 			ID:              existing.ID,
@@ -533,7 +568,7 @@ func (w *Worker) RefreshLinkWithOptions(ctx context.Context, linkID, actorID str
 		if fresh.ArticleMarkdown != "" || len(fetched.InlineAssets) > 0 || len(fetched.CapsuleAssetURLs) > 0 {
 			mediaRows, visualOK := w.archiveExtractedMedia(opCtx, fetched.InlineAssets, fresh.ArticleMarkdown, fetched.CapsuleAssetURLs, existing.Media)
 			if !visualOK {
-				return nil, errors.New("could not persist archived visual capsule bundle")
+				return nil, ErrRefreshPersistFailed
 			}
 			fresh.Media = mediaRows
 		}
@@ -559,7 +594,81 @@ func (w *Worker) RefreshLinkWithOptions(ctx context.Context, linkID, actorID str
 	return res.(*model.LinkEmbed), nil
 }
 
+func countDynamicVisualOmissions(oms []model.ArticleOmission) int {
+	n := 0
+	for _, o := range oms {
+		switch o.Kind {
+		case "canvas", "interactive_chart", "svg_failed":
+			n++
+		}
+	}
+	return n
+}
+
+func isIncompleteRefreshReplacement(existing *model.LinkEmbed, fetched fetchedPage, opts RefreshOptions) bool {
+	if existing == nil {
+		return false
+	}
+	if opts.PreferBrowser && fetched.BrowserCaptureErr != nil {
+		return true
+	}
+	hadArchive := strings.TrimSpace(existing.ArticleMarkdown) != "" || strings.TrimSpace(existing.ArticleText) != ""
+	if !hadArchive {
+		return false
+	}
+	hadVisuals := existing.CaptureMode == "browser" ||
+		strings.TrimSpace(existing.VisualBundleURL) != "" ||
+		len(existing.Media) > 0
+
+	// Fail closed when refreshing an existing visual/browser archive whose source still
+	// requires JS/browser hydration, but browser capture is absent, timed out, or failed.
+	if hadVisuals && fetched.BrowserCaptureNeeded && fetched.BrowserCaptureErr != nil {
+		return true
+	}
+
+	// Compare dynamic visual omissions (canvas/interactive_chart/svg_failed) between the
+	// existing working copy and the fresh candidate before committing.
+	freshPreview := model.LinkEmbed{
+		URL:             existing.URL,
+		CanonicalURL:    fetched.CanonicalURL,
+		ArticleMarkdown: fetched.ArticleMarkdown,
+		Status:          "ready",
+	}
+	for _, a := range fetched.InlineAssets {
+		switch {
+		case db.IsVisualBundleURL(a.KeyURL):
+			freshPreview.VisualBundleURL = "/api/v1/blobs/pending"
+		case db.IsVisualStyleURL(a.KeyURL):
+			freshPreview.VisualStyleURL = "/api/v1/blobs/pending"
+		default:
+			freshPreview.Media = append(freshPreview.Media, model.LinkMedia{URL: a.KeyURL, BlobHash: "pending"})
+		}
+	}
+	existingDynOms := countDynamicVisualOmissions(existing.Omissions)
+	freshDynOms := countDynamicVisualOmissions(db.ParseArticleOmissions(freshPreview))
+
+	// Fail closed when blocked/failed dependent browser subresources or incomplete hydration
+	// degrade a previously working browser/visual archive into new visual omissions.
+	if hadVisuals && fetched.BrowserFailedSubresources > 0 && (fetched.NeedsBrowserCapture || freshDynOms > existingDynOms) {
+		return true
+	}
+	if existing.CaptureMode == "browser" && fetched.BrowserCaptureNeeded && (fetched.NeedsBrowserCapture || freshDynOms > existingDynOms) {
+		return true
+	}
+
+	// Fail closed when a previously styled capsule archive loses every declared external stylesheet.
+	if strings.TrimSpace(existing.VisualStyleURL) != "" && fetched.StyleStats.declaredExternal > 0 && fetched.StyleStats.fetchedExternal == 0 {
+		return true
+	}
+	return false
+}
+
 func (w *Worker) extractContentForURL(ctx context.Context, doc *html.Node, reqURL, finalURL *url.URL, meta *pageMeta, htmlTruncated bool) ArticleExtract {
+	extract, _ := w.extractContentForURLWithStats(ctx, doc, reqURL, finalURL, meta, htmlTruncated)
+	return extract
+}
+
+func (w *Worker) extractContentForURLWithStats(ctx context.Context, doc *html.Node, reqURL, finalURL *url.URL, meta *pageMeta, htmlTruncated bool) (ArticleExtract, stylesheetCollectionStats) {
 	if isYouTubeURL(reqURL) || isYouTubeURL(finalURL) {
 		// Never run HTML readability over YouTube's SPA shell (which only exposes footer chrome).
 		ytTitle, _, ytDesc, ytImg := extractYouTubeDetails(doc)
@@ -571,14 +680,14 @@ func (w *Worker) extractContentForURL(ctx context.Context, doc *html.Node, reqUR
 		}
 		if ytDesc != "" {
 			meta.Description = buildConcisePreview(ytDesc, 240)
-			return ArticleExtract{Markdown: ytDesc, PlainText: ytDesc}
+			return ArticleExtract{Markdown: ytDesc, PlainText: ytDesc}, stylesheetCollectionStats{}
 		}
-		return ArticleExtract{}
+		return ArticleExtract{}, stylesheetCollectionStats{}
 	}
 
 	// Collect bounded document stylesheets ONCE for ALL HTML pages (including pure HTML/CSS
 	// layout diagrams without any candidate SVG) so visual capsules preserve full CSS cascade.
-	sheets := collectDocumentStylesheets(ctx, doc, finalURL, w.client)
+	sheets, stats := collectDocumentStylesheetsWithStats(ctx, doc, finalURL, w.client)
 	var styles *CompiledStyleSheet
 	if len(sheets) > 0 {
 		styles = CompileDocumentStyles(sheets)
@@ -588,7 +697,7 @@ func (w *Worker) extractContentForURL(ctx context.Context, doc *html.Node, reqUR
 		StyleSheets:    sheets,
 		HTMLTruncated:  htmlTruncated,
 		EnableCapsules: true,
-	})
+	}), stats
 }
 
 func extractContentForURL(doc *html.Node, reqURL, finalURL *url.URL, meta *pageMeta) (articleMD, articleText string) {

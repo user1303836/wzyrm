@@ -704,3 +704,67 @@ func TestVisualBundleBlobSecurityHeadersACLAndRefreshOptions(t *testing.T) {
 		t.Fatalf("expected 400 on malformed refresh options, got %d: %s", badRec.Code, badRec.Body.String())
 	}
 }
+
+func TestRefreshLinkEndpointFailClosedWhenBrowserUnavailable(t *testing.T) {
+	cap := unfurl.NewAutoBrowserCapturer()
+	if !cap.Available() {
+		t.Skip("no local headless Chromium binary installed")
+	}
+	ctx := t.Context()
+
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/chart.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = w.Write([]byte(`
+				const c = document.getElementById('api-canvas');
+				if (c) { const ctx = c.getContext('2d'); ctx.fillStyle = '#3b82f6'; ctx.fillRect(8, 8, 200, 80); }
+			`))
+		default:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<!doctype html><html><head><title>Dynamic API Post</title></head><body><article>
+				<p>API refresh fail-closed regression test verifying browser-captured canvas visuals stay intact when browser capture is later disabled.</p>
+				<figure><canvas id="api-canvas" width="260" height="110" aria-label="API chart"></canvas><figcaption>API chart caption.</figcaption></figure>
+				<script src="/chart.js"></script>
+			</article></body></html>`))
+		}
+	}))
+	defer remote.Close()
+
+	srv, database := newTestServerWithUnfurl(t, remote.Client())
+	srv.unfurl.SetBrowserCapturer(cap)
+	ch, _ := database.GetChannel(ctx, "general")
+	item, _, err := database.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      remote.URL + "/post",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkID := item.Links[0].ID
+
+	// Initial refresh with Chromium available captures canvas cleanly.
+	okRec := doReq(srv.Handler(), http.MethodPost, "/api/v1/links/"+linkID+"/refresh", strings.NewReader(`{}`), nil)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("initial browser refresh failed %d: %s", okRec.Code, okRec.Body.String())
+	}
+	before, err := database.GetLinkEmbed(ctx, linkID)
+	if err != nil || before.CaptureMode != "browser" || len(before.Media) == 0 || len(before.Omissions) != 0 {
+		t.Fatalf("unexpected initial browser archive: %+v err=%v", before, err)
+	}
+
+	// Disable browser (WZYRM_BROWSER_BIN=off equivalent) -> POST /refresh MUST return 503 and preserve prior copy!
+	srv.unfurl.SetBrowserCapturer(unfurl.NewCDPBrowserCapturer("/nonexistent/wzyrm-off"))
+	failRec := doReq(srv.Handler(), http.MethodPost, "/api/v1/links/"+linkID+"/refresh", strings.NewReader(`{}`), nil)
+	if failRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when browser capture unavailable for dynamic refresh, got %d: %s", failRec.Code, failRec.Body.String())
+	}
+	if !strings.Contains(strings.ToLower(failRec.Body.String()), "kept previous") {
+		t.Fatalf("expected error message reporting previous copy was kept, got: %s", failRec.Body.String())
+	}
+	after, err := database.GetLinkEmbed(ctx, linkID)
+	if err != nil || after.CaptureMode != "browser" || after.ArticleMarkdown != before.ArticleMarkdown ||
+		len(after.Media) != len(before.Media) || len(after.Omissions) != 0 {
+		t.Fatalf("503 refresh mutated previous browser archive: before=%+v after=%+v", before, after)
+	}
+}

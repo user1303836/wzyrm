@@ -126,6 +126,8 @@ func (s *Server) handleRefreshLink(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, unfurl.ErrUnfurlDisabled):
 			writeError(w, http.StatusServiceUnavailable, err.Error())
+		case errors.Is(err, unfurl.ErrRefreshCaptureIncomplete), errors.Is(err, unfurl.ErrRefreshPersistFailed):
+			writeError(w, http.StatusServiceUnavailable, err.Error())
 		case errors.Is(err, unfurl.ErrRefreshFetchFailed):
 			writeError(w, http.StatusBadGateway, err.Error())
 		case errors.Is(err, unfurl.ErrRefreshEmptyArticle):

@@ -39,9 +39,10 @@ var (
 // CapturedPage holds post-hydration HTML returned by an isolated headless browser.
 // Callers MUST still run this HTML through the pure-Go extractor and sanitizers.
 type CapturedPage struct {
-	HTML        []byte
-	FinalURL    string
-	CanvasCount int
+	HTML               []byte
+	FinalURL           string
+	CanvasCount        int
+	FailedSubresources int
 }
 
 // BrowserCapturer renders JS-heavy / <canvas> pages inside an egress-controlled browser.
@@ -493,6 +494,7 @@ func runCDPCaptureSession(ctx context.Context, conn *cdpPipeConn, targetURL stri
 		fetchSem   = make(chan struct{}, browserFetchConcurrency)
 		reqCount   atomic.Int64
 		totalBytes atomic.Int64
+		failedDeps atomic.Int64
 	)
 
 	fetchWG.Add(1)
@@ -525,7 +527,7 @@ func runCDPCaptureSession(ctx context.Context, conn *cdpPipeConn, targetURL stri
 						go func(params cdpFetchPausedParams) {
 							defer fetchWG.Done()
 							defer func() { <-fetchSem }()
-							handleCDPFetchPaused(evCtx, conn, sid, fetchClient, params, &reqCount, &totalBytes)
+							handleCDPFetchPaused(evCtx, conn, sid, fetchClient, params, &reqCount, &totalBytes, &failedDeps)
 						}(p)
 					case <-evCtx.Done():
 						return
@@ -599,9 +601,10 @@ func runCDPCaptureSession(ctx context.Context, conn *cdpPipeConn, targetURL stri
 		finalURL = targetURL
 	}
 	return &CapturedPage{
-		HTML:        rawHTML,
-		FinalURL:    finalURL,
-		CanvasCount: evalRes.Result.Value.CanvasCount,
+		HTML:               rawHTML,
+		FinalURL:           finalURL,
+		CanvasCount:        evalRes.Result.Value.CanvasCount,
+		FailedSubresources: int(failedDeps.Load()),
 	}, nil
 }
 
@@ -614,15 +617,28 @@ func isAllowedCaptureResourceType(rt string) bool {
 	}
 }
 
+func isDependentCaptureResource(rt string) bool {
+	switch strings.ToLower(strings.TrimSpace(rt)) {
+	case "script", "stylesheet", "xhr", "fetch":
+		return true
+	default:
+		return false
+	}
+}
+
 func handleCDPFetchPaused(
 	ctx context.Context,
 	conn *cdpPipeConn,
 	sid string,
 	client *http.Client,
 	p cdpFetchPausedParams,
-	reqCount, totalBytes *atomic.Int64,
+	reqCount, totalBytes, failedDeps *atomic.Int64,
 ) {
+	isDep := isDependentCaptureResource(p.ResourceType)
 	fail := func() {
+		if isDep && failedDeps != nil {
+			failedDeps.Add(1)
+		}
 		_, _ = conn.call(ctx, sid, "Fetch.failRequest", map[string]any{
 			"requestId":   p.RequestID,
 			"errorReason": "BlockedByClient",
@@ -673,6 +689,9 @@ func handleCDPFetchPaused(
 		return
 	}
 	defer resp.Body.Close()
+	if isDep && resp.StatusCode >= http.StatusBadRequest && failedDeps != nil {
+		failedDeps.Add(1)
+	}
 
 	rem := int64(browserMaxTotalBodyBytes) - totalBytes.Load()
 	if rem <= 0 {
@@ -697,7 +716,16 @@ func handleCDPFetchPaused(
 	var headers []map[string]string
 	for k, vals := range resp.Header {
 		switch strings.ToLower(k) {
-		case "content-type", "location", "access-control-allow-origin", "cache-control":
+		case "location":
+			for _, v := range vals {
+				resolved, ok := safeCaptureRedirectLocation(u, v)
+				if !ok {
+					fail()
+					return
+				}
+				headers = append(headers, map[string]string{"name": k, "value": resolved})
+			}
+		case "content-type", "access-control-allow-origin", "cache-control":
 			for _, v := range vals {
 				headers = append(headers, map[string]string{"name": k, "value": v})
 			}
@@ -709,6 +737,26 @@ func handleCDPFetchPaused(
 		"responseHeaders": headers,
 		"body":            base64.StdEncoding.EncodeToString(body),
 	})
+}
+
+func safeCaptureRedirectLocation(base *url.URL, raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") {
+		return "", false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", false
+	}
+	resolved := parsed
+	if base != nil {
+		resolved = base.ResolveReference(parsed)
+	}
+	scheme := strings.ToLower(resolved.Scheme)
+	if (scheme != "http" && scheme != "https") || resolved.Host == "" || resolved.User != nil {
+		return "", false
+	}
+	return resolved.String(), true
 }
 
 const browserSnapshotJS = `(async () => {
