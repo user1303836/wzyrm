@@ -1,6 +1,7 @@
 package unfurl
 
 import (
+	"crypto/rand"
 	"fmt"
 	"io"
 	"net/url"
@@ -70,10 +71,11 @@ func ExtractArticleWithOptions(r io.Reader, base *url.URL, opts ExtractOptions) 
 	if err != nil {
 		return ArticleExtract{}
 	}
-	if opts.Styles == nil {
-		if inlineSheets := collectDocumentStylesheets(nil, doc, nil, nil); len(inlineSheets) > 0 {
-			opts.Styles = CompileDocumentStyles(inlineSheets)
-		}
+	if opts.StyleSheets == nil && (opts.EnableCapsules || opts.Styles == nil) {
+		opts.StyleSheets = collectDocumentStylesheets(nil, doc, nil, nil)
+	}
+	if opts.Styles == nil && len(opts.StyleSheets) > 0 {
+		opts.Styles = CompileDocumentStyles(opts.StyleSheets)
 	}
 	return extractArticleRichFromNode(doc, base, parseHTMLMetaNode(doc, base).Title, opts)
 }
@@ -100,13 +102,18 @@ func extractArticleRichFromNode(doc *html.Node, base *url.URL, title string, opt
 		emittedImgURLs: make(map[string]bool),
 		skipNodes:      make(map[*html.Node]bool),
 	}
+	if opts.EnableCapsules {
+		state.visual = newVisualPlan(doc, root, base, opts.StyleSheets)
+	}
 	w := articleWriter{base: base, state: state}
 	w.render(root)
 	markdown, plainText := w.md.String(), w.plain.String()
 
 	hasRichContent := len(state.assets) > 0 || state.tableCount > 0 || state.omissionCount > 0 || state.chartFallbackCount > 0
-	if len(plainText) < minArticleChars && !(hasRichContent && isSemanticRoot(root)) {
-		return ArticleExtract{}
+	hasCapsules := state.visual != nil && len(state.visual.bundle.Capsules) > 0
+	if len(plainText) < minArticleChars && !hasCapsules && !(hasRichContent && isSemanticRoot(root)) {
+		return ArticleExtract{NeedsBrowserCapture: state.visual != nil &&
+			(state.visual.needsBrowser || hasExecutableScript(doc) && looksLikeEmptySPAShell(doc, ArticleExtract{}))}
 	}
 
 	if key := titleKey(title); key != "" {
@@ -118,7 +125,7 @@ func extractArticleRichFromNode(doc *html.Node, base *url.URL, title string, opt
 		}
 	}
 
-	mdSan := normalizeUTF8Text(markdown)
+	mdSan := normalizeUTF8Text(state.restoreAssetMarkers(markdown))
 	plainSan := normalizeUTF8Text(plainText)
 	truncated := opts.HTMLTruncated || len(mdSan) > maxArticleMarkdown || len(plainSan) > maxArticlePlainText
 
@@ -131,12 +138,16 @@ func extractArticleRichFromNode(doc *html.Node, base *url.URL, title string, opt
 	}
 	plainText = limitText(plainSan, maxArticlePlainText)
 
-	return ArticleExtract{
+	result := ArticleExtract{
 		Markdown:     markdown,
 		PlainText:    plainText,
 		InlineAssets: state.assets,
 		Truncated:    truncated,
 	}
+	if state.visual != nil {
+		state.visual.finish(&result)
+	}
+	return result
 }
 
 func isSemanticRoot(n *html.Node) bool {
@@ -553,6 +564,8 @@ func hasClass(n *html.Node, want string) bool {
 
 type articleState struct {
 	base               *url.URL
+	visual             *visualPlan
+	assetMarker        string
 	styles             *CompiledStyleSheet
 	assets             []InlineAsset
 	assetsByHash       map[string]InlineAsset
@@ -563,6 +576,25 @@ type articleState struct {
 	chartFallbackCount int
 	emittedImgURLs     map[string]bool
 	skipNodes          map[*html.Node]bool
+}
+
+// Only writer-issued URLs can occupy the reserved namespace. Do this after
+// joining runs so markup split across several text nodes cannot forge a slot.
+var authoredAssetPrefix = regexp.MustCompile(`(?i)#(?:w|%[75]7)(?:z|%[75]a)(?:y|%[75]9)(?:r|%[75]2)(?:m|%[64]d)(?:-|%2d)`)
+
+func (s *articleState) markAsset(key string) string {
+	if s.assetMarker == "" {
+		s.assetMarker = "#" + rand.Text() + "-"
+	}
+	return strings.Replace(key, "#wzyrm-", s.assetMarker, 1)
+}
+
+func (s *articleState) restoreAssetMarkers(md string) string {
+	md = authoredAssetPrefix.ReplaceAllString(md, "#source-wzyrm-")
+	if s.assetMarker != "" {
+		md = strings.ReplaceAll(md, s.assetMarker, "#wzyrm-")
+	}
+	return md
 }
 
 func (s *articleState) nextOmissionID() string {
@@ -768,6 +800,9 @@ func (w *articleWriter) render(n *html.Node) {
 	if w.state != nil && w.state.skipNodes[n] {
 		return
 	}
+	if w.state != nil && w.state.visual != nil && w.renderVisual(n) {
+		return
+	}
 
 	// Recognize rich & omission-tracked elements BEFORE isHiddenElement skips them.
 	switch n.Data {
@@ -830,6 +865,9 @@ func (w *articleWriter) render(n *html.Node) {
 		return
 	}
 	if isEmptyChartMount(n) {
+		if w.state != nil && w.state.visual != nil {
+			w.state.visual.needsBrowser = true
+		}
 		w.renderChartMountOmission(n)
 		return
 	}
@@ -1103,7 +1141,7 @@ func (w *articleWriter) renderInlineSVG(n *html.Node) {
 		w.emitOmission("svg_failed", label, "")
 		return
 	}
-	w.block("!["+alt+"]("+keyURL+")", "")
+	w.block("!["+alt+"]("+w.state.markAsset(keyURL)+")", "")
 }
 
 func isMeaningfulInlineSVG(svg *html.Node) bool {
@@ -2878,7 +2916,7 @@ func (w *articleWriter) formatImageNode(img *html.Node, overrideSrc string, dedu
 					alt = sanitizeAltText(asset.Alt)
 				}
 				if keyURL := w.state.registerAsset(asset); keyURL != "" {
-					return "![" + alt + "](" + keyURL + ")"
+					return "![" + alt + "](" + w.state.markAsset(keyURL) + ")"
 				}
 			}
 		}

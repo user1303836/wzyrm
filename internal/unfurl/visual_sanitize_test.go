@@ -40,7 +40,7 @@ func TestVisualSanitizeInertTree(t *testing.T) {
         </div>
     </figure>`)
 	base, _ := url.Parse("https://source.test/posts/item")
-	content, err := sanitizeVisual(root, nil, base)
+	content, err := sanitizeVisual(root, nil, nil, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,12 +61,12 @@ func TestVisualSanitizeInertTree(t *testing.T) {
 
 func TestVisualSanitizeFragmentReferences(t *testing.T) {
 	root := visualTestUnit(t, `<figure><svg viewBox="0 0 40 40"><defs><g id="local"><rect width="2" height="2"/></g></defs><use xlink:href="#local"/><use href="https://outside.invalid/s.svg#x"/></svg></figure>`)
-	content, err := sanitizeVisual(root, nil, nil)
+	content, err := sanitizeVisual(root, nil, nil, nil)
 	if err != nil || strings.Count(content.html, "href=") != 1 || !strings.Contains(content.html, `href="#local"`) {
 		t.Fatalf("local references: %v %s", err, content.html)
 	}
 	root = visualTestUnit(t, `<figure><svg><g id="parent-node"><use href="#parent-node"/></g></svg></figure>`)
-	if _, err := sanitizeVisual(root, nil, nil); err == nil {
+	if _, err := sanitizeVisual(root, nil, nil, nil); err == nil {
 		t.Fatal("recursive <use> accepted")
 	}
 }
@@ -76,7 +76,7 @@ func TestVisualSanitizeImageBinding(t *testing.T) {
 	<img src="http://localhost/a"><img src="http://[::1]/b"><svg><image href="http://169.254.169.254/secret"/></svg>
     <img src="/a"><img src="/a"><svg><image xlink:href="/b"/></svg></figure>`)
 	base, _ := url.Parse("https://source.test/article")
-	content, err := sanitizeVisual(root, nil, base)
+	content, err := sanitizeVisual(root, nil, nil, base)
 	if err != nil {
 		t.Fatal(err)
 	}

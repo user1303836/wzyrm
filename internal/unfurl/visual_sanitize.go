@@ -36,6 +36,7 @@ func visualSafeID(id string) bool {
 type visualContent struct {
 	html   string
 	text   string
+	draws  bool
 	assets map[string]visualAsset
 	inline []InlineAsset
 }
@@ -51,7 +52,7 @@ type visualSanitizer struct {
 
 // Rebuild from allowlisted nodes. The SVG reference budget also covers
 // references between separate SVGs within the same isolated document.
-func sanitizeVisual(root, skip *html.Node, base *url.URL) (visualContent, error) {
+func sanitizeVisual(root, skip, legend *html.Node, base *url.URL) (visualContent, error) {
 	s := visualSanitizer{base: base, skip: skip, assetKeys: make(map[string]string)}
 	s.compiler.ids = make(map[string]*svgElement)
 	s.content.assets = make(map[string]visualAsset)
@@ -61,6 +62,15 @@ func sanitizeVisual(root, skip *html.Node, base *url.URL) (visualContent, error)
 	}
 	if tree == nil {
 		return visualContent{}, errSVGEmpty
+	}
+	if legend != nil {
+		key, err := s.build(legend, "", 1)
+		if err != nil {
+			return visualContent{}, err
+		}
+		if key != nil {
+			tree = &svgElement{tag: "div", children: []*svgElement{tree, key}}
+		}
 	}
 	if err := s.compiler.references(tree); err != nil {
 		return visualContent{}, err
@@ -74,7 +84,29 @@ func sanitizeVisual(root, skip *html.Node, base *url.URL) (visualContent, error)
 	}
 	s.content.html = buf.String()
 	s.content.text = strings.Join(strings.Fields(plain.String()), " ")
+	s.content.draws = visualDraws(tree)
 	return s.content, nil
+}
+
+// A script-only SVG, an external use, or a definitions block can leave
+// a valid but empty tree after sanitization. Never issue a blank SVG slot.
+func visualDraws(el *svgElement) bool {
+	switch el.tag {
+	case "defs", "symbol", "clipPath", "pattern", "marker", "mask", "title", "desc":
+		return false
+	case "rect", "line", "circle", "ellipse", "image", "use":
+		return true
+	case "path":
+		return el.attrs["d"] != "" || el.attrs["class"] != "" || el.attrs["style"] != ""
+	case "polygon", "polyline":
+		return el.attrs["points"] != ""
+	}
+	for _, child := range el.children {
+		if svgIsText(el.tag) && strings.TrimSpace(child.text) != "" || visualDraws(child) {
+			return true
+		}
+	}
+	return false
 }
 
 func visualDOM(el *svgElement, ns string, text *strings.Builder) *html.Node {
