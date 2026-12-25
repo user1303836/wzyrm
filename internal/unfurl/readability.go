@@ -57,20 +57,6 @@ var (
 	genericJSOnlyRe       = regexp.MustCompile(`(?i)^(?:please\s+)?enable\s+javascript`)
 )
 
-// ExtractOptions configures rich article extraction with compiled styles and truncation awareness.
-type ExtractOptions struct {
-	Styles        *CompiledStyleSheet
-	HTMLTruncated bool
-}
-
-// ArticleExtract holds the extracted Markdown, plain text, sanitized inline assets, and truncation status.
-type ArticleExtract struct {
-	Markdown     string
-	PlainText    string
-	InlineAssets []InlineAsset
-	Truncated    bool
-}
-
 func ExtractArticle(r io.Reader, base *url.URL) (markdown string, plainText string) {
 	res := ExtractArticleWithOptions(r, base, ExtractOptions{})
 	return res.Markdown, res.PlainText
