@@ -276,14 +276,32 @@ func TestCollectFxMediaIncludesQuotedArticlesAndDeduplicates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []fxMediaItem{
-		{Type: "photo", URL: "https://cdn.test/photo.jpg"},
-		{Type: "gif", URL: "https://cdn.test/loop.mp4"},
-		{Type: "photo", URL: "https://cdn.test/inline.png", Width: 640, Height: 480},
-		{Type: "video", URL: "https://cdn.test/high.mp4"},
+	want := []struct {
+		typ         string
+		url         string
+		width       int
+		height      int
+		fromQuote   bool
+		fromArticle bool
+		candidates  []string
+		hasHLS      bool
+	}{
+		{typ: "photo", url: "https://cdn.test/photo.jpg"},
+		{typ: "gif", url: "https://cdn.test/loop.mp4", fromQuote: true, candidates: []string{"https://cdn.test/loop.mp4"}},
+		{typ: "photo", url: "https://cdn.test/inline.png", width: 640, height: 480, fromQuote: true, fromArticle: true},
+		{typ: "video", url: "https://cdn.test/high.mp4", fromQuote: true, fromArticle: true, candidates: []string{"https://cdn.test/high.mp4", "https://cdn.test/low.mp4"}, hasHLS: true},
 	}
-	if got := collectFxMedia(&tweet); !slices.Equal(got, want) {
-		t.Fatalf("collectFxMedia() = %+v, want %+v", got, want)
+	got := collectFxMedia(&tweet)
+	if len(got) != len(want) {
+		t.Fatalf("collectFxMedia() len = %d (%+v), want %d", len(got), got, len(want))
+	}
+	for i, w := range want {
+		g := got[i]
+		if g.Type != w.typ || g.URL != w.url || g.Width != w.width || g.Height != w.height ||
+			g.fromQuote != w.fromQuote || g.fromArticle != w.fromArticle || g.hasHLS != w.hasHLS ||
+			!slices.Equal(g.candidateURLs, w.candidates) {
+			t.Fatalf("collectFxMedia()[%d] = %+v, want %+v", i, g, w)
+		}
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,7 @@ const (
 	defaultYtdlpTimeout     = 10 * time.Minute
 	defaultHTTPAPITimeout   = 10 * time.Second
 	defaultMediaDLTimeout   = 60 * time.Second
+	defaultVideoDLTimeout   = 5 * time.Minute
 )
 
 type TweetRef struct {
@@ -507,6 +509,26 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 	if !probe && link.Platform != "mastodon" {
 		emitStarted("downloading")
 	}
+	var lazyEnsure func(canFallback bool) (string, error)
+	if ensureFn != nil && !ensured {
+		lazyEnsure = func(canFallback bool) (string, error) {
+			if ensured {
+				return ytdlpBin, nil
+			}
+			emitStarted("preparing")
+			ensureErr := ensureFn(ctx)
+			ensured = true
+			ytdlpBin = w.resolveYtdlpPath()
+			if ensureErr != nil {
+				log.Printf("xdl: lazy media tools setup warning for %s (%s): %v", link.Platform, link.CanonicalURL, ensureErr)
+			}
+			if ytdlpBin != "" || canFallback {
+				emitStarted("downloading")
+			}
+			return ytdlpBin, ensureErr
+		}
+	}
+
 	var err error
 	if probe {
 		started := false
@@ -530,13 +552,13 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 		}
 		err = w.archiveSource(ctx, item, link, post, lookupErr, existingHashes, maxBytes)
 		if err != nil && spec.HasFallback && canRetrySource(err) && ctx.Err() == nil && len(existingHashes) == before {
-			err = w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+			err = w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes, lazyEnsure)
 		}
 	} else {
-		err = w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+		err = w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes, lazyEnsure)
 	}
 	needsLazyYouTubeJS := link.Platform == "youtube" && !ensured && !w.hasManagedDeno() && isYouTubeJSRuntimeOrChallengeError(err)
-	if ensureFn != nil && ctx.Err() == nil && (errors.Is(err, errYtdlpRequired) || needsLazyYouTubeJS) {
+	if ensureFn != nil && !ensured && ctx.Err() == nil && (errors.Is(err, errYtdlpRequired) || needsLazyYouTubeJS) {
 		wasYtdlpMissing := errors.Is(err, errYtdlpRequired)
 		emitStarted("preparing")
 		ensureErr := ensureFn(ctx)
@@ -544,7 +566,7 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 		ytdlpBin = w.resolveYtdlpPath()
 		if ytdlpBin != "" && (!needsLazyYouTubeJS || ensureErr == nil || w.hasManagedDeno()) {
 			emitStarted("downloading")
-			err = w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+			err = w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes, nil)
 		} else if wasYtdlpMissing {
 			log.Printf("xdl: lazy media tools setup failed for %s (%s): %v", link.Platform, link.CanonicalURL, ensureErr)
 			err = wrapSetupErr(ensureErr)
@@ -568,7 +590,7 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 	w.publishDownload(ctx, item.ID, "xdl.finished", payload)
 }
 
-func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) error {
+func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64, lazyEnsure func(bool) (string, error)) error {
 	if link.Kind == "short" && (link.Platform == "bilibili" || link.Platform == "facebook") {
 		resolved, err := w.resolveShortVideo(ctx, link)
 		if err != nil {
@@ -628,13 +650,62 @@ func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.
 	if httpErr != nil && httpErr.status == http.StatusTooManyRequests && link.Platform != "x" {
 		return lookupErr
 	}
+	var setupErr error
+	if link.Platform == "x" && lazyEnsure != nil && slices.ContainsFunc(files, fxMediaItem.isVideo) {
+		hasHLSVideo := slices.ContainsFunc(files, func(f fxMediaItem) bool {
+			return f.isVideo() && (f.hasHLS || f.requiresYtdlp())
+		})
+		canFallback := slices.ContainsFunc(files, func(f fxMediaItem) bool {
+			return !f.requiresYtdlp()
+		})
+		if ytdlpBin == "" || (hasHLSVideo && w.media != nil && !w.media.HasFFmpeg()) {
+			var ensuredBin string
+			ensuredBin, setupErr = lazyEnsure(canFallback)
+			if ensuredBin != "" {
+				ytdlpBin = ensuredBin
+			}
+		}
+	}
+
+	var mainVideos, quoteVideos, articleVideos int
+	for _, f := range files {
+		if !f.isVideo() {
+			continue
+		}
+		switch {
+		case f.fromArticle:
+			articleVideos++
+		case f.fromQuote:
+			quoteVideos++
+		default:
+			mainVideos++
+		}
+	}
+
 	var downloaded int
 	var ytErr error
 	if ytdlpBin != "" && (probeWithYtdlp || lookupErr != nil || slices.ContainsFunc(files, fxMediaItem.isVideo)) {
 		downloaded, ytErr = w.downloadWithYtdlp(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
 	}
 	if downloaded > 0 {
-		files = slices.DeleteFunc(files, fxMediaItem.isVideo)
+		if link.Platform != "x" {
+			files = slices.DeleteFunc(files, fxMediaItem.isVideo)
+		} else {
+			dropQuoteVideos := quoteVideos > 0 && downloaded >= mainVideos+quoteVideos
+			dropArticleVideos := articleVideos > 0 && mainVideos == 0 && quoteVideos == 0 && downloaded >= articleVideos
+			files = slices.DeleteFunc(files, func(f fxMediaItem) bool {
+				if !f.isVideo() {
+					return false
+				}
+				if f.fromArticle {
+					return dropArticleVideos
+				}
+				if f.fromQuote {
+					return dropQuoteVideos
+				}
+				return true
+			})
+		}
 	} else {
 		switch link.Platform {
 		case "pinterest":
@@ -664,16 +735,54 @@ func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.
 	if downloaded > 0 {
 		downloadErr = ytErr
 	}
+	quoteErrs := make(map[string]error)
+	if link.Platform == "x" && ytdlpBin != "" {
+		var quoteURLs []string
+		seenQuotes := make(map[string]bool)
+		for _, f := range files {
+			if !f.isVideo() || !f.fromQuote || f.fromArticle || f.sourceURL == "" || f.sourceURL == link.CanonicalURL || seenQuotes[f.sourceURL] {
+				continue
+			}
+			seenQuotes[f.sourceURL] = true
+			quoteURLs = append(quoteURLs, f.sourceURL)
+		}
+		for _, qURL := range quoteURLs {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			qLink, ok := ParseMediaURL(qURL)
+			if !ok {
+				continue
+			}
+			qDownloaded, qErr := w.downloadWithYtdlp(ctx, ytdlpBin, item, qLink, existingHashes, maxBytes)
+			if qDownloaded > 0 {
+				files = slices.DeleteFunc(files, func(it fxMediaItem) bool {
+					return it.isVideo() && it.fromQuote && !it.fromArticle && it.sourceURL == qURL
+				})
+				if qErr != nil && downloadErr == nil {
+					downloadErr = qErr
+				}
+			} else if qErr != nil {
+				quoteErrs[qURL] = qErr
+			}
+		}
+	}
 	for i, file := range files {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if file.requiresYtdlp() {
+			errForFile := ytErr
+			if file.fromQuote && quoteErrs[file.sourceURL] != nil {
+				errForFile = quoteErrs[file.sourceURL]
+			}
 			switch {
+			case ytdlpBin == "" && setupErr != nil:
+				downloadErr = wrapSetupErr(setupErr)
 			case ytdlpBin == "":
 				downloadErr = errYtdlpRequired
-			case ytErr != nil:
-				downloadErr = ytErr
+			case errForFile != nil:
+				downloadErr = errForFile
 			default:
 				downloadErr = errors.New("yt-dlp returned no video")
 			}
@@ -826,7 +935,16 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 	return attached + duplicates, outputErr
 }
 
+var (
+	xSizeStepDownRes       = []int{1080, 720, 480}
+	defaultSizeStepDownRes = []int{720, 480}
+)
+
 func (w *Worker) buildYtdlpArgs(link MediaLink, outDir string, maxBytes int64) []string {
+	return w.buildYtdlpArgsWithMaxRes(link, outDir, maxBytes, 0)
+}
+
+func (w *Worker) buildYtdlpArgsWithMaxRes(link MediaLink, outDir string, maxBytes int64, maxRes int) []string {
 	spec := platformByID[link.Platform]
 	maxMB := maxBytes / (1024 * 1024)
 	if maxMB <= 0 {
@@ -847,17 +965,66 @@ func (w *Worker) buildYtdlpArgs(link MediaLink, outDir string, maxBytes int64) [
 		}
 	}
 
-	if spec.AudioOnly {
+	hasFFmpeg := w.media != nil && w.media.HasFFmpeg()
+	switch {
+	case spec.AudioOnly:
 		// Prefer MP3/M4A/FLAC so SoundCloud/Bandcamp downloads play natively in macOS WKWebView and DAWs.
 		args = append(args, "-f", "bestaudio[ext=mp3]/bestaudio[ext=m4a]/bestaudio[ext=flac]/bestaudio/best")
-	} else if w.media != nil && w.media.HasFFmpeg() {
-		// Prefer H.264/MP4 <=1080p + M4A so downloaded videos play natively with hardware decode across WKWebView/Safari/Android.
-		args = append(args,
-			"-f", "bv*[height<=1080][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/best",
-			"--merge-output-format", "mp4",
-		)
-	} else {
-		args = append(args, "-f", "b[height<=1080][ext=mp4]/best[ext=mp4]/best")
+
+	case link.Platform == "x":
+		// X inflates filesize_approx 3-10x above actual Content-Length; rely on --max-filesize + step-down retries,
+		// and use -S res (min(w,h)) without [height<=1080] or ba[ext=m4a] so portrait 4K/1080p and HLS audio stay lossless.
+		sortSpec := "res,fps,proto:https,tbr,vcodec:h264,acodec:aac,ext:mp4:m4a"
+		if maxRes > 0 {
+			sortSpec = fmt.Sprintf("res:%d,fps,proto:https,tbr,vcodec:h264,acodec:aac,ext:mp4:m4a", maxRes)
+		}
+		if hasFFmpeg {
+			args = append(args,
+				"-f", "bv*+ba/b/bv*",
+				"-S", sortSpec,
+				"--merge-output-format", "mp4",
+			)
+		} else {
+			args = append(args,
+				"-f", "b[ext=mp4]/b/bv*/best",
+				"-S", sortSpec,
+			)
+		}
+
+	case link.Platform == "youtube":
+		capHeight := 1080
+		if maxRes > 0 && maxRes < capHeight {
+			capHeight = maxRes
+		}
+		if hasFFmpeg {
+			args = append(args,
+				"-f", fmt.Sprintf("bv*[height<=%d][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[height<=%d][ext=mp4]+ba[ext=m4a]/b[height<=%d][ext=mp4]/bv*[height<=%d]+ba/best", capHeight, capHeight, capHeight, capHeight),
+				"--merge-output-format", "mp4",
+			)
+		} else {
+			args = append(args, "-f", fmt.Sprintf("b[height<=%d][ext=mp4]/best[ext=mp4]/best", capHeight))
+		}
+
+	default:
+		// Use -S res:N (min(w,h)) so vertical 1080x1920/720x1280 videos aren't rejected by [height<=1080]
+		// and HLS audio streams with non-m4a extensions still merge cleanly.
+		resCap := 1080
+		if maxRes > 0 && maxRes < resCap {
+			resCap = maxRes
+		}
+		sortSpec := fmt.Sprintf("res:%d,fps,vcodec:h264,acodec:aac,ext:mp4:m4a,tbr", resCap)
+		if hasFFmpeg {
+			args = append(args,
+				"-f", "bv*+ba/b/bv*",
+				"-S", sortSpec,
+				"--merge-output-format", "mp4",
+			)
+		} else {
+			args = append(args,
+				"-f", "b[ext=mp4]/b/bv*/best",
+				"-S", sortSpec,
+			)
+		}
 	}
 
 	if link.Platform == "youtube" {
@@ -1304,9 +1471,27 @@ wait:
 	}
 	combined := strings.ToLower(stdout.String() + "\n" + stderr.String())
 	if strings.Contains(combined, "larger than max-filesize") && !hasDownloadedMediaFile(outDir) {
-		return fmt.Errorf("media exceeds max download size (%d MB)", maxBytes/(1024*1024))
+		maxMB := maxBytes / (1024 * 1024)
+		if maxMB <= 0 {
+			maxMB = 1
+		}
+		return fmt.Errorf("%w (%d MB)", errDownloadLimit, maxMB)
+	}
+	if oversizedOutput(outDir, maxBytes) && !hasFittingMediaFile(outDir, maxBytes) {
+		return errDownloadLimit
 	}
 	return nil
+}
+
+func isYtdlpSizeLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errDownloadLimit) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "larger than max-filesize") || strings.Contains(lower, "exceeds max download size")
 }
 
 func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, link MediaLink, outDir string, maxBytes int64) error {
@@ -1319,11 +1504,35 @@ func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, lin
 	if isYtdlpUnknownOptionError(err) && w.shouldAutoUpdateManagedYtdlp(ytdlpPath, true) {
 		log.Printf("xdl: yt-dlp rejected modern CLI options (%v); updating managed yt-dlp before retrying %s", err, link.CanonicalURL)
 		if st, upErr := w.runManagedYtdlpUpdate(ctx); upErr == nil && st.Path != "" {
+			ytdlpPath = st.Path
 			cleanDirEntries(outDir)
 			retryArgs := w.buildYtdlpArgs(link, outDir, maxBytes)
-			return w.runYtdlpCommand(ctx, st.Path, retryArgs, outDir, maxBytes)
+			err = w.runYtdlpCommand(ctx, ytdlpPath, retryArgs, outDir, maxBytes)
+			if err == nil || ctx.Err() != nil {
+				return err
+			}
 		} else if upErr != nil {
 			log.Printf("xdl: managed yt-dlp auto-update failed: %v", upErr)
+			return err
+		}
+	}
+
+	spec := platformByID[link.Platform]
+	if isYtdlpSizeLimitError(err) && !spec.AudioOnly {
+		caps := defaultSizeStepDownRes
+		if link.Platform == "x" {
+			caps = xSizeStepDownRes
+		}
+		for _, maxRes := range caps {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			cleanDirEntries(outDir)
+			retryArgs := w.buildYtdlpArgsWithMaxRes(link, outDir, maxBytes, maxRes)
+			err = w.runYtdlpCommand(ctx, ytdlpPath, retryArgs, outDir, maxBytes)
+			if err == nil || ctx.Err() != nil || !isYtdlpSizeLimitError(err) {
+				return err
+			}
 		}
 		return err
 	}
@@ -1351,6 +1560,22 @@ func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, lin
 		}
 	}
 	return err
+}
+
+func hasFittingMediaFile(dir string, limit int64) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() || isIgnoredYtdlpFile(e.Name()) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.Size() > 0 && (limit <= 0 || info.Size() <= limit) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasDownloadedMediaFile(dir string) bool {
@@ -1403,31 +1628,37 @@ type fxArticle struct {
 	} `json:"content"`
 }
 
+type fxVideoVariant struct {
+	Bitrate     int    `json:"bitrate"`
+	ContentType string `json:"content_type"`
+	URL         string `json:"url"`
+}
+
 type fxArticleMedia struct {
 	Info struct {
 		ImageURL string `json:"original_img_url"`
 		Width    int    `json:"original_img_width"`
 		Height   int    `json:"original_img_height"`
 		Video    *struct {
-			Variants []struct {
-				Bitrate     int    `json:"bitrate"`
-				ContentType string `json:"content_type"`
-				URL         string `json:"url"`
-			} `json:"variants"`
+			Variants []fxVideoVariant `json:"variants"`
 		} `json:"video_info"`
 	} `json:"media_info"`
 }
 
 func (m fxArticleMedia) file() fxMediaItem {
 	if m.Info.Video == nil {
-		return fxMediaItem{Type: "photo", URL: m.Info.ImageURL, Width: m.Info.Width, Height: m.Info.Height}
+		return fxMediaItem{Type: "photo", URL: m.Info.ImageURL, Width: m.Info.Width, Height: m.Info.Height, fromArticle: true}
 	}
-	file := fxMediaItem{Type: "video"}
-	best := -1
-	for _, v := range m.Info.Video.Variants {
-		if v.ContentType == "video/mp4" && v.URL != "" && v.Bitrate > best {
-			file.URL, best = v.URL, v.Bitrate
-		}
+	ranked, hasHLS := rankFxVideoVariants("", m.Info.Video.Variants)
+	file := fxMediaItem{
+		Type:          "video",
+		Variants:      m.Info.Video.Variants,
+		candidateURLs: ranked,
+		hasHLS:        hasHLS,
+		fromArticle:   true,
+	}
+	if len(ranked) > 0 {
+		file.URL = ranked[0]
 	}
 	return file
 }
@@ -1446,12 +1677,18 @@ type fxMedia struct {
 }
 
 type fxMediaItem struct {
-	Type         string `json:"type"`
-	URL          string `json:"url"`
-	Width        int    `json:"width"`
-	Height       int    `json:"height"`
-	ThumbnailURL string `json:"thumbnail_url"`
-	Format       string `json:"format"`
+	Type          string           `json:"type"`
+	URL           string           `json:"url"`
+	Width         int              `json:"width"`
+	Height        int              `json:"height"`
+	ThumbnailURL  string           `json:"thumbnail_url"`
+	Format        string           `json:"format"`
+	Variants      []fxVideoVariant `json:"variants"`
+	candidateURLs []string
+	hasHLS        bool
+	fromQuote     bool
+	fromArticle   bool
+	sourceURL     string
 }
 
 type postHTTPError struct {
@@ -1508,69 +1745,356 @@ func (w *Worker) fetchFxTwitter(ctx context.Context, tw TweetRef) (*fxTweet, err
 	return t, nil
 }
 
+var videoResPathRe = regexp.MustCompile(`(?:^|[/_\-])(\d{2,5})[xX](\d{2,5})(?:$|[/._\-])`)
+
+func normalizeMediaContentType(raw string) string {
+	ct := strings.TrimSpace(raw)
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = ct[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(ct))
+}
+
+func isHLSContentType(ct string) bool {
+	return ct == "application/x-mpegurl" || ct == "application/vnd.apple.mpegurl" || ct == "application/dash+xml"
+}
+
+func isPlaylistURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(u.Path))
+	return ext == ".m3u8" || ext == ".mpd"
+}
+
+func isMP4URL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(path.Ext(u.Path), ".mp4") {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(u.Query().Get("format")), "mp4")
+}
+
+func parseURLVideoDims(rawURL string) (int, int) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return 0, 0
+	}
+	var bestW, bestH int
+	var bestPx int64
+	for _, m := range videoResPathRe.FindAllStringSubmatch(u.Path, -1) {
+		w, errW := strconv.Atoi(m[1])
+		h, errH := strconv.Atoi(m[2])
+		if errW != nil || errH != nil || w <= 0 || h <= 0 || w > 16384 || h > 16384 {
+			continue
+		}
+		if px := int64(w) * int64(h); px > bestPx {
+			bestW, bestH, bestPx = w, h, px
+		}
+	}
+	return bestW, bestH
+}
+
+func parseURLVideoPixels(rawURL string) int64 {
+	w, h := parseURLVideoDims(rawURL)
+	return int64(w) * int64(h)
+}
+
+type rankedVideoCandidate struct {
+	url     string
+	bitrate int
+	pixels  int64
+	order   int
+}
+
+func rankFxVideoVariants(fallbackURL string, variants []fxVideoVariant) ([]string, bool) {
+	byURL := make(map[string]rankedVideoCandidate, len(variants)+1)
+	hasHLS := false
+	order := 0
+
+	upsert := func(rawURL string, bitrate int) {
+		rawURL = strings.TrimSpace(rawURL)
+		if rawURL == "" {
+			return
+		}
+		if bitrate < 0 {
+			bitrate = 0
+		}
+		px := parseURLVideoPixels(rawURL)
+		if cur, ok := byURL[rawURL]; ok {
+			if bitrate > cur.bitrate {
+				cur.bitrate = bitrate
+			}
+			if px > cur.pixels {
+				cur.pixels = px
+			}
+			byURL[rawURL] = cur
+			return
+		}
+		byURL[rawURL] = rankedVideoCandidate{
+			url:     rawURL,
+			bitrate: bitrate,
+			pixels:  px,
+			order:   order,
+		}
+		order++
+	}
+
+	for _, v := range variants {
+		rawURL := strings.TrimSpace(v.URL)
+		ct := normalizeMediaContentType(v.ContentType)
+		if isHLSContentType(ct) || isPlaylistURL(rawURL) {
+			hasHLS = true
+			continue
+		}
+		if rawURL == "" {
+			continue
+		}
+		if ct == "video/mp4" || (ct == "" && isMP4URL(rawURL)) {
+			upsert(rawURL, v.Bitrate)
+		}
+	}
+
+	if fb := strings.TrimSpace(fallbackURL); fb != "" {
+		if isPlaylistURL(fb) {
+			hasHLS = true
+		} else if isMP4URL(fb) {
+			upsert(fb, 0)
+		}
+	}
+
+	if len(byURL) == 0 {
+		return nil, hasHLS
+	}
+
+	list := make([]rankedVideoCandidate, 0, len(byURL))
+	for _, c := range byURL {
+		list = append(list, c)
+	}
+	slices.SortStableFunc(list, func(a, b rankedVideoCandidate) int {
+		if a.bitrate != b.bitrate {
+			if a.bitrate > b.bitrate {
+				return -1
+			}
+			return 1
+		}
+		if a.pixels != b.pixels {
+			if a.pixels > b.pixels {
+				return -1
+			}
+			return 1
+		}
+		if a.order < b.order {
+			return -1
+		}
+		if a.order > b.order {
+			return 1
+		}
+		return 0
+	})
+
+	urls := make([]string, len(list))
+	for i, c := range list {
+		urls[i] = c.url
+	}
+	return urls, hasHLS
+}
+
+func fxTweetCanonicalURL(t *fxTweet) string {
+	if t == nil {
+		return ""
+	}
+	if ref, ok := ParseTweetURL(t.URL); ok {
+		return ref.CanonicalURL
+	}
+	id := strings.TrimSpace(t.ID)
+	if !tweetIDRegex.MatchString(id) {
+		return ""
+	}
+	user := "i"
+	if t.Author != nil {
+		if handle := strings.TrimPrefix(strings.TrimSpace(t.Author.ScreenName), "@"); handle != "" {
+			user = handle
+		}
+	}
+	return fmt.Sprintf("https://x.com/%s/status/%s", user, id)
+}
+
 func (m fxMediaItem) isVideo() bool {
 	return !strings.EqualFold(m.Type, "photo") && !strings.EqualFold(m.Type, "image")
+}
+
+func (m fxMediaItem) downloadCandidates() []string {
+	if len(m.candidateURLs) > 0 {
+		return m.candidateURLs
+	}
+	if u := strings.TrimSpace(m.URL); u != "" {
+		return []string{u}
+	}
+	return nil
 }
 
 func (m fxMediaItem) requiresYtdlp() bool {
 	if !m.isVideo() {
 		return false
 	}
+	if len(m.candidateURLs) > 0 {
+		return false
+	}
 	if m.URL == "" {
 		return true
 	}
 	// Playlists are inputs to the extractor, never playable attachments.
-	u, err := url.Parse(m.URL)
-	if err != nil {
-		return false
-	}
-	ext := strings.ToLower(path.Ext(u.Path))
-	return ext == ".m3u8" || ext == ".mpd" || m.Format == "m3u8"
+	return isPlaylistURL(m.URL) || strings.EqualFold(m.Format, "m3u8")
 }
 
 func collectFxMedia(t *fxTweet) []fxMediaItem {
-	seen := make(map[string]bool)
+	idxByURL := make(map[string]int)
+	addEmpty := make(map[string]bool)
 	var out []fxMediaItem
-	add := func(m fxMediaItem, defaultType string) {
-		m.URL = strings.TrimSpace(m.URL)
-		if m.URL != "" && seen[m.URL] {
-			return
+
+	registerURLs := func(idx int, urls ...string) {
+		for _, u := range urls {
+			if u != "" {
+				idxByURL[u] = idx
+			}
 		}
-		seen[m.URL] = true
+	}
+
+	add := func(m fxMediaItem, defaultType string, fromQuote, fromArticle bool, sourceURL string) {
+		origURL := strings.TrimSpace(m.URL)
+		m.URL = origURL
 		if m.Type == "" {
 			m.Type = defaultType
 		}
+		m.fromQuote = fromQuote
+		m.fromArticle = fromArticle
+		m.sourceURL = sourceURL
+
+		if m.isVideo() {
+			ranked, hasHLS := rankFxVideoVariants(origURL, m.Variants)
+			m.hasHLS = m.hasHLS || hasHLS
+			if len(ranked) > 0 {
+				m.URL = ranked[0]
+				m.candidateURLs = ranked
+			}
+		}
+
+		existingIdx := -1
+		if origURL != "" {
+			if idx, ok := idxByURL[origURL]; ok {
+				existingIdx = idx
+			}
+		}
+		if existingIdx < 0 && m.URL != "" {
+			if idx, ok := idxByURL[m.URL]; ok {
+				existingIdx = idx
+			}
+		}
+		if existingIdx < 0 {
+			for _, u := range m.candidateURLs {
+				if idx, ok := idxByURL[u]; ok {
+					existingIdx = idx
+					break
+				}
+			}
+		}
+
+		if existingIdx >= 0 {
+			if out[existingIdx].isVideo() && m.isVideo() && (len(m.Variants) > 0 || len(m.candidateURLs) > 0 || m.hasHLS) {
+				mergedVariants := make([]fxVideoVariant, 0, len(out[existingIdx].Variants)+len(m.Variants))
+				mergedVariants = append(mergedVariants, out[existingIdx].Variants...)
+				mergedVariants = append(mergedVariants, m.Variants...)
+				extra := make([]fxVideoVariant, len(mergedVariants), len(mergedVariants)+len(out[existingIdx].candidateURLs)+len(m.candidateURLs))
+				copy(extra, mergedVariants)
+				for _, u := range out[existingIdx].candidateURLs {
+					extra = append(extra, fxVideoVariant{ContentType: "video/mp4", URL: u})
+				}
+				for _, u := range m.candidateURLs {
+					extra = append(extra, fxVideoVariant{ContentType: "video/mp4", URL: u})
+				}
+				fallback := out[existingIdx].URL
+				if fallback == "" {
+					fallback = m.URL
+				}
+				ranked, hasHLS := rankFxVideoVariants(fallback, extra)
+				out[existingIdx].Variants = mergedVariants
+				out[existingIdx].hasHLS = out[existingIdx].hasHLS || m.hasHLS || hasHLS
+				if len(ranked) > 0 {
+					out[existingIdx].URL = ranked[0]
+					out[existingIdx].candidateURLs = ranked
+				}
+				if out[existingIdx].sourceURL == "" {
+					out[existingIdx].sourceURL = sourceURL
+				}
+				if out[existingIdx].Width == 0 && m.Width > 0 {
+					out[existingIdx].Width = m.Width
+				}
+				if out[existingIdx].Height == 0 && m.Height > 0 {
+					out[existingIdx].Height = m.Height
+				}
+				if out[existingIdx].Type == "" && m.Type != "" {
+					out[existingIdx].Type = m.Type
+				}
+				registerURLs(existingIdx, origURL, m.URL)
+				registerURLs(existingIdx, out[existingIdx].candidateURLs...)
+			}
+			return
+		}
+
+		if m.URL == "" {
+			emptyKey := fmt.Sprintf("%v|%v|%s", fromQuote, fromArticle, sourceURL)
+			if addEmpty[emptyKey] {
+				return
+			}
+			addEmpty[emptyKey] = true
+		}
+
+		idx := len(out)
 		out = append(out, m)
+		registerURLs(idx, origURL, m.URL)
+		registerURLs(idx, m.candidateURLs...)
 	}
 
-	player := false
-	for ; t != nil; t = t.Quote {
-		player = player || t.EmbedCard == "player"
+	var player, playerFromQuote bool
+	var playerSourceURL string
+	isQuote := false
+	for ; t != nil; t, isQuote = t.Quote, true {
+		srcURL := fxTweetCanonicalURL(t)
+		if t.EmbedCard == "player" && !player {
+			player = true
+			playerFromQuote = isQuote
+			playerSourceURL = srcURL
+		}
 		if media := t.Media; media != nil {
 			for _, m := range media.All {
-				add(m, "")
+				add(m, "", isQuote, false, srcURL)
 			}
 			for _, m := range media.Photos {
-				add(m, "photo")
+				add(m, "photo", isQuote, false, srcURL)
 			}
 			for _, m := range media.Videos {
-				add(m, "video")
+				add(m, "video", isQuote, false, srcURL)
 			}
 			if media.External != nil {
-				add(fxMediaItem{Type: "video"}, "")
+				add(fxMediaItem{Type: "video"}, "", isQuote, false, srcURL)
 			}
 		}
 		if a := t.Article; a != nil {
 			if cover := a.CoverMedia; cover != nil && (cover.Info.ImageURL != "" || cover.Info.Video != nil) {
-				add(cover.file(), "")
+				add(cover.file(), "", isQuote, true, srcURL)
 			}
 			for _, m := range a.MediaEntities {
-				add(m.file(), "")
+				add(m.file(), "", isQuote, true, srcURL)
 			}
 		}
 	}
 	if player && !slices.ContainsFunc(out, fxMediaItem.isVideo) {
-		add(fxMediaItem{Type: "video"}, "")
+		add(fxMediaItem{Type: "video"}, "", playerFromQuote, false, playerSourceURL)
 	}
 	return out
 }
@@ -1820,16 +2344,55 @@ func (w *Worker) downloadAndAttachMedia(
 	existingHashes map[string]bool,
 	maxBytes int64,
 ) error {
-	dlCtx, cancel := context.WithTimeout(ctx, defaultMediaDLTimeout)
+	candidates := m.downloadCandidates()
+	if len(candidates) == 0 {
+		return errors.New("empty media URL")
+	}
+	var lastErr error
+	for _, rawURL := range candidates {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err := w.downloadAndAttachMediaURL(ctx, item, prefix, user, refID, idx, m, rawURL, existingHashes, maxBytes)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !errors.Is(err, errDownloadLimit) {
+			return err
+		}
+	}
+	return lastErr
+}
+
+func (w *Worker) downloadAndAttachMediaURL(
+	ctx context.Context,
+	item *model.Item,
+	prefix, user, refID string,
+	idx int,
+	m fxMediaItem,
+	rawURL string,
+	existingHashes map[string]bool,
+	maxBytes int64,
+) error {
+	timeout := defaultMediaDLTimeout
+	if m.isVideo() {
+		timeout = defaultVideoDLTimeout
+	}
+	dlCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, m.URL, nil)
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; wzyrm/0.1)")
 
-	resp, err := w.client.Do(req)
+	client := *w.client
+	if m.isVideo() && client.Timeout > 0 && client.Timeout < timeout {
+		client.Timeout = timeout
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -1839,19 +2402,27 @@ func (w *Worker) downloadAndAttachMedia(
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	ct := resp.Header.Get("Content-Type")
-	ext := inferMediaExt(m.URL, m.Type, ct)
+	ext := inferMediaExt(rawURL, m.Type, ct)
 	safeUser := sanitizeUserToken(user)
 	filename := fmt.Sprintf("%s_%s_%s_%d%s", prefix, safeUser, sanitizeUserToken(refID), idx, ext)
 	kind, normMime := storage.ClassifyAttachment(filename, ct)
 
 	var widthPtr, heightPtr *int
-	if m.Width > 0 {
-		wv := m.Width
-		widthPtr = &wv
+	if rawURL == m.URL {
+		if m.Width > 0 {
+			wv := m.Width
+			widthPtr = &wv
+		}
+		if m.Height > 0 {
+			hv := m.Height
+			heightPtr = &hv
+		}
 	}
-	if m.Height > 0 {
-		hv := m.Height
-		heightPtr = &hv
+	if (widthPtr == nil || heightPtr == nil) && m.isVideo() {
+		if dw, dh := parseURLVideoDims(rawURL); dw > 0 && dh > 0 {
+			widthPtr = &dw
+			heightPtr = &dh
+		}
 	}
 
 	_, err = w.attachMediaResponse(ctx, item, resp, db.CreateAttachmentInput{
