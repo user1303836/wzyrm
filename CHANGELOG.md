@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.29] - 2026-12-25
+
+Lossless, uncompressed original-quality X/Twitter and vertical video downloads with automatic size-cap step-down and ranked FxTwitter variant fallback.
+
+### Fixed
+
+- **Uncompressed Original X/Twitter & Vertical Video Downloads:** Replaces the YouTube-oriented `-f` selector (`+ba[ext=m4a]` and raw `[height<=1080]`, which disqualified 4K/1080p/720p portrait X videos and dropped them to tiny `480×852` / ~735 kbps progressive MP4s) with uncapped lossless format sorting (`-f "bv*+ba/b/bv*" -S "res,fps,proto:https,tbr,vcodec:h264,acodec:aac,ext:mp4:m4a" --merge-output-format mp4`)—downloading full 4K/1080p original streams without transcoding while also fixing portrait clipping on Instagram, TikTok, Bluesky, Reddit, and Vimeo (leaving YouTube selection unchanged).
+- **Retry-Only Size-Cap Step-Down & FxTwitter Variant Ranking:** Avoids false downgrades from X's 3–10× inflated `filesize_approx` estimates by stepping down resolution (`1080 → 720 → 480`) only when real file size exceeds the configured download limit; ranks FxTwitter `media.videos[].variants[]` by highest `(bitrate, W×H)` with a 5-minute video fallback timeout; and preserves quoted-tweet and X Article videos without letting quoted `.info.json` overwrite the parent tweet's `LinkEmbed`.
+
 ## [0.4.28] - 2026-12-24
 
 Universal real-browser visual capsules for archived web articles—preserving HTML/CSS Grid & Flexbox diagrams, dark/light theme–aware SVGs, CSS color-swatch legends, and client-rendered `<canvas>` / JS charts cleanly offline in both inline expanded cards and Reader, plus discoverable Refresh controls.
