@@ -797,10 +797,15 @@ html, body {
   height: auto !important;
   width: 100% !important;
   max-width: 100% !important;
-  overflow: hidden !important;
   scrollbar-gutter: auto !important;
   background: transparent !important;
   background-image: none !important;
+}
+html {
+  overflow: hidden !important;
+}
+body {
+  overflow: visible !important;
 }
 #wzyrm-mount {
   display: flow-root !important;
@@ -1737,18 +1742,25 @@ export function measureCapsuleLayout(
   }
 
   let scale = 1;
+  let finalWidth = safeContainerW;
   let finalHeight = naturalHeight + 2;
   if (naturalWidth > safeContainerW + 2) {
-    scale = Math.max(0.25, safeContainerW / naturalWidth);
+    // Shrink smoothly to fit wide fixed layouts (e.g. 1140px inside a 252px mobile frame)
+    // without right-edge cropping; only floor at 0.05 for extreme >5000px canvases, where
+    // finalWidth > safeContainerW signals the host container to allow horizontal scrolling.
+    const fitTargetW = Math.max(1, safeContainerW - 1);
+    scale = Math.max(0.05, Math.min(1, fitTargetW / naturalWidth));
     mountEl.style.width = `${naturalWidth}px`;
     mountEl.style.maxWidth = 'none';
     mountEl.style.transform = `scale(${scale})`;
+    const scaledW = Math.ceil(naturalWidth * scale);
+    finalWidth = scaledW > safeContainerW ? scaledW + 2 : safeContainerW;
     finalHeight = Math.ceil(naturalHeight * scale) + 2;
   }
 
   const clampedHeight = Math.max(32, Math.min(maxHeight, finalHeight));
   return {
-    width: safeContainerW,
+    width: finalWidth,
     height: clampedHeight,
     naturalWidth,
     naturalHeight,

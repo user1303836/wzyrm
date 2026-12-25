@@ -125,7 +125,8 @@
       if (Math.abs(measured.height - measuredHeight) >= 1) {
         measuredHeight = measured.height;
       }
-      if (zoomMode && zoomScale > 1) {
+      const needsExplicitWidth = (zoomMode && zoomScale > 1) || measured.width > layoutW + 2;
+      if (needsExplicitWidth) {
         if (Math.abs(measured.width - measuredWidth) >= 1) {
           measuredWidth = measured.width;
         }
@@ -289,13 +290,14 @@
   bind:this={stageEl}
   class="capsule-shell"
   class:is-zoom={zoomMode}
+  class:has-scroll-x={!zoomMode && measuredWidth > 0}
   class:is-ready={ready}
   class:has-dark-backdrop={adaptMode === 'dark-backdrop'}
   data-article-capsule={capsule.id}
   data-capsule-kind={capsule.kind || 'diagram'}
   data-capsule-adapt={adaptMode}
   data-search-ignore
-  style:width={zoomMode && zoomScale > 1 && measuredWidth > 0 ? `${measuredWidth}px` : undefined}
+  style:width={zoomMode && measuredWidth > 0 ? `${measuredWidth}px` : undefined}
 >
   {#if visible}
     <iframe
@@ -308,7 +310,7 @@
       referrerpolicy="no-referrer"
       inert={!zoomMode}
       tabindex="-1"
-      style:width={zoomMode && zoomScale > 1 && measuredWidth > 0 ? `${measuredWidth}px` : undefined}
+      style:width={measuredWidth > 0 ? `${measuredWidth}px` : undefined}
       style:height={`${displayHeight}px`}
       style:color-scheme={effectiveAppearance}
       onload={() => {
@@ -353,6 +355,9 @@
   .capsule-shell.has-dark-backdrop {
     background: var(--bg-media);
     border-color: var(--border-subtle);
+  }
+  .capsule-shell.has-scroll-x {
+    overflow-x: auto;
   }
   .capsule-shell.is-zoom {
     border: 0;

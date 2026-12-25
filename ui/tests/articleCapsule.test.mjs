@@ -10,6 +10,7 @@ import {
   capsuleBaseCSS,
   isSafeCapsuleId,
   isTrustedHubPath,
+  measureCapsuleLayout,
   parseColorLuminance,
   rewritePrefersColorSchemeMedia,
   sanitizeCapsuleCSS,
@@ -204,7 +205,10 @@ test('capsule base & adapt CSS ensure readable inert links, single-owner zoom wi
   assert.equal(darkAdapt.includes('margin-block: 0 !important;'), true);
   assert.equal(darkAdapt.includes('display: flow-root !important;'), true);
   assert.equal(darkAdapt.includes('min-height: 0 !important;'), true);
-  // #wzyrm-mount must NOT force width: 100% !important so zoom scaling has a single owner.
+  // #wzyrm-mount must NOT force width: 100% !important so zoom scaling has a single owner,
+  // and body must keep overflow: visible !important so 1.5x transforms never clip at unscaled body height.
+  assert.match(darkAdapt, /html\s*\{[^}]*overflow:\s*hidden\s*!important;/);
+  assert.match(darkAdapt, /body\s*\{[^}]*overflow:\s*visible\s*!important;/);
   const mountRule = darkAdapt.slice(darkAdapt.indexOf('#wzyrm-mount {'), darkAdapt.indexOf('[data-wzyrm-ancestor'));
   assert.equal(mountRule.includes('width: 100% !important'), false);
   assert.equal(darkAdapt.includes('filter: invert'), false);
@@ -212,6 +216,46 @@ test('capsule base & adapt CSS ensure readable inert links, single-owner zoom wi
   const invertAdapt = capsuleAdaptCSS('dark', 'invert-dark');
   assert.equal(invertAdapt.includes('filter: invert(0.9) hue-rotate(180deg);'), true);
   assert.equal(invertAdapt.includes('filter: invert(1) hue-rotate(180deg);'), true);
+});
+
+test('measureCapsuleLayout fits wide fixed layouts (1140px in 252px) without right-edge crop and scales 1.5x cleanly', () => {
+  const makeFixture = (w, h) => {
+    const mountEl = { style: { transform: '', width: '', maxWidth: '' } };
+    const innerEl = {
+      scrollWidth: w,
+      scrollHeight: h,
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: w, bottom: h, width: w, height: h })
+    };
+    const rootEl = {
+      localName: 'figure',
+      children: [],
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: w, bottom: h, width: w, height: h })
+    };
+    return { skeleton: { mountEl }, innerEl, rootEl };
+  };
+
+  // Fixed 1140x680 layout in a 252px (360px viewport) Fit frame: shrinks smoothly below 0.25 with zero crop.
+  const f1 = makeFixture(1140, 680);
+  const fitNarrow = measureCapsuleLayout(f1.skeleton, f1.innerEl, f1.rootEl, 252, 4800, 1);
+  assert.equal(fitNarrow.empty, false);
+  assert.ok(fitNarrow.scale < 0.25, `expected scale < 0.25, got ${fitNarrow.scale}`);
+  assert.ok(1140 * fitNarrow.scale <= 252, `scaled width ${1140 * fitNarrow.scale} must fit inside 252px`);
+  assert.equal(fitNarrow.width, 252);
+  assert.equal(f1.skeleton.mountEl.style.width, '1140px');
+  assert.equal(f1.skeleton.mountEl.style.maxWidth, 'none');
+
+  // Same 1140x680 layout in Zoom 1.5x -> full 1712x1022 unclipped dimensions.
+  const f2 = makeFixture(1140, 680);
+  const zoomed = measureCapsuleLayout(f2.skeleton, f2.innerEl, f2.rootEl, 252, 4800, 1.5);
+  assert.equal(zoomed.scale, 1.5);
+  assert.equal(zoomed.width, 1712);
+  assert.equal(zoomed.height, 1022);
+
+  // Extreme 10000x400 mural hitting the 0.05 floor exposes horizontal scroll width (> 252) rather than cropping.
+  const f3 = makeFixture(10000, 400);
+  const extreme = measureCapsuleLayout(f3.skeleton, f3.innerEl, f3.rootEl, 252, 4800, 1);
+  assert.equal(extreme.scale, 0.05);
+  assert.equal(extreme.width, 502);
 });
 
 test('Reader saved-quote fallback locates figure-text highlights in saved plain text both initially and after refresh', () => {
