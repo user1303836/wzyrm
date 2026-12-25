@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.28] - 2026-12-24
+
+Universal real-browser visual capsules for archived web articles—preserving HTML/CSS Grid & Flexbox diagrams, dark/light theme–aware SVGs, CSS color-swatch legends, and client-rendered `<canvas>` / JS charts cleanly offline in both inline expanded cards and Reader, plus discoverable Refresh controls.
+
+### Added
+
+- **Universal Inert Visual Capsules (`wzyrm.visual_bundle.v1`):** Replaces per-site CSS-in-Go emulation with sanitized, offline-durable visual capsules stored as two deduplicated content-addressed blobs per article (`#wzyrm-style-` shared CSS + `#wzyrm-capsules-` bundle in `link_embed_media`, inheriting channel ACLs, trash GC, copy, backup, and handoff). Preserves whole visual units—HTML/CSS Grid & Flexbox architecture diagrams with nested arrow SVGs, CSS-variable / `oklch()` / `color-mix()` / `light-dark()` inline SVGs, CSS `::before` color-swatch legends, and multi-column figures—rendered natively by the browser/WebView inside scriptless `sandbox="allow-same-origin"` frames with a constant zero-network CSP (`default-src 'none'; script-src 'none'`), pre-mount DOM-clobbering guards, stripped `<a href>` navigation, zero-trust `data-wzyrm-asset` binding, and parent `ResizeObserver` sizing.
+- **Native 5-Theme Coherence & Upgraded Figure Zoom:** Synchronizes wzyrm's Light/Paper/Mono/Dark/Charcoal and custom themes directly into archived CSS via zero-width-safe recursive CSSOM `@media (prefers-color-scheme)` overrides (`(min-width: 999999px)`), matching `color-scheme`, and detected site theme hooks—eliminating glaring light mats in Dark Mode while keeping CSS Color 4 (`oklch`/`oklab`/`color(srgb)`) dark charts native and adapting single-theme light diagrams cleanly. Adds `Auto` / `Light` / `Dark` appearance overrides (with palette-matched stage backing), unclipped `1.5×` Zoom scrolling, and full shrink-to-fit on wide fixed layouts in `FigureZoomModal`.
+- **Optional SSRF-Isolated Headless Browser Capture (`CGO_ENABLED=0`):** Automatically upgrades dynamic `<canvas>` and JS-hydrated chart articles when a local Chromium/Chrome/Edge/Brave binary is available, routing every subresource request through Go's `safeDialContext` via `--remote-debugging-pipe` + CDP `Fetch.enable` with strict HTTP(S) redirect checks and DNS/QUIC/WebRTC egress locks, feeding captured PNGs and dynamic CSSOM rules through the same pure-Go sanitizer (and degrading cleanly to static capsules + honest omissions when unavailable).
+- **Inline Card Parity & Discoverable Refresh Controls:** Renders visual capsules identically in both inline expanded Stream cards (`ItemCard`) and `ReaderModal`, and adds a clear labeled **Refresh** button to both the Reader header (responsively preserving Refresh + Close down to `320px`) and inline expanded card actions.
+
+### Fixed
+
+- **Fail-Closed Refresh Preservation:** Refreshing an existing browser-captured or visual-rich article now returns `503 Service Unavailable` and preserves the previous archive byte-for-byte if headless capture is unavailable, times out, hits blocked dependent subresources, or encounters a local blob write failure—while still allowing genuine source edits and ordinary re-archives to succeed cleanly.
+- **Saved Figure Highlights, Share-Bar Filtering & Narrow Viewports:** Reopening a saved highlight whose text lives inside a figure automatically switches Reader to saved plain text and restores the exact highlight range; inline article share-button strips are excluded from visual capsules; viewport-height (`vh`/`dvh`) traps on visual subtrees are neutralized; and long inline `<code>` tokens wrap cleanly on narrow viewports.
+
 ## [0.4.27] - 2026-12-24
 
 Holistic offline article archiving and Reader rendering for inline SVG graphs and diagrams, HTML tables, math, Mermaid, callouts, disclosures, honest zero-silent-drop omission placeholders, and one-click article refresh for existing saved posts.
