@@ -103,7 +103,7 @@ func extractArticleRichFromNode(doc *html.Node, base *url.URL, title string, opt
 		skipNodes:      make(map[*html.Node]bool),
 	}
 	if opts.EnableCapsules {
-		state.visual = newVisualPlan(doc, root, base, opts.StyleSheets)
+		state.visual = newVisualPlan(doc, root, base, opts.StyleSheets, state.skipNodes)
 	}
 	w := articleWriter{base: base, state: state}
 	w.render(root)

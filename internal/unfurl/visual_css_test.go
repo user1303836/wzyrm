@@ -73,3 +73,28 @@ func TestVisualCSSPreventsViewportFeedback(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestVisualCSSRemovesViewportHeightsWithoutInflatingFrames(t *testing.T) {
+	for _, size := range []string{"100vh", "100dvh!important", "calc(100SVH - 2em)", "max(30px, 99.5lvh)", "100vb", "var(--fallback, 100VH)"} {
+		for _, prop := range []string{"height", "min-height", "block-size", "min-block-size"} {
+			src := prop + ":72px;" + prop + ":" + size + ";width:90vw;color:navy"
+			got := visualInlineStyle(src)
+			if got != prop+":72px;width:90vw;color:navy;" {
+				t.Errorf("inline %q: %q", src, got)
+			}
+		}
+	}
+	css := collectVisualStyles([]StyleSheetInput{{CSS: `:root{--screen:100dvh;--ink:blue}
+    @media screen {.page .frame {min-height:5em;min-height:100dvh;height:96px;height:calc(95vh - 2em);width:100%}}
+    .frame svg{height:6.5em;max-height:480px;fill:var(--ink)}`}}).css
+	for _, bad := range []string{"100vw", "95vw", "dvh", "95vh", "--screen:"} {
+		if strings.Contains(css, bad) {
+			t.Errorf("retained viewport height %q in %s", bad, css)
+		}
+	}
+	for _, want := range []string{"min-height:5em", "height:96px", "height:6.5em", "max-height:480px", "--ink:blue", "width:100%"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("lost %q in %s", want, css)
+		}
+	}
+}

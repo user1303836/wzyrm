@@ -43,7 +43,7 @@ type visualContent struct {
 
 type visualSanitizer struct {
 	base                    *url.URL
-	skip                    *html.Node
+	skip                    map[*html.Node]bool
 	nodes, size, imageBytes int
 	compiler                svgCompiler
 	assetKeys               map[string]string
@@ -52,7 +52,7 @@ type visualSanitizer struct {
 
 // Rebuild from allowlisted nodes. The SVG reference budget also covers
 // references between separate SVGs within the same isolated document.
-func sanitizeVisual(root, skip, legend *html.Node, base *url.URL) (visualContent, error) {
+func sanitizeVisual(root *html.Node, skip map[*html.Node]bool, legend *html.Node, base *url.URL) (visualContent, error) {
 	s := visualSanitizer{base: base, skip: skip, assetKeys: make(map[string]string)}
 	s.compiler.ids = make(map[string]*svgElement)
 	s.content.assets = make(map[string]visualAsset)
@@ -212,7 +212,7 @@ func visualAttrs(n *html.Node) map[string]string {
 }
 
 func (s *visualSanitizer) build(n *html.Node, ns string, depth int) (*svgElement, error) {
-	if n == nil || n == s.skip {
+	if n == nil || s.skip[n] {
 		return nil, nil
 	}
 	s.nodes++

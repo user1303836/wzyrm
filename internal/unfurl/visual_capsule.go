@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/net/html"
 
@@ -19,6 +20,7 @@ type visualPlan struct {
 	styles       visualStyles
 	units        map[*html.Node]visualUnit
 	mounts       map[*html.Node]string
+	skipNodes    map[*html.Node]bool
 	needsBrowser bool
 	anchor       string
 	bundle       visualBundle
@@ -31,24 +33,28 @@ type visualUnit struct {
 }
 
 type visualEvidence struct {
-	primary                                                   *html.Node
-	label                                                     string
-	svgs, images, boxes, bars, layouts, painted               int
-	text, role, legend, group, prose, native, blocked, figure bool
+	primary                                *html.Node
+	label                                  string
+	svgs, images, boxes, bars              int
+	layouts, painted, controls             int
+	text, staticLabel, role, legend, group bool
+	prose, native, blocked, figure         bool
 }
 
 var (
+	visualActionHint = regexp.MustCompile(`(?i)(?:^|[\s_-])(?:share|sharing|social|actions?|toolbar|sharebuttons|sharelinks)(?:[\s_-]|$)`)
 	visualLayoutHint = regexp.MustCompile(`(?i)(?:^|;)\s*(?:display\s*:\s*(?:inline-)?(?:flex|grid)\b|grid(?:-area|-template(?:-areas|-columns|-rows)?)?\s*:)`)
 	visualPaintHint  = regexp.MustCompile(`(?i)(?:^|;)\s*(?:background(?:-color|-image)?|border(?:-color)?|outline|box-shadow|fill|stroke)\s*:`)
 	visualBarHint    = regexp.MustCompile(`(?i)(?:^|;)\s*(?:width|height|inline-size|block-size|flex-basis)\s*:\s*[.0-9]+%`)
 )
 
-func newVisualPlan(doc, root *html.Node, base *url.URL, sheets []StyleSheetInput) *visualPlan {
+func newVisualPlan(doc, root *html.Node, base *url.URL, sheets []StyleSheetInput, skipNodes map[*html.Node]bool) *visualPlan {
 	p := &visualPlan{
-		styles: collectVisualStyles(sheets),
-		units:  make(map[*html.Node]visualUnit),
-		mounts: make(map[*html.Node]string),
-		anchor: strings.TrimSuffix(BuildReservedFigureURL(base, ""), db.ReservedFigureFragmentPrefix),
+		styles:    collectVisualStyles(sheets),
+		units:     make(map[*html.Node]visualUnit),
+		mounts:    make(map[*html.Node]string),
+		skipNodes: skipNodes,
+		anchor:    strings.TrimSuffix(BuildReservedFigureURL(base, ""), db.ReservedFigureFragmentPrefix),
 	}
 	p.inspect(root, false)
 	if len(p.units) == 0 {
@@ -142,7 +148,9 @@ func (e *visualEvidence) include(c visualEvidence) {
 	e.bars += c.bars
 	e.layouts += c.layouts
 	e.painted += c.painted
+	e.controls += c.controls
 	e.text = e.text || c.text
+	e.staticLabel = e.staticLabel || c.staticLabel
 	e.role = e.role || c.role
 	e.legend = e.legend || c.legend
 	e.prose = e.prose || c.prose
@@ -156,6 +164,9 @@ func (e *visualEvidence) include(c visualEvidence) {
 func (p *visualPlan) inspect(n *html.Node, inFigure bool) (e visualEvidence) {
 	if n.Type == html.TextNode {
 		e.text = strings.TrimSpace(n.Data) != ""
+		e.staticLabel = e.text && strings.ContainsFunc(n.Data, func(r rune) bool {
+			return unicode.IsLetter(r) || unicode.IsNumber(r)
+		})
 		return
 	}
 	if n.Type != html.ElementNode || hasAttr(n, "hidden") || hasHiddenInlineStyle(getAttr(n, "style")) {
@@ -163,7 +174,10 @@ func (p *visualPlan) inspect(n *html.Node, inFigure bool) (e visualEvidence) {
 	}
 	role := visualRole(n)
 	switch n.Data {
-	case "style", "script", "template", "noscript", "nav", "header", "footer", "form", "dialog", "button", "input", "select", "textarea":
+	case "button":
+		e.controls = 1
+		return
+	case "style", "script", "template", "noscript", "nav", "header", "footer", "form", "dialog", "input", "select", "textarea":
 		return
 	case "svg":
 		e.svgs = 1
@@ -217,6 +231,9 @@ func (p *visualPlan) inspect(n *html.Node, inFigure bool) (e visualEvidence) {
 	children, parts, groups, labels := 0, 0, 0, 0
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		child := p.inspect(c, inFigure || figure || role)
+		if p.skipNodes[c] {
+			continue
+		}
 		if c.Type == html.TextNode && child.text {
 			previous = nil
 		}
@@ -244,6 +261,25 @@ func (p *visualPlan) inspect(n *html.Node, inFigure bool) (e visualEvidence) {
 			}
 		}
 		e.include(child)
+	}
+	// Control icons and separators can look like a grid. A chart toolbar
+	// can also contain static labels that need to stay with the graphic.
+	hasGraphic := figure || e.figure || e.role || e.primary != nil || e.images > 0 || e.bars > 0
+	if !hasGraphic && !e.blocked && !e.native {
+		controlRole := strings.ToLower(strings.TrimSpace(getAttr(n, "role")))
+		if n.Data == "a" || controlRole == "button" || controlRole == "link" {
+			return visualEvidence{controls: 1, text: e.text}
+		}
+		if e.controls > 0 && !e.legend && !e.prose && e.svgs == 0 && !isSemanticRootTag(n) {
+			hint := getAttr(n, "id") + " " + getAttr(n, "class") + " " + getAttr(n, "aria-label")
+			if !e.staticLabel && (controlRole == "toolbar" || visualActionHint.MatchString(hint)) {
+				p.skipNodes[n] = true
+				return visualEvidence{}
+			}
+			if !e.staticLabel && e.controls >= 2 || n.Data == "span" && e.boxes == 0 {
+				return visualEvidence{controls: e.controls, text: e.text, staticLabel: e.staticLabel}
+			}
+		}
 	}
 	if !e.text && children == 0 && (n.Data == "div" || n.Data == "span" || n.Data == "i" || n.Data == "b") {
 		if paint || getAttr(n, "class") != "" || getAttr(n, "style") != "" {
@@ -366,7 +402,10 @@ func (s *articleState) addVisual(n *html.Node, unit visualUnit, alt string) (str
 	if len(p.bundle.Capsules) >= maxInlineSVGs {
 		return "", ""
 	}
-	content, err := sanitizeVisual(n, unit.caption, unit.legend, s.base)
+	if unit.caption != nil {
+		s.skipNodes[unit.caption] = true
+	}
+	content, err := sanitizeVisual(n, s.skipNodes, unit.legend, s.base)
 	if err != nil || unit.svg != nil && !content.draws {
 		return "", ""
 	}

@@ -229,3 +229,55 @@ func TestVisualCapsuleNoBlankSVGAfterSanitizing(t *testing.T) {
 		t.Fatal(res.Markdown)
 	}
 }
+
+func TestVisualCapsuleExcludesActionClusters(t *testing.T) {
+	const controls = `<button>Copy link</button><span class="sep">,</span><button>Copy text</button><span class="sep">,</span><a href="/post">Post</a><span class="sep">,</span><a href="/send">Send</a>`
+	const css = `.row{display:inline-flex}.sep{background:transparent}.icon{width:14px;height:14px} .row a{border:0}`
+	for _, cluster := range []string{
+		`<aside class="story-meta"><time>March 7</time><div class="story-item__actions"><button>Listen</button><span class="story-item__share-inline row">` + controls + `</span></div></aside>`,
+		`<div class="post-content__social-tools row"><span><a href="/post"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M0 0H9"/></svg>Post</a></span><span><a href="/send">Send</a></span></div>`,
+		`<span aria-label="Share this article" class="row">` + controls + `</span>`,
+		`<div class="article-actions row">` + controls + `</div>`,
+	} {
+		r := visualExtract(t, `<article><p>`+visualIntro+`</p>`+cluster+`<img src="/real.png" alt="Original graphic"></article>`, css)
+		if r.HasVisualCapsules || r.NeedsBrowserCapture || strings.Contains(r.Markdown, "[!OMITTED") || strings.Contains(r.PlainText, "Send") || !strings.Contains(r.Markdown, "![Original graphic]") {
+			t.Errorf("controls captured: %q => %q", cluster, r.Markdown)
+		}
+	}
+}
+
+func TestVisualCapsuleKeepsLinksNativeAndDiagramsIntact(t *testing.T) {
+	const css = `.row{display:flex}.row span{background:gray}.bars{display:grid}.bars i{background:blue}`
+	src := `<article><p>` + visualIntro + `</p>
+    <span class="row"><span><a href="/docs">Manual</a></span><span><a href="/notes">Notes</a></span></span>
+    <span class="row"><span>Read</span><span><a href="/more">More</a></span></span>
+    <span class="post-share-buttons row"><button>Copy</button><span>,</span><a href="/send">Send</a></span>
+    <figure><div role="img" class="bars" aria-label="Distribution"><i style="width:12%"></i><i style="width:88%"></i></div><div class="plot-actions"><button>Share</button><button>Print</button></div><figcaption>Two bars.</figcaption></figure>
+    <div class="content-actions"><a href="/source"><svg viewBox="0 0 310 120" role="img" aria-label="Real chart"><path d="M0 0H120"/></svg></a></div>
+    </article>`
+	r := visualExtract(t, src, css)
+	b, _ := visualTestBundle(t, r, 2)
+	if !strings.Contains(r.Markdown, "[Manual](https://site.test/docs)") || !strings.Contains(r.Markdown, "[Notes](https://site.test/notes)") || !strings.Contains(r.Markdown, "[More](https://site.test/more)") || !strings.Contains(r.Markdown, "Two bars.") || strings.Contains(r.PlainText, "Send") {
+		t.Fatal(r.Markdown)
+	}
+	if !strings.Contains(b.Capsules["cap-1"].HTML, "width:88%") || strings.Contains(b.Capsules["cap-1"].HTML, "Print") || !strings.Contains(b.Capsules["cap-2"].HTML, "Real chart") {
+		t.Fatalf("unexpected visual boundary: %+v", b.Capsules)
+	}
+}
+
+func TestVisualCapsuleRetainsChartToolbarWithStaticLegend(t *testing.T) {
+	for _, key := range []string{
+		`<span data-series="cost">Cost per request</span>`,
+		`<span data-series="cost">Cost per request</span><span data-series="time">Latency</span>`,
+	} {
+		src := `<article><p>` + visualIntro + `</p><figure>
+		<div class="plot-toolbar"><div class="legend">` + key + `</div>
+		<div role="tablist"><button role="tab" aria-selected="true">Mean</button><button role="tab">Median</button></div></div>
+		<svg viewBox="0 0 320 120" aria-label="Usage timeline"><path d="M0 10L220 40"/></svg></figure></article>`
+		res := visualExtract(t, src, `.plot-toolbar{display:flex}.legend span::before{content:"";background:blue}`)
+		b, _ := visualTestBundle(t, res, 1)
+		if html := b.Capsules["cap-1"].HTML; !strings.Contains(html, "Cost per request") || !strings.Contains(html, "Mean") || !strings.Contains(res.PlainText, "Cost per request") {
+			t.Fatalf("lost chart key or active metric: %s", html)
+		}
+	}
+}

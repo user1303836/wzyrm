@@ -307,7 +307,16 @@ func visualCSSValue(key, value string) string {
 			return "relative"
 		}
 	}
-	if strings.ContainsAny(value, "vVcC") {
+	if strings.ContainsAny(value, "vVcC") && visualVerticalUnit.MatchString(value) {
+		// An article viewport has no meaningful height inside a frame sized
+		// to its content. Drop the override so a prior fixed size can win.
+		switch key {
+		case "height", "min-height", "max-height", "block-size", "min-block-size", "max-block-size":
+			return ""
+		}
+		if strings.HasPrefix(key, "--") {
+			return ""
+		}
 		value = visualVerticalUnit.ReplaceAllString(value, "${1}vw")
 	}
 	return value
