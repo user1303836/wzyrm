@@ -73,6 +73,7 @@ func TestVisualSanitizeFragmentReferences(t *testing.T) {
 
 func TestVisualSanitizeImageBinding(t *testing.T) {
 	root := visualTestUnit(t, `<figure><img src="javascript:evil"><img src="//bad:pass@outside.invalid/secret"><img src="#wzyrm-capsule-cap-1">
+	<img src="http://localhost/a"><img src="http://[::1]/b"><svg><image href="http://169.254.169.254/secret"/></svg>
     <img src="/a"><img src="/a"><svg><image xlink:href="/b"/></svg></figure>`)
 	base, _ := url.Parse("https://source.test/article")
 	content, err := sanitizeVisual(root, nil, base)

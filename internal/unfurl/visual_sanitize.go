@@ -1,6 +1,7 @@
 package unfurl
 
 import (
+	"net"
 	"net/url"
 	"regexp"
 	"sort"
@@ -260,6 +261,12 @@ func (s *visualSanitizer) image(n *html.Node) string {
 		raw := resolveURL(s.base, src)
 		u, err := url.Parse(raw)
 		if err != nil || u.Hostname() == "" || u.User != nil || db.IsReservedFigureURL(raw) {
+			return ""
+		}
+		// Do not enqueue literal local addresses. The fetcher's safe dialer
+		// also validates resolved names and every redirect at request time.
+		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		if ip := net.ParseIP(host); host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.Contains(host, "%") || ip != nil && isBlockedIP(ip) {
 			return ""
 		}
 		asset.OriginalURL = raw
