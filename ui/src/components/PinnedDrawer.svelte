@@ -313,7 +313,8 @@
 
 <style>
   @media (pointer: coarse) {
-    .pin-actions button, [data-pinned-file] button:not([data-attachment-select]) {
+    .pin-actions button, [data-pinned-file] button:not([data-attachment-select]),
+    aside > :global([data-wzyrm-part="action-toast"] button) {
       display: grid;
       place-items: center;
       min-width: 44px;

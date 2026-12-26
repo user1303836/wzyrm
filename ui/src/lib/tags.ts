@@ -1,6 +1,11 @@
 import { isCompositionKey } from './hotkeys.ts';
 import type { Attachment, Item, Tag } from './types';
 
+export interface SelectionTagEditor {
+  draft: string;
+  saving: boolean;
+}
+
 export function hasTag(tags: Tag[] | undefined, name: string) {
   const key = name.toLowerCase();
   return tags?.some(tag => tag.name.toLowerCase() === key) ?? false;

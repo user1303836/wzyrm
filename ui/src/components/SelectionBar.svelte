@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { WorkspaceSource } from '../lib/dragTargets';
+  import type { SelectionTagEditor } from '../lib/tags';
   import type { Attachment } from '../lib/types';
   import { formatComboDisplay, isMacPlatform } from '../lib/hotkeys';
   import {
@@ -16,6 +17,7 @@
     source,
     shelfCombo,
     actionsHeight = $bindable(0),
+    tagEditor = $bindable(null),
     onDownloadAll,
     onCopySelected,
     onTagSelected,
@@ -30,9 +32,10 @@
     source: WorkspaceSource;
     shelfCombo: string;
     actionsHeight?: number;
+    tagEditor: SelectionTagEditor | null;
     onDownloadAll: () => void;
     onCopySelected: (event: MouseEvent) => void;
-    onTagSelected: (tags: string[]) => void;
+    onTagSelected: (tags: string[], editor?: SelectionTagEditor | null) => void;
     onKeepOnShelf: () => void;
     onAddToThread?: (button: HTMLButtonElement) => void;
     onFloatImages?: (images: Attachment[]) => void;
@@ -42,17 +45,13 @@
   } = $props();
 
   let preparing = $state(false);
-  let tagging = $state(false);
   const count = $derived(source.entries.length);
   const includesPosts = $derived(source.entries.some(entry => !entry.attachment_id));
   const inTauri = isTauri();
   const selectedImages = $derived(selected.filter((a) => a.kind === 'image' && !a.source_offline));
 
   $effect(() => {
-    if (!selected.length) {
-      tagging = false;
-      actionsHeight = 0;
-    }
+    if (!selected.length) actionsHeight = 0;
     if (inTauri && selected.length > 0) {
       prewarmDragAttachments(selected);
     }
@@ -76,7 +75,7 @@
 {#if selected.length > 0}
   <div
     data-wzyrm-part="selection-bar"
-    class:tagging
+    class:tagging={tagEditor !== null}
     class="selection absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-max max-w-[calc(100%-24px)] overflow-x-auto rounded-[var(--radius-overlay)] bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex flex-wrap items-center justify-center gap-1 text-xs select-none animate-item-in"
     style="box-shadow: var(--shadow-popover);"
     bind:clientHeight={actionsHeight}
@@ -128,10 +127,13 @@
       </button>
     {/if}
 
-    {#if tagging}
-      <TagInput variant="selection" onAdd={onTagSelected} onClose={() => tagging = false} />
+    {#if tagEditor}
+      <TagInput variant="selection" bind:draft={tagEditor.draft} saving={tagEditor.saving}
+        onAdd={onTagSelected} onApply={tags => onTagSelected(tags, tagEditor)} onClose={() => tagEditor = null} />
+      <button type="button" onclick={() => tagEditor = null} disabled={tagEditor.saving}
+        class="px-1 py-1 cursor-pointer">Cancel</button>
     {:else}
-      <button type="button" onclick={() => tagging = true} title="Tag selected files" aria-label="Tag selected files"
+      <button type="button" onclick={() => tagEditor = { draft: '', saving: false }} title="Tag selected files" aria-label="Tag selected files"
         class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer whitespace-nowrap">
         <Icon name="tag" size={14} /><span class="hidden @[480px]/feed:inline">Tag</span>
       </button>
@@ -195,14 +197,14 @@
       min-height: 44px;
       justify-content: center;
     }
-    .selection :global(form input) { min-height: 44px; }
+    .selection :global(form input) { min-height: 44px; width: 8em; }
     .selection > button :global(svg) { width: 16px; height: 16px; }
-  }
-  @media (pointer: coarse) and (width < 560px) {
-    .selection > div:first-child { width: 100%; }
-    .divider, .selection > button span { display: none; }
-    .selection.tagging > div:first-child { order: -2; width: 40%; padding: 0; font-size: 12px; }
-    .selection.tagging > :global(form) { order: -1; flex: 1 1 58%; padding: 4px; min-width: 0; }
-    .selection.tagging :global(form input) { flex: 1; min-width: 0; }
+    @container (width < 560px) {
+      .selection > div:first-child { width: 100%; }
+      .divider, .selection > button span { display: none; }
+      .selection.tagging > div:first-child { order: -2; width: 40%; padding: 0; font-size: 12px; }
+      .selection.tagging > :global(form) { order: -1; flex: 1 1 58%; padding: 4px; min-width: 0; }
+      .selection.tagging :global(form input) { flex: 1; min-width: 0; }
+    }
   }
 </style>

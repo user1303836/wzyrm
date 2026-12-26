@@ -3,11 +3,13 @@
   import { isTagDelimiter, parseTags } from '../lib/tags';
 
   let {
-    variant, draft = $bindable(''), onAdd, onClose
+    variant, draft = $bindable(''), saving = false, onAdd, onApply, onClose
   }: {
     variant: 'card' | 'inspector' | 'tab' | 'batch' | 'selection';
     draft?: string;
+    saving?: boolean;
     onAdd: (tags: string[]) => void;
+    onApply?: (tags: string[]) => void;
     onClose: () => void;
   } = $props();
 
@@ -19,7 +21,9 @@
   }
 
   function submit(close = false) {
+    if (saving) return;
     const tags = parseTags(draft, batch);
+    if (close && tags.length && onApply) return onApply(tags);
     draft = '';
     if (tags.length) onAdd(tags);
     if (close || !tags.length) onClose();
@@ -39,6 +43,7 @@
   <input
     bind:this={input}
     bind:value={draft}
+    readonly={saving}
     use:autofocus
     aria-label={variant === 'selection' ? 'Tags for selected files' : batch ? 'Tags for selected tabs' : 'Tag name'}
     placeholder={batch ? 'tag1, tag2' : variant === 'card' ? 'Add tag…' : 'tag…'}
@@ -54,7 +59,7 @@
       : `font-mono-meta px-1.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[var(--ink-primary)] outline-none ${variant === 'card' ? 'w-24' : 'w-20'} ${variant === 'tab' ? 'text-[10.5px] py-0.2' : 'text-[11px] py-0.5'}`}
   />
   {#if batch}
-    <button type="submit" onmousedown={(e) => e.preventDefault()}
+    <button type="submit" disabled={saving} onmousedown={(e) => e.preventDefault()}
       class="h-6 px-2 rounded-md border border-current/25 hover:bg-[var(--action-primary-hover)] font-medium cursor-pointer">
       Apply
     </button>

@@ -25,7 +25,7 @@
   import { filesStorageKey, selectVisible, type FileSort } from './lib/filesView';
   import type { LibraryHistory, LibraryPage, LibraryScope } from './lib/library';
   import { rememberOpened, remapRecentSearches } from './lib/exploreMemory';
-  import { matchedAttachments, taggedItem } from './lib/tags';
+  import { matchedAttachments, taggedItem, type SelectionTagEditor } from './lib/tags';
   import type {
     Attachment,
     BackupStatus,
@@ -678,6 +678,10 @@
   const selectedEntries = $derived(selectionEntries(selectedAttachments, selectedPosts));
   let lastSelectedAttId = $state<string | null>(null);
   const selectedIds = $derived(new Set([...selectedAttachments, ...selectedPosts].map(a => a.id)));
+  let selectionTag = $state<SelectionTagEditor | null>(null);
+  $effect(() => {
+    if (!selectedIds.size) selectionTag = null;
+  });
 
   let pinnedDrawerOpen = $state(false);
   let workspaceWidth = $state(0);
@@ -5148,8 +5152,13 @@
     changeTags(item, [], [tag], file);
   }
 
-  async function tagSelectedItems(tags: string[], files = selectedAttachments, posts = selectedPosts) {
-    if (!files.length && !posts.length) return;
+  async function tagSelectedItems(
+    tags: string[], editor: SelectionTagEditor | null = null,
+    files = selectedAttachments, posts = selectedPosts
+  ) {
+    if (editor?.saving || (!files.length && !posts.length)) return;
+    const draft = editor?.draft;
+    if (editor) editor.saving = true;
     const revision = connectionRevision;
     let filesSaved = false;
     let affected = 0;
@@ -5162,13 +5171,19 @@
       if (revision !== connectionRevision) return;
       for (const post of posts) refreshLive(post.id);
       refreshLive(null);
+      if (editor && selectionTag === editor) selectionTag = null;
       showToast(`Tagged ${affected} ${posts.length ? (affected === 1 ? 'item' : 'items') : (affected === 1 ? 'file' : 'files')}`);
     } catch {
       if (revision !== connectionRevision) return;
       const message = filesSaved
         ? `Tagged ${affected} ${affected === 1 ? 'file' : 'files'}. Could not tag posts.`
         : 'Could not tag selected items';
-      offerFilingRetry(message, () => void tagSelectedItems(tags, filesSaved ? [] : files, posts));
+      offerFilingRetry(message, () => {
+        const unchanged = editor === selectionTag && editor?.draft === draft;
+        void tagSelectedItems(tags, unchanged ? editor : null, filesSaved ? [] : files, posts);
+      });
+    } finally {
+      if (editor) editor.saving = false;
     }
   }
 
@@ -6868,10 +6883,12 @@
         onCloseMobile={() => (mobileSidebar = null)}
       />
 
+      <div class="workspace" bind:clientWidth={workspaceWidth} inert={sidebarCoversWorkspace} class:with-sidebar={!sidebarCollapsed}>
       {#snippet selectionActions()}
         <SelectionBar
           shelfCombo={hotkeys.add_to_shelf}
           bind:actionsHeight
+          bind:tagEditor={selectionTag}
           selected={selectedFiles}
           source={selectionSource}
           onDownloadAll={handleDownloadSelected}
@@ -6884,9 +6901,9 @@
           onClear={clearSelection}
           onDragError={(msg) => showToast(msg)}
         />
+        {#if pinnedCoversFeed}{@render actionToast()}{/if}
       {/snippet}
 
-      <div class="workspace" bind:clientWidth={workspaceWidth} inert={sidebarCoversWorkspace} class:with-sidebar={!sidebarCollapsed}>
       <main class="flex-1 min-w-0 flex flex-col h-full relative overflow-hidden bg-[var(--bg-canvas)]">
         {#if quietMode && tauriMac}
           <div class="quiet-drag-region" data-tauri-drag-region></div>
@@ -7581,13 +7598,17 @@
         <PointerDropPalette {channels} bind:draggingFiles libraryId={activeLibraryId}
           destination={channelLabel(destination)}
           onStage={stageDrop} onSave={dropOnChannel} />
+        {#if !pinnedCoversFeed}{@render actionToast()}{/if}
+      </main>
 
+      {#snippet actionToast()}
         {#if toast}
+          {@const dock = pinnedCoversFeed ? 0 : composeHeight + shelfHeight}
           <div
             role="status"
             data-wzyrm-part="action-toast"
             bind:clientHeight={toastHeight}
-            style:bottom={importModal.open ? 'calc(10px + var(--safe-bottom))' : `calc(${composeHeight + shelfHeight + (actionsHeight ? actionsHeight + 16 : 0) + 38}px + var(--safe-bottom))`}
+            style:bottom={importModal.open ? 'calc(10px + var(--safe-bottom))' : `calc(${dock + (actionsHeight ? actionsHeight + 16 : 0) + 38}px + var(--safe-bottom))`}
             class={`fixed right-4 max-w-[calc(100vw-2rem)] ${importModal.open ? 'z-[60]' : 'z-50'} px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in`}
             style="box-shadow: var(--shadow-popover);"
           >
@@ -7623,7 +7644,7 @@
             {/if}
           </div>
         {/if}
-      </main>
+      {/snippet}
 
       <PinnedDrawer
         selection={pinnedCoversFeed ? selectionActions : undefined}

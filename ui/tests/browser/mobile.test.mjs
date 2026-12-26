@@ -434,6 +434,140 @@ test('Pinned keeps selection actions reachable when it covers the feed', async t
   assert.ok(await pins.isVisible());
 });
 
+function batchTags(page) {
+  const bar = page.getByRole('region', { name: 'Selected files actions' });
+  const calls = [];
+  page.on('request', req => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/v1/items/batch') calls.push(req.postDataJSON());
+  });
+  return {
+    bar, calls,
+    open: bar.getByRole('button', { name: 'Tag selected files' }),
+    input: bar.getByLabel('Tags for selected files')
+  };
+}
+
+test('batch tag survives opening and closing Pinned and applies once to the original files', async t => {
+  const { page, card, cdp } = await phone(t);
+  const { bar, calls, open, input } = batchTags(page);
+  const ids = gallery.attachments.slice(0, 2).map(file => file.id);
+  await longPressSelect(page, cdp, card.locator('.photo').first());
+  await card.getByRole('button', { name: 'Select ' + gallery.attachments[1].filename, exact: true }).tap();
+  await bar.getByText('2 files selected').waitFor();
+  await open.tap();
+  await input.pressSequentially('studio2026');
+  const pins = await openPins(page);
+  assert.equal(await pins.getByLabel('Tags for selected files').inputValue(), 'studio2026');
+  await input.fill('studio2026, proof');
+  await pins.getByRole('button', { name: 'Close pinned drawer' }).tap();
+  await pins.waitFor({ state: 'hidden' });
+  assert.equal(await input.inputValue(), 'studio2026, proof');
+  assert.deepEqual(calls, []);
+
+  const done = page.waitForResponse('/api/v1/items/batch');
+  await bar.getByRole('button', { name: 'Apply' }).tap();
+  assert.ok((await done).ok());
+  await open.waitFor();
+  const tags = ['studio2026', 'proof'];
+  assert.deepEqual(calls, [{ action: 'tag', attachment_ids: ids, add_tags: tags }]);
+  const saved = await (await page.request.get('/api/v1/items/' + gallery.id)).json();
+  for (const tag of tags) {
+    assert.deepEqual(saved.attachments.filter(file => file.tags?.some(t => t.name === tag)).map(file => file.id), ids);
+  }
+  await open.tap();
+  assert.equal(await input.inputValue(), '');
+  assert.ok((await page.request.post('/api/v1/items/batch', {
+    data: { action: 'tag', attachment_ids: ids, remove_tags: tags }
+  })).ok());
+});
+
+test('batch tag follows Pinned through rotation and resets on Cancel and Clear', async t => {
+  const { page, cdp } = await phone(t, { width: 915, height: 412 });
+  const { bar, calls, open, input } = batchTags(page);
+  const pins = await openPins(page);
+  const photo = pins.locator('[data-pinned-file] img').first();
+  await longPressSelect(page, cdp, photo);
+  await open.tap();
+  await input.fill('studio2026, proof');
+  for (const [width, height] of [[720, 412], [719, 412], [412, 915], [915, 412]]) {
+    await page.setViewportSize({ width, height });
+    const host = width < 720 ? pins : page.locator('main');
+    assert.equal(await host.getByLabel('Tags for selected files').inputValue(), 'studio2026, proof');
+    assert.ok(await pins.isVisible());
+    assert.ok((await bar.boundingBox()).height < 120);
+    await assertTouchTargets(bar.locator('button, input'));
+  }
+  await bar.getByRole('button', { name: 'Cancel', exact: true }).tap();
+  await bar.getByText('1 file selected').waitFor();
+  await open.tap();
+  assert.equal(await input.inputValue(), '');
+  await input.fill('cancel by keyboard');
+  await input.press('Escape');
+  await open.tap();
+  assert.equal(await input.inputValue(), '');
+  await input.fill('discard');
+  await bar.getByRole('button', { name: 'Clear selection' }).tap();
+  await bar.waitFor({ state: 'hidden' });
+  await longPressSelect(page, cdp, photo);
+  await open.tap();
+  assert.equal(await input.inputValue(), '');
+  assert.deepEqual(calls, []);
+});
+
+test('batch tag keeps a failed draft and a late retry cannot close a new editor', { timeout: 15000 }, async t => {
+  const { page, card, cdp } = await phone(t);
+  const { bar, calls, open, input } = batchTags(page);
+  const pending = Promise.withResolvers();
+  await page.route('/api/v1/items/batch', route => pending.resolve(route), { times: 1 });
+  await longPressSelect(page, cdp, card.locator('.photo').first());
+  await open.tap();
+  await input.fill('first');
+  const apply = bar.getByRole('button', { name: 'Apply' });
+  await apply.tap();
+  const pins = await openPins(page);
+  assert.ok(await apply.isDisabled());
+  await (await pending.promise).fulfill({ status: 503, json: { error: 'Offline' } });
+  await pins.getByText('Could not tag selected items').waitFor();
+  await assertTouchTargets(pins.locator('[data-wzyrm-part="action-toast"] button'));
+  assert.equal(await input.inputValue(), 'first');
+  assert.ok(await apply.isEnabled());
+  const retry = Promise.withResolvers();
+  await page.route('/api/v1/items/batch', route => retry.resolve(route), { times: 1 });
+  await page.getByRole('button', { name: 'Retry', exact: true }).tap();
+  const delayed = await retry.promise;
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], calls[0]);
+  await bar.getByRole('button', { name: 'Clear selection' }).tap();
+  await longPressSelect(page, cdp, pins.locator('[data-pinned-file] img').first());
+  await open.tap();
+  await input.fill('second');
+  await delayed.fulfill({ json: { ok: true, affected: 1 } });
+  await page.getByText('Tagged 1 file').waitFor();
+  assert.equal(await input.inputValue(), 'second');
+});
+
+test('batch tag starts empty when the same file is selected in a different library', async t => {
+  const { page, card, cdp } = await phone(t);
+  const { bar, calls, open, input } = batchTags(page);
+  const photo = card.locator('.photo').first();
+  await longPressSelect(page, cdp, photo);
+  await open.tap();
+  await input.fill('private draft');
+  const boot = await (await page.request.get('/api/v1/bootstrap')).json();
+  const status = await (await page.request.get('/api/v1/status')).json();
+  boot.server_info.library_id = status.hub.library_id = 'second-library';
+  boot.status = status;
+  await page.route('/api/v1/bootstrap', route => route.fulfill({ json: boot }));
+  await page.route('**/api/v1/status*', route => route.fulfill({ json: status }));
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.waitForFunction(() => localStorage.wzyrm_library_id === 'second-library');
+  await bar.waitFor({ state: 'hidden' });
+  await longPressSelect(page, cdp, photo);
+  await open.tap();
+  assert.equal(await input.inputValue(), '');
+  assert.deepEqual(calls, []);
+});
+
 const rail = '[data-wzyrm-part="rail"]';
 const opened = rail + '[role="dialog"]';
 
