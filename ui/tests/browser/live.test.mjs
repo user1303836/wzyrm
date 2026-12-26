@@ -245,10 +245,17 @@ const androidPhone = {
   serviceWorkers: 'block', isMobile: true, hasTouch: true, viewport: { width: 320, height: 568 }
 };
 
+async function androidPairingPage(t) {
+  const page = await browser.newPage({ ...androidPhone, baseURL });
+  t.after(async () => {
+    await page.unrouteAll({ behavior: 'wait' });
+    await page.close();
+  });
+  return page;
+}
+
 test('an open Android shortcut notices pairing completed in another tab on unlock', async t => {
-  const context = await browser.newContext({ ...androidPhone, baseURL });
-  t.after(() => context.close());
-  const page = await context.newPage();
+  const page = await androidPairingPage(t);
   page.setDefaultTimeout(4000);
   let paired = false;
   await page.route('**/api/v1/bootstrap', async route => {
@@ -265,9 +272,7 @@ test('an open Android shortcut notices pairing completed in another tab on unloc
 });
 
 test('restored Android pairing routes wait through an outage and never replay the invite', async t => {
-  const context = await browser.newContext({ ...androidPhone, baseURL });
-  t.after(() => context.close());
-  const page = await context.newPage();
+  const page = await androidPairingPage(t);
   page.setDefaultTimeout(5000);
   let outage = true, attempts = 0;
   page.on('request', request => { if (request.url().includes('/pairing/request')) attempts++; });

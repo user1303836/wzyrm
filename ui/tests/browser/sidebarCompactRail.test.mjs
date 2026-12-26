@@ -249,6 +249,7 @@ test('compact state syncs between tabs, while a narrow drawer always shows the f
   await page.setViewportSize({ width: 767, height: 700 });
   await button(page, 'Open channels').click();
   await button(sidebar(page), 'Configure lenses').waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-wzyrm-part="rail"]').getBoundingClientRect().left === 0);
   assert.equal(await width(page), 240);
   assert.equal(await slider(page).count(), 0);
   assert.equal(await button(sidebar(page), 'Expand sidebar').count(), 0);
