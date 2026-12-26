@@ -23,14 +23,14 @@ function catalog(version) {
   return { tag, assets };
 }
 
-export const fallback = catalog('0.4.29');
+export const fallback = catalog('0.4.30');
 const bytes = {
-  silicon: 27101802, intel: 28858519, windows: 18793903, msi: 25337856, linux: 102726136,
-  deb: 26560606, android: 2710563, extension: 71076, checksums: 2096
+  silicon: 27600401, intel: 29425020, windows: 19238186, msi: 25915392, linux: 103246328,
+  deb: 27144466, android: 2710563, extension: 71076, checksums: 2096
 };
 for (const [id, size] of Object.entries(bytes)) fallback.assets[id].size = size;
-fallback.assets.silicon.sha256 = 'ecf4717f1dfb21af7ef00bf6e292a2b6a1a44d7d31900efc280b427abbb20681';
-fallback.assets.intel.sha256 = '5b4ccc0ac36643a938717e2700b662a87221a5feb243e4cacfa9ab9afde0c634';
+fallback.assets.silicon.sha256 = '3a22af9086cbb42a03916adfb0733bbb4fbb861390beb292b551bf4302479d55';
+fallback.assets.intel.sha256 = 'e18fbb745641001ed33ecf35fb32c03952a08ff3ab376b53e07058ff71fdf584';
 
 // Keep the version label and direct downloads on the same published tag.
 export function resolveRelease(data) {

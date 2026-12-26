@@ -7,7 +7,6 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "layouts": "node prototype/serve.mjs",
     "dev": "node scripts/serve.mjs --dev",
     "build": "node scripts/build.mjs",
     "previews": "node pages/home/previews.mjs",
