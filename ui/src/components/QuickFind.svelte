@@ -20,7 +20,7 @@
   import { detectDefaultDevice, formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import { isCompositionKey, altArrowStep, isEditing, isMacPlatform } from '../lib/hotkeys';
   import { firstRun, firstRunKey } from '../lib/firstRun';
-  import { clipboardSearch, hasNestedQuickFindPanel, itemTitle, matchedLink, matchingAttachments, matchParts, queryOwnsKey, quickFindJump, quickFindPageSize, quickFindResults, resolveQuickFindEvidence, resultSwatches, searchTerms, splitByDevice, usageHistory } from '../lib/quickFind';
+  import { clipboardSearch, hasNestedQuickFindPanel, itemTitle, matchedLink, matchingAttachments, matchParts, queryOwnsKey, quickFindJump, quickFindPageSize, quickFindResults, resolveQuickFindEvidence, resultSwatches, searchTerms, splitByDevice, usageHistory, type QuickFindTarget } from '../lib/quickFind';
   import { loadUsage, recordUsage, syncUsage, usageChanged } from '../lib/usage';
   import { capitalize, editSearch, normalizePageUrl, orientations, panelFor, parseSearchFilters, toggleFilter, typeLabels, updateSearchText, type FilterPanel } from '../lib/searchFilters';
   import ChannelSymbol from './ChannelSymbol.svelte';
@@ -70,7 +70,7 @@
     status?: StatusResponse | null;
     onClose: () => void;
     onSelectChannel: (slug: string) => void | Promise<void>;
-    onSelectItem: (item: Item, request: AbortController) => void | Promise<void>;
+    onSelectItem: (item: Item, request: AbortController, target?: QuickFindTarget) => void | Promise<void>;
     onPinView?: (name: string, query: string, state: SavedViewState) => Promise<string>;
   } = $props();
 
@@ -495,7 +495,9 @@
   const active = $derived(hits[index - channelHits.length] as Hit | undefined);
   function explicitFileId(hit: Hit) {
     const restored = active?.key === hit.key && selected?.id === hit.item.id ? selected.attachmentId : undefined;
-    return overrides[hit.key] ?? restored ?? (grid || hit.key.startsWith('used:') ? hit.attachment?.id : undefined);
+    const id = overrides[hit.key] ?? restored;
+    if (id && hit.item.attachments?.some(file => file.id === id)) return id;
+    return grid || hit.key.startsWith('used:') ? hit.attachment?.id : undefined;
   }
   function evidenceFor(hit: Hit) {
     return resolveQuickFindEvidence(hit.item, term, explicitFileId(hit));
@@ -816,7 +818,7 @@
       selected = { key: hit.key, id: hit.item.id, attachmentId: evidence.attachment?.id };
       const request = pendingJump.start();
       const dispatched: Item = { ...hit.item, match_context: evidence.match };
-      await onSelectItem(dispatched, request);
+      await onSelectItem(dispatched, request, evidence.target);
       if (!request.signal.aborted && !disposed) {
         rememberOpened(libraryId, hit.item.id, evidence.attachment?.id);
       }

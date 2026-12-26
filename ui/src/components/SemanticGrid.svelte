@@ -58,6 +58,7 @@
     quietMode = false,
     activeNavKind,
     selectedItemId = null,
+    inspecting = false,
     selectedIds = new Set<string>(),
     selectedPosts = [],
     selectedAttachments = [],
@@ -91,6 +92,7 @@
     quietMode?: boolean;
     activeNavKind?: NavTarget['kind'];
     selectedItemId?: string | null;
+    inspecting?: boolean;
     selectedIds?: Set<string>;
     selectedPosts?: Item[];
     selectedAttachments?: Attachment[];
@@ -582,7 +584,7 @@
     animateCameraTo(fitTopicCamera(topic.bounds, metrics, viewport, baseScale, 42), true);
   }
 
-  function selectCell(cell: SemanticGridCell, opts?: { centerCamera?: boolean; revealIfDimmed?: boolean }) {
+  function selectCell(cell: SemanticGridCell, opts?: { centerCamera?: boolean; revealIfDimmed?: boolean; keepInspector?: boolean }) {
     if (opts?.revealIfDimmed && filterState.hasFilter && !filterState.matchingIds.has(cell.item_id)) {
       if (activeTopicId && activeTopicId !== cell.topic_id) activeTopicId = null;
       if (query.trim()) query = '';
@@ -590,7 +592,7 @@
     clearTimeout(hoverTimer);
     settledHoverId = null;
     selectedId = cell.item_id;
-    onFocusItem?.(cell.item);
+    if (!opts?.keepInspector) onFocusItem?.(cell.item);
     const baseCam = animTarget ?? camera;
     if (viewport.width > 0 && viewport.height > 0) {
       const nextCam = focusCellCamera(cell, baseCam, metrics, viewport, !!opts?.centerCamera);
@@ -605,7 +607,8 @@
     if (suppressClick) return;
     e.stopPropagation();
     const isDimmed = filterState.hasFilter && !filterState.matchingIds.has(cell.item_id);
-    selectCell(cell, { revealIfDimmed: isDimmed, centerCamera: isDimmed });
+    selectCell(cell, { revealIfDimmed: isDimmed, centerCamera: isDimmed,
+      keepInspector: inspecting && (e.type === 'contextmenu' || e.shiftKey || e.ctrlKey || e.metaKey) });
   }
 
   function clearSelection() {

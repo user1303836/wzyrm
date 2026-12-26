@@ -260,6 +260,7 @@
   } from './lib/workspace';
   import ViewSwitcher from './components/ViewSwitcher.svelte';
   import { fitViewport, phoneLayout } from './lib/mobile';
+  import { inspectedPost, refreshInspection, type Inspection } from './lib/inspector';
   import { sidebarSwipe } from './lib/swipe';
   import RightUtilityRail from './components/RightUtilityRail.svelte';
 
@@ -417,6 +418,7 @@
   }>();
   let semanticMode = $state<SemanticGridMode>('semantic');
   let semanticData = $state.raw<SemanticGridResponse | null>(null);
+  const semanticItems = $derived(semanticData?.cells.map((cell) => cell.item) ?? []);
   let semanticLoading = $state(false);
   let semanticError = $state<string | null>(null);
   let semanticUnsupported = $state(false);
@@ -700,12 +702,7 @@
   let sendingReplies = $state(0);
 
   let agentStatus = $state<{ agent: string; status: string; channel_id: string } | null>(null);
-  let inspectedTarget = $state<{
-    itemId: string;
-    attachmentId?: string | null;
-    fallbackItem?: Item | null;
-    edit?: { field: 'tag' | 'note' };
-  } | null>(null);
+  let inspectedTarget = $state.raw<Inspection | null>(null);
   type Preview = { att: Attachment; item: Item; piece?: MediaPiece; match?: MatchContext; peek?: boolean; compareId?: string | null };
   let lightboxEntry = $state<Preview | null>(null);
   let lightboxRef = $state<ReturnType<typeof Lightbox>>();
@@ -733,19 +730,7 @@
 
   const resolvedDateFilter = $derived(resolveDateFilterParams(dateFilter));
 
-  const inspectedItem = $derived.by(() => {
-    if (!inspectedTarget) return null;
-    const id = inspectedTarget.itemId;
-    return (
-      items.find((x) => x.id === id) ??
-      semanticData?.cells.find((c) => c.item_id === id)?.item ??
-      pinnedItems.find((x) => x.id === id) ??
-      threadReplies.find((x) => x.id === id) ??
-      (activeReplyParent?.id === id ? activeReplyParent : null) ??
-      inspectedTarget.fallbackItem ??
-      null
-    );
-  });
+  const inspectedItem = $derived(inspectedTarget && inspectedPost(inspectedTarget, items, semanticItems, pinnedItems, threadReplies));
 
   let panels = $state.raw<typeof import('./components/panels')>();
   let loadingPanels = false;
@@ -964,8 +949,7 @@
     return filesLens && !libraryView ? matches.map(it => fileTypeMatches(it, typeFilter)) : matches;
   });
 
-  const browseFile = $derived(browseRef?.focusedFile());
-  const semanticItems = $derived(semanticData?.cells.map((cell) => cell.item) ?? []);
+  const browseFile = $derived(audioBrowser?.focusedFile() ?? browseRef?.focusedFile());
   const toolbarItem = $derived(
     (semanticView
       ? semanticItems.find((item) => item.id === focusedItemId) ?? semanticItems[0]
@@ -1044,6 +1028,7 @@
   const modalActive = $derived(!!(quickFind || settingsOpen || importModal.open || addDeviceOpen || onboardingOpen ||
     tabDumpModalOpen || pendingMergeChannels || pendingDeleteChannel || lightboxEntry || readerLink));
   const hiddenDrawer = $derived(!!drawer && quietSession?.drawer === drawer);
+  const visibleInspection = $derived(hiddenDrawer ? null : inspectedTarget);
   let quietExitAwake = $state(false);
 
   $effect(() => {
@@ -1477,16 +1462,21 @@
     aroundAnchor = item;
   }
 
+  function focusItem(item: Item | null, attachmentId?: string | null) {
+    focusedItemId = item?.id ?? null;
+    if (!item || !visibleInspection) return;
+    if (inspectedItem?.id === item.id) {
+      if (!attachmentId || visibleInspection.attachmentId === attachmentId) return;
+      if (inspectedItem.seq > item.seq) item = inspectedItem;
+    }
+    inspectedTarget = { item, attachmentId };
+  }
+
   function openInspector(item: Item, attachmentId?: string | null, field?: 'tag' | 'note') {
     closeDrawers();
     rememberOpened(activeLibraryId, item.id, attachmentId ?? undefined);
     focusedItemId = item.id;
-    inspectedTarget = {
-      itemId: item.id,
-      attachmentId: attachmentId ?? null,
-      fallbackItem: item,
-      edit: field ? { field } : undefined
-    };
+    inspectedTarget = { item, attachmentId, edit: field ? { field } : undefined };
   }
 
   function openLightbox(att: Attachment, item: Item, piece?: MediaPiece, match?: MatchContext) {
@@ -1515,7 +1505,7 @@
   function openArena(parent: Item, collection: ArenaCollection, initialFocus?: string) {
     const before = captureNavigation();
     if (feedViewportEl) feedScroll.save(feedViewportEl.scrollTop);
-    closeDrawers();
+    if (!initialFocus || !visibleInspection) closeDrawers();
     activeArena = { parent, collection, initialFocus };
     activeTabDumpId = null;
     clearSelection();
@@ -1975,7 +1965,6 @@
       if (result.item_deleted) handleItemRemoved(result.item_id);
       else if (result.item) upsertLocalItem(result.item);
       else refreshLive(result.item_id);
-      if (inspectedTarget?.itemId === result.item_id) inspectedTarget = null;
       if (result.item_deleted) deleted('Deleted post', 'item', result.item_id, result.deleted_at);
       else deleted(`Removed ${att.filename}`, 'attachment', att.id, result.deleted_at);
     } catch (err) {
@@ -2821,9 +2810,9 @@
     threadReplies = remapList(threadReplies);
     selectedPosts = remapList(selectedPosts);
     if (activeReplyParent) activeReplyParent = index.item(activeReplyParent);
-    if (inspectedTarget?.fallbackItem) {
-      const mapped = index.item(inspectedTarget.fallbackItem);
-      if (mapped !== inspectedTarget.fallbackItem) inspectedTarget = { ...inspectedTarget, fallbackItem: mapped };
+    if (inspectedTarget) {
+      const mapped = index.item(inspectedTarget.item);
+      if (mapped !== inspectedTarget.item) inspectedTarget = { ...inspectedTarget, item: mapped };
     }
     if (lightboxEntry) {
       const mapped = index.item(lightboxEntry.item);
@@ -4593,15 +4582,17 @@
     void jumpToResult(item);
   }
 
-  function jumpToResult(item: Item, request?: AbortController) {
+  async function jumpToResult(item: Item, request?: AbortController, attachmentId?: string) {
+    if (request?.signal.aborted) return;
+    revealFeed();
     aroundAnchor = null;
-    inspectedTarget = null;
     activeReplyParent = null;
     pinnedDrawerOpen = false;
-    return jumpToItem(item, false, request);
+    await jumpToItem(item, false, request);
+    if (inspectedTarget && focusedItemId === item.id) focusItem(item, attachmentId);
   }
 
-  async function openSearchResult(item: Item, match = item.match_context, request?: AbortController) {
+  async function openSearchResult(item: Item, match = item.match_context, request?: AbortController, fileId?: string) {
     if (match && !verifyQuickFindTarget(item, undefined, match)) {
       showToast('That match changed. Showing the post instead.');
       return void await jumpToResult(item, request);
@@ -4613,7 +4604,7 @@
     }
     const library = activeLibraryId;
     if (request?.signal.aborted) return;
-    await jumpToResult(item, request);
+    await jumpToResult(item, request, fileId ?? match?.attachment_id);
     if (!match || focusedItemId !== item.id || activeLibraryId !== library) return;
     const audioSeek = localAudioSeekTarget(item, match);
     if (audioSeek) {
@@ -4904,8 +4895,7 @@
         lightboxEntry = { ...lightboxEntry, att: fresh, item: source };
       }
     }
-    if (inspectedTarget?.itemId === id && inspectedTarget.attachmentId &&
-        !source?.attachments?.some((att) => att.id === inspectedTarget?.attachmentId)) inspectedTarget = null;
+    if (inspectedTarget?.item.id === id) inspectedTarget = source ? refreshInspection(inspectedTarget, source) : null;
     if (hasShelfSource($shelf, id)) {
       const failed = () => showToast('Could not update shelf');
       if (source) shelf.queueSource(source, failed);
@@ -5010,9 +5000,6 @@
       }
     }
 
-    if (inspectedTarget && inspectedTarget.itemId === it.id) {
-      inspectedTarget = { ...inspectedTarget, fallbackItem: it };
-    }
     if (readerLink && readerLink.item_id === it.id) {
       const freshLink = it.links?.find((entry) => entry.id === readerLink?.id);
       if (freshLink) readerLink = freshLink;
@@ -5048,9 +5035,6 @@
     }
     if (lightboxEntry?.item.id === itemId) {
       lightboxEntry = null;
-    }
-    if (inspectedTarget?.itemId === itemId) {
-      inspectedTarget = null;
     }
     if (focusedItemId === itemId) {
       focusedItemId = null;
@@ -5603,7 +5587,7 @@
       }
       // Each import already publishes a coalesced parent update for the feed.
       if ((parent && ev.type.startsWith('attachment.')) || (ev.type === 'item.created' && ev.actor_id === 'system:arena')) {
-        if (!items.some((item) => item.id === ev.item_id) && inspectedTarget?.itemId !== ev.item_id) return;
+        if (!items.some((item) => item.id === ev.item_id) && inspectedTarget?.item.id !== ev.item_id) return;
       }
       recentRevision++;
     }
@@ -5620,6 +5604,7 @@
         ev.type === 'item.updated' ||
         ev.type === 'item.tagged' ||
         ev.type === 'attachment.ready' ||
+        ev.type === 'attachment.indexed' ||
         ev.type === 'attachment.added' ||
         ev.type === 'link.ready')
     ) {
@@ -5857,7 +5842,9 @@
     }
     e.preventDefault();
     feedScroll.release();
-    focusedItemId = rows[index].dataset.itemId!;
+    const id = rows[index].dataset.itemId;
+    const item = filteredItems.find(row => row.id === id);
+    if (item) focusItem(item, rows[index].dataset.recentFile);
     if (audition) auditionNonce++;
     focusNearest(rows[index]);
   }
@@ -5996,16 +5983,19 @@
       }
     }
 
-    if (!assigned && !threadItem && !editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
+    const inFeed = e.target instanceof Node && feedViewportEl?.contains(e.target);
+    if (!assigned && !threadItem && !editing && !modalActive && (!inspectedTarget || inFeed) && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
       e.preventDefault();
       return;
     }
-    if (!assigned && !editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena && !activeTabDumpId &&
+    if (!assigned && !editing && !modalActive && (!inspectedTarget || inFeed) && !pinnedDrawerOpen && !activeArena && !activeTabDumpId &&
         !threadItem && semanticView && semanticRef?.handleKey(e)) {
       e.preventDefault();
       return;
     }
-    if (!assigned && activeArena && !modalActive && !inspectedTarget && !pinnedDrawerOpen && arenaViewRef?.handleKey(e)) {
+    const inCollection = e.target instanceof Element && e.target.closest('[data-wzyrm-part="arena-collection"]');
+    if (!assigned && activeArena && !modalActive && (!inspectedTarget || (inCollection && e.key.toLowerCase() !== 'i')) &&
+        !pinnedDrawerOpen && arenaViewRef?.handleKey(e)) {
       e.preventDefault();
       return;
     }
@@ -6099,7 +6089,7 @@
       !activeTabDumpId
     ) {
       if (e.repeat) { e.preventDefault(); return; }
-      if (inspectedTarget && (inInspector || !focusedItemId || inspectedTarget.itemId === focusedItemId)) {
+      if (inspectedTarget && (inInspector || !focusedItemId || inspectedTarget.item.id === focusedItemId)) {
         e.preventDefault();
         inspectedTarget = null;
         return;
@@ -6429,7 +6419,7 @@
             showToast('That match changed. Showing the post instead.');
             return void await jumpToResult(fetched);
           }
-          await openSearchResult(fetched, match);
+          await openSearchResult(fetched, match, undefined, meta?.target?.attachment_id);
         }
       } catch {
         showToast('That result is no longer available.');
@@ -6882,6 +6872,7 @@
               onOpenLightbox={openLightbox}
               onOpenReader={openReader}
               onInspect={openInspector}
+              onBrowse={visibleInspection ? focusItem : undefined}
               onMove={moveItemIdsToChannel}
               onToast={showToast}
               onItemContextMenu={openItemContextMenu}
@@ -7164,7 +7155,7 @@
             onscroll={(e) => { if (arrivals.length && atLatest(e.currentTarget)) arrivals = []; checkFeedPosition(); }}
             onfocusin={(e) => {
               const id = e.target instanceof Element && e.target.closest<HTMLElement>('[data-item-id]')?.dataset.itemId;
-              if (id) focusedItemId = id;
+              if (id && !inspectedTarget) focusedItemId = id;
             }}
             class={[
               'flex-1',
@@ -7186,6 +7177,7 @@
                   {quietMode}
                   activeNavKind={activeNav.kind}
                   selectedItemId={focusedItemId}
+                  inspecting={!!visibleInspection}
                   {selectedIds}
                   {selectedPosts}
                   {selectedAttachments}
@@ -7194,7 +7186,7 @@
                   onReconnectStorage={handleReconnectStorage}
                   onRetry={() => void loadSemanticGrid()}
                   onSwitchToGrid={() => changeViewMode('grid')}
-                  onFocusItem={(item) => { focusedItemId = item?.id ?? null; }}
+                  onFocusItem={focusItem}
                   onSelectFiles={selectFiles}
                   onOpenLightbox={openLightbox}
                   onOpenReader={openReader}
@@ -7266,7 +7258,7 @@
               </div>
             {:else if audioLens}
               <AudioBrowser bind:this={audioBrowser} {libraryScope} {onLibraryPage} {selectedIds} {selectedAttachments}
-                onFocus={(item) => focusedItemId = item.id} onJump={jumpToResult} onMenu={openAttachmentContextMenu}
+                onFocus={focusItem} onJump={jumpToResult} onMenu={openAttachmentContextMenu}
                 onSelect={toggleSelectAttachment} onRange={rangeSelectAttachment} onToast={showToast} />
             {:else if isFreshEmptyWelcome}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
@@ -7355,6 +7347,7 @@
               </div>
             {:else if recentView && viewMode === 'stream' && (filteredItems.length || (!resolvedDateFilter && typeFilter === 'all'))}
               <RecentDevices items={filteredItems} onShow={showIncoming} onShare={sharePost}
+                onInspect={visibleInspection ? focusItem : undefined}
                 onOpen={(item, att) => {
                   if (att.kind === 'image' || att.kind === 'video') openLightbox(att, item);
                   else openInspector(item, att.id);
@@ -7373,12 +7366,13 @@
                   bind:this={browseRef}
                   {libraryScope}
                   {onLibraryPage}
+                  inspection={visibleInspection}
                   preferences={sheet}
                   {quietMode}
                   onPreferences={changeSheet}
                   sort={filesSort}
                   onSort={changeFilesSort}
-                  onFocusItem={(item) => focusedItemId = item.id}
+                  onFocusItem={focusItem}
                   onSelectFiles={selectFiles}
                   items={filteredItems}
                   activeTag={activeNav.kind === 'tag' ? activeNav.tag : undefined}
@@ -7421,11 +7415,12 @@
                   {#if it.metadata?.kind === 'tab_dump'}
                     <TabDumpCard
                       item={it}
+                      inspecting={!!visibleInspection}
                       showChannelBadge={activeNav.kind !== 'channel'}
                       highlighted={highlightedItemId === it.id}
                       focused={focusedItemId === it.id}
                       onOpen={(target) => openTabDump(target.id)}
-                      onFocusItem={(target) => (focusedItemId = target.id)}
+                      onFocusItem={focusItem}
                       onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
                       onTogglePin={handleTogglePin}
                       onKeep={keepItem}
@@ -7454,7 +7449,7 @@
                       {storageAvailable}
                       {storageVolumeLabel}
                       onReconnectStorage={handleReconnectStorage}
-                      onFocusItem={(target) => (focusedItemId = target.id)}
+                      onFocusItem={focusItem}
                       onInspectItem={(target) => openInspector(target)}
                       onInspectAttachment={(att, target) => openInspector(target, att.id)}
                       onOpenLightbox={openLightbox}
@@ -7690,7 +7685,8 @@
           item={inspectedItem}
           libraryId={activeLibraryId}
           {selectedAttachments}
-          initialAttachmentId={inspectedTarget?.attachmentId ?? null}
+          selectedAttId={inspectedTarget?.attachmentId ?? null}
+          onSelectAttachment={(attachmentId) => focusItem(inspectedItem, attachmentId)}
           edit={inspectedTarget?.edit}
           onAroundTime={openAroundTime}
           getHubPin={itemHubPin}
@@ -7786,7 +7782,7 @@
         deviceName={device.name}
         onClose={goBack}
         onSelectChannel={(slug) => selectAndFocusComposer({ kind: 'channel', slug })}
-        onSelectItem={(item, request) => openSearchResult(item, item.match_context, request)}
+        onSelectItem={(item, request, target) => openSearchResult(item, item.match_context, request, target?.attachment_id)}
         onPinView={handlePinView}
       />
     {/key}

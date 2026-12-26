@@ -11,6 +11,7 @@
   import TagInput from './TagInput.svelte';
   import AttachmentTags from './AttachmentTags.svelte';
   import { selectAttachmentClick, streamGroups } from '../lib/feed';
+  import { isBrowseFocus, isPostClick } from '../lib/inspector';
   import { matchedAttachments } from '../lib/tags';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import { fileExtension, formatBytes, formatDuration, formatTimeExact, formatTimeShort } from '../lib/format';
@@ -485,11 +486,11 @@
   data-keep-mounted={addingTag || showAll || expandedEmbedIds.size > 0 || draggingMove || undefined}
   onpointerenter={() => { showActionIcons = true; hovering = true; }}
   onpointerleave={() => (hovering = false)}
-  onfocusin={() => (showActionIcons = true)}
-  onclick={(e) => {
-    if (e.target instanceof Element && e.target.closest(':is([data-message-body], [data-link-embed]) :is(a, button, pre)')) return;
-    if (window.getSelection()?.isCollapsed !== false) onFocusItem?.(item);
+  onfocusin={(e) => {
+    showActionIcons = true;
+    if (isBrowseFocus(e)) onFocusItem?.(item);
   }}
+  onclick={(e) => { if (isPostClick(e)) onFocusItem?.(item); }}
   oncontextmenu={(e) => {
     if (!item._queued) onItemContextMenu?.(e, item, openTagEditor);
   }}

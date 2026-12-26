@@ -36,12 +36,14 @@
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
   import RichText from './RichText.svelte';
+  import type { Inspection } from '../lib/inspector';
 
   let {
     items,
     quietMode,
     preferences,
     onPreferences,
+    inspection,
     onFocusItem,
     onSelectFiles,
     selectedIds = new Set<string>(),
@@ -81,7 +83,8 @@
     onCompare: (att: Attachment, item: Item, reference: Attachment) => void;
     preferences: SheetPreferences;
     onPreferences: (next: SheetPreferences) => void;
-    onFocusItem: (item: Item) => void;
+    inspection: Inspection | null;
+    onFocusItem: (item: Item, attachmentId?: string) => void;
     onSelectFiles: (files: Attachment[], posts?: Item[]) => void;
     onInspectAttachment: (att: Attachment, item: Item) => void;
     onOpenTabDump?: (item: Item) => void;
@@ -532,10 +535,19 @@
     collapsed = next;
   }
 
-  function focusTile(tile: GridTile) {
+  function focusTile(tile: GridTile, e: FocusEvent) {
     lock = undefined;
     focused = tile.key;
-    onFocusItem(tile.item);
+    if (!extension && e.target instanceof Element && e.target.matches('[data-browse-target]:focus-visible:not(:active)')) {
+      onFocusItem(tile.item, tile.kind === 'attachment' ? tile.att.id : undefined);
+    }
+  }
+
+  function inspectTile(e: MouseEvent, tile: GridTile) {
+    if (!inspection || e.detail !== 1 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return false;
+    focused = tile.key;
+    onFocusItem(tile.item, tile.kind === 'attachment' ? tile.att.id : undefined);
+    return true;
   }
 
   export function focusedFile() {
@@ -610,11 +622,11 @@
     else onInspectAttachment(file, item);
   }
 
-  function handleMediaClick(e: MouseEvent, att: Attachment, item: Item, stack?: ImageStack) {
+  function handleMediaClick(e: MouseEvent, att: Attachment, tile: GridTile, stack?: ImageStack) {
     if (e.shiftKey) onRangeSelectAttachment(att, gridAttachments, covers);
     else if (e.metaKey || e.ctrlKey) onToggleSelectAttachment(att);
     else if (stack && !frames.has(stack.lead)) void toggleStack(stack);
-    else openFile(att, item);
+    else if (!inspectTile(e, tile)) openFile(att, tile.item);
   }
 
   type Picked = Attachment | Item;
@@ -819,7 +831,7 @@
               {@const allSelected = stack.files.every(file => isSelected(file.id))}
               <div class="stack-frame" data-wzyrm-part="media-stack" style:top={`${frame.y}px`} style:height={`${frame.height}px`}>
                 <div class="stack-header" role="group" aria-label="Expanded stack"
-                  data-browse-nav onfocusin={() => focusTile(tile)}>
+                  data-browse-nav onfocusin={(e) => focusTile(tile, e)}>
                   <button type="button" aria-expanded="true" onclick={() => toggleStack(stack)}>
                     <Icon name="chevron-up" size={14} />Collapse stack
                   </button>
@@ -844,11 +856,12 @@
               class:stacked={!!stack && !frame}
               data-stack-id={stack ? stack.lead : undefined}
               class:selected={isSelected(cell.file?.id ?? tile.item.id)}
+              aria-current={inspection?.item.id === tile.item.id && inspection.attachmentId == cell.file?.id ? 'true' : undefined}
               style={`left:${cell.x}px;top:${cell.y}px;width:${cell.width}px;height:${cell.height}px`}
               draggable={tile.kind !== 'attachment' && !inTauri && !tile.item._queued}
               onpointerdown={(e) => { if (tile.kind !== 'attachment') handlePointerDown(e, tile.item); }}
               ondragstart={(e) => { if (tile.kind !== 'attachment') handleDragStart(e, tile.item); }}
-              onfocusin={() => focusTile(tile)}>
+              onfocusin={(e) => focusTile(tile, e)}>
               {@render content(cell)}
             </div>
           {/each}
@@ -875,11 +888,12 @@
       <div class="mx-3 h-[5px] rounded-t-[5px] border border-b-0 border-[var(--border-subtle)] bg-[var(--bg-subtle)] group-hover:border-[var(--border-strong)] transition-colors shrink-0"></div>
       <button
         type="button"
-        data-tab-dump-tile={tile.item.id}
+        data-tab-dump-tile={tile.item.id} data-browse-target
         title={td.title}
         class:compact-dump={compact}
         oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
-        onclick={() => {
+        onclick={(e) => {
+          if (inspectTile(e, tile)) return;
           if (onOpenTabDump) onOpenTabDump(tile.item);
           else if (tile.item.channel_slug) onJumpChannel(tile.item.channel_slug);
         }}
@@ -959,11 +973,11 @@
           </div>
         </div>
       {:else}
-        <button type="button" class="target" class:thumbnail-edge={visual && (att.kind === 'image' || !!att.thumb_url)}
+        <button type="button" class="target" class:inspecting={!!inspection} class:thumbnail-edge={visual && (att.kind === 'image' || !!att.thumb_url)}
           data-attachment-id={att.id} data-file-id={att.id} data-preview-id={att.kind === 'audio' ? undefined : att.id} data-browse-target
-          aria-label={folded ? `Expand stack of ${stack.files.length} images, cover ${att.filename}` : `${visual ? 'Preview' : 'Inspect'} ${att.filename}`}
+          aria-label={folded ? `Expand stack of ${stack.files.length} images, cover ${att.filename}` : `${visual && !inspection ? 'Preview' : 'Inspect'} ${att.filename}`}
           aria-expanded={folded ? false : undefined}
-          title={folded ? `Click to expand · Space to preview · Drag ${att.filename}` : undefined}
+          title={folded ? `Click to expand · Space to preview · Drag ${att.filename}` : visual && inspection ? 'Double-click or press Space to preview' : undefined}
           tabindex={tile.key === tabStop?.tile.key ? 0 : -1}
           draggable={!inTauri && !att.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([att], { eager: true })}
@@ -977,7 +991,7 @@
             }
           }}
           onpointerleave={() => { if (scrubId === att.id) scrubId = null; }}
-          onclick={(e) => handleMediaClick(e, att, tile.item, stack)}>
+          onclick={(e) => handleMediaClick(e, att, tile, stack)}>
           {#if visual}
             {#if source && unavailableThumbnails[att.id] !== source}
               <img use:gridImage={{ key: tile.key, id: att.id, url: mediaUrlFor(source, att.id), preview: sharp }} class:svg-mat={isSvgImage(att)}
@@ -1082,7 +1096,11 @@
           <button type="button" class="channel" tabindex={focused === tile.key ? 0 : -1}
             onclick={() => onJumpChannel(tile.item.channel_slug!)}>{channelLabel(tile.item.channel_slug)}</button>
         {/if}
-        {#if visual}
+        {#if inspection && visual && !folded && !att.source_offline}
+          <button type="button" aria-label={`Preview ${att.filename}`} title="Preview (Space)" onclick={() => openFile(att, tile.item)}>
+            <Icon name="zoom-in" size={14} />
+          </button>
+        {:else if visual}
           <span>
             {#if att.width && att.height}<span class="dimensions">{att.width} × {att.height} · </span>{/if}{formatBytes(att.size_bytes)}
           </span>
@@ -1095,6 +1113,7 @@
   {:else if tile.kind === 'link'}
     <a
       href={tile.url}
+      data-browse-target
       target="_blank"
       rel="noopener noreferrer"
       oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
@@ -1120,7 +1139,8 @@
     <button
       type="button"
       oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
-      onclick={() => onJumpItem(tile.item)}
+      data-browse-target
+      onclick={(e) => { if (!inspectTile(e, tile)) onJumpItem(tile.item); }}
       class="w-full h-full rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 hover:border-[var(--border-strong)] p-3 text-left flex flex-col justify-between gap-2 transition-colors cursor-pointer"
     >
       <div class="text-xs leading-4 overflow-hidden min-h-0 w-full">
@@ -1248,7 +1268,7 @@
   }
   .cell.selected:not(.stacked)::after, .stacked.selected .attachment::after { border-color: var(--accent); }
   .check[aria-pressed="false"] :global(svg) { visibility: hidden; }
-  .cell:has(.target:focus-visible) { outline: 2px solid var(--accent); outline-offset: 0; }
+  .cell[aria-current], .cell:has(.target:focus-visible) { outline: 2px solid var(--accent); outline-offset: 0; }
   .attachment, .target, .offline { width: 100%; height: 100%; border-radius: inherit; overflow: hidden; }
   .attachment { position: relative; background: var(--bg-subtle); container: tile / inline-size; contain: strict; }
   .attachment:not(.visual) { border: 1px solid var(--border-subtle); }
@@ -1262,7 +1282,7 @@
     cursor: pointer;
     color: var(--ink-secondary);
   }
-  .visual .target { cursor: zoom-in; }
+  .visual .target:not(.inspecting) { cursor: zoom-in; }
   .short:not(.visual) .target { gap: 3px; }
   .short:not(.visual) .filename { flex: none; line-height: 16px; }
   .short:not(.visual) .metadata, .short:has(.video-label) .metadata { display: none; }

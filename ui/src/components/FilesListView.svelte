@@ -1,5 +1,6 @@
 <script lang="ts">
   import { isPlainKey } from '../lib/hotkeys';
+  import { isBrowseFocus, type Inspection } from '../lib/inspector';
   import { tick } from 'svelte';
   import { fetchLibraryPage } from '../lib/api';
   import { clearLibrarySearch, createLibraryPager, type LibraryScope, type PageChanged } from '../lib/library';
@@ -22,7 +23,7 @@
   import LibraryStatus from './LibraryStatus.svelte';
 
   let {
-    libraryScope, onLibraryPage, quietMode, sort, onSort, scrollContainer, selectedAttachments, selectedIds, onFocusItem, onSelectFiles,
+    libraryScope, onLibraryPage, quietMode, sort, onSort, scrollContainer, selectedAttachments, selectedIds, inspection, onFocusItem, onSelectFiles,
     onToggleSelectAttachment, onRangeSelectAttachment, onInspectAttachment, onDownloadAttachment,
     onAttachmentContextMenu, onJumpChannel, onClickTag, onRemoveAttachmentTag, onDragError
   }: {
@@ -34,7 +35,8 @@
     scrollContainer: HTMLElement | null;
     selectedAttachments: Attachment[];
     selectedIds: Set<string>;
-    onFocusItem: (item: Item) => void;
+    inspection: Inspection | null;
+    onFocusItem: (item: Item, attachmentId: string) => void;
     onSelectFiles: (files: Attachment[]) => void;
     onToggleSelectAttachment: (att: Attachment) => void;
     onRangeSelectAttachment: (att: Attachment, files: Attachment[]) => void;
@@ -96,11 +98,6 @@
     extension = ext;
     expanded = focused = anchor = '';
     scrollContainer?.scrollTo({ top: 0 });
-  }
-
-  function focusRow(row: FileRow) {
-    focused = row.file.id;
-    onFocusItem(row.item);
   }
 
   export function focusedFile() {
@@ -187,7 +184,10 @@
       expanded = '';
       onInspectAttachment(row.file, row.item);
     }
-    else togglePreview(row.file);
+    else {
+      onFocusItem(row.item, row.file.id);
+      togglePreview(row.file);
+    }
   }
 
   function targets(file: Attachment) {
@@ -273,7 +273,11 @@
           tabindex={i === Math.max(0, focusIndex) ? 0 : -1}
           aria-selected={selectedIds.has(file.id)} aria-expanded={open}
           draggable={!native && !file.source_offline}
-          onfocusin={() => focusRow(row)}
+          aria-current={inspection?.attachmentId === file.id ? 'true' : undefined}
+          onfocusin={(e) => {
+            focused = file.id;
+            if (!rangeBase && isBrowseFocus(e)) onFocusItem(item, file.id);
+          }}
           onpointerenter={() => native && !file.source_offline && prewarmDragAttachments([file], { eager: true })}
           onpointerdown={(e) => pointerDown(e, row)}
           ondragstart={(e) => {
@@ -450,6 +454,7 @@
   .file[aria-selected="true"] { background: var(--accent-soft); }
   .file[aria-selected="true"]:hover { background: var(--accent-soft-hover); }
   .file:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .file[aria-current] { background: var(--bg-selected); }
   .file td { height: 41px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .name { padding-left: 2px; }
   th.name button { padding-left: 28px; }

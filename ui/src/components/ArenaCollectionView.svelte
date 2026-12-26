@@ -12,6 +12,7 @@
   import { beginNativePointerDrag, downloadAttachments, isTauri, openExternalUrl, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { addedMessage, shelfEntry, shelfFiles, type ShelfStore } from '../lib/shelf';
   import { isEditing } from '../lib/hotkeys';
+  import { isBrowseFocus } from '../lib/inspector';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import type { ExportNotice } from '../lib/workspaceExport';
   import WorkspaceExport from './WorkspaceExport.svelte';
@@ -19,7 +20,7 @@
 
   let {
     parent, collection, initialFocus, channels, shelf, sidebarCollapsed, tauriMac, onToggleSidebar,
-    onOpenMobileSidebar, onBack, onOpenLightbox, onOpenReader, onInspect, onMove, onToast,
+    onOpenMobileSidebar, onBack, onOpenLightbox, onOpenReader, onInspect, onBrowse, onMove, onToast,
     onItemContextMenu, onAttachmentContextMenu, onRetry
   }: {
     parent: Item;
@@ -35,6 +36,7 @@
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onOpenReader: (link: LinkEmbed) => void;
     onInspect: (item: Item, attachmentId?: string) => void;
+    onBrowse?: (item: Item, attachmentId?: string) => void;
     onMove: (ids: string[], slug: string) => Promise<void>;
     onToast: ExportNotice;
     onItemContextMenu: (e: MouseEvent, item: Item, edit: () => void) => void;
@@ -52,6 +54,7 @@
   let query = $state('');
   let selection = $state.raw(new Set<string>());
   let focused = $state('');
+  let extending = false;
   let anchor = '';
   let moving = $state(false);
   let grid: HTMLDivElement;
@@ -193,7 +196,9 @@
       const next = visible[idx < 0 ? 0 : idx + step];
       if (next) {
         if (e.shiftKey) toggle(next.id, true);
+        extending = e.shiftKey;
         focusBlock(next.id);
+        extending = false;
       }
     } else return false;
     return true;
@@ -339,9 +344,12 @@
           oncontextmenu={(e) => att ? onAttachmentContextMenu(e, att, block, () => onInspect(block, att.id))
             : onItemContextMenu(e, block, () => onInspect(block))}>
           <button type="button" class="target" class:visual title={att?.filename || title}
-            aria-label={`Preview ${title}`}
+            aria-label={`${onBrowse ? 'Inspect' : 'Preview'} ${title}`}
             draggable={!native && !!att && !att.source_offline}
-            onfocus={() => focused = block.id}
+            onfocus={e => {
+              focused = block.id;
+              if (!extending && isBrowseFocus(e)) onBrowse?.(block, att?.id);
+            }}
             onpointerenter={() => {
               focused = block.id;
               if (native && att) prewarmDragAttachments([att], { eager: true });
@@ -351,6 +359,7 @@
             onclick={(e) => {
               if (dragged) { dragged = false; return; }
               if (e.metaKey || e.ctrlKey || e.shiftKey) toggle(block.id, e.shiftKey);
+              else if (onBrowse && e.detail === 1) onBrowse(block, att?.id);
               else open(block);
             }}>
             <span class="art">

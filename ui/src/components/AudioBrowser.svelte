@@ -1,5 +1,6 @@
 <script lang="ts">
   import { isPlainKey } from '../lib/hotkeys';
+  import { isBrowseFocus, isPostClick } from '../lib/inspector';
   import { onDestroy, tick } from 'svelte';
   import type { Attachment, Item } from '../lib/types';
   import { fetchLibraryPage } from '../lib/api';
@@ -24,7 +25,7 @@
     selectedAttachments: Attachment[];
     onSelect: (file: Attachment) => void;
     onRange: (file: Attachment, files: Attachment[]) => void;
-    onFocus: (item: Item) => void;
+    onFocus: (item: Item, attachmentId: string) => void;
     onJump: (item: Item) => void;
     onMenu: (event: MouseEvent, file: Attachment, item: Item) => void;
     onToast: (message: string) => void;
@@ -69,6 +70,10 @@
     return { rows: rows.length, audio: { query, minimum, maximum, key, channel, sort } };
   }
 
+  export function focusedFile() {
+    return rows.find(row => row.file.id === cursor)?.file;
+  }
+
   export function hasPreviewControls() {
     return !!currentRow && !currentRow.file.source_offline;
   }
@@ -94,7 +99,7 @@
 
   function choose(row: AudioTarget, reveal = false) {
     focused = row.file.id;
-    onFocus(row.item);
+    onFocus(row.item, row.file.id);
     if (reveal) void tick().then(() => {
       const el = container?.querySelector<HTMLElement>('[data-audio-row="' + CSS.escape(row.file.id) + '"]');
       el?.querySelector<HTMLButtonElement>('button.sample-name')?.focus({ preventScroll: true });
@@ -259,8 +264,10 @@
     {@const duration = (current && $audioEngine.duration) || (file.duration_ms ?? 0) / 1000}
     {@const credit = [file.metadata?.source_creator, file.metadata?.source_license].filter(Boolean).join(' · ')}
     {@const format = [file.sample_rate && (file.sample_rate / 1000) + ' kHz', file.bit_depth && file.bit_depth + '-bit'].filter(Boolean).join(' · ')}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions (the filename is the keyboard target) -->
     <div class="sample" data-audio-row={file.id} data-item-id={row.item.id} class:focused={cursor === file.id}
       class:selected class:playing role="group" aria-label={file.filename}
+      onclick={e => { if (isPostClick(e)) choose(row); }}
       oncontextmenu={e => onMenu(e, file, row.item)}>
       <div class="columns">
         <div class="controls">
@@ -278,11 +285,12 @@
           </button>
           <button type="button" class="play" disabled={file.source_offline}
             aria-label={(playing ? 'Pause ' : 'Play ') + file.filename}
-            onclick={() => { choose(row); audioEngine.toggle(row); }}>
+            onclick={() => { focused = file.id; audioEngine.toggle(row); }}>
             <Icon name={playing ? 'pause' : 'play'} size={12} />
           </button>
         </div>
-        <button type="button" class="sample-name" title={[file.filename, credit].filter(Boolean).join('\n')} onclick={e => select(row, e)}>
+        <button type="button" class="sample-name" title={[file.filename, credit].filter(Boolean).join('\n')}
+          onfocus={e => { if (isBrowseFocus(e)) choose(row); }} onclick={e => select(row, e)}>
           <span>{file.filename}</span>
           {#if file.source_offline}<small>Source offline</small>
           {:else if credit}<small class="credit">{credit}</small>
@@ -291,7 +299,7 @@
         </button>
         <div class="wave">
           <AudioWave peaks={file.waveform} {duration} name={file.filename} active={current} disabled={file.source_offline}
-            onSeek={seconds => { choose(row); void audioEngine.play(row, seconds); }} />
+            onSeek={seconds => { focused = file.id; void audioEngine.play(row, seconds); }} />
         </div>
         <span class="number length">{duration ? formatDurationPrecise(duration * 1000) : '—'}</span>
         <span class="number">{row.bpm ?? '—'}</span>
@@ -312,7 +320,7 @@
             <Icon name={analyzing === file.id ? 'clock' : 'waveform'} size={15} />
           </button>
           <button type="button" class="header-button edit" disabled={file.source_offline} title="Open Sample Editor"
-            aria-label={'Open Sample Editor for ' + file.filename} onclick={() => { choose(row); sampleEditor.set(row); }}>
+            aria-label={'Open Sample Editor for ' + file.filename} onclick={() => { focused = file.id; sampleEditor.set(row); }}>
             <Icon name="sliders" size={15} />
           </button>
         </div>
@@ -322,7 +330,7 @@
           {#each row.regions as region (region.id)}
             {@const active = playing && region.id === $audioEngine.region?.id}
             <RegionChip {file} {region} {active} onError={onToast} onNeedsTools={() => prompt.show()}
-              onAudition={() => { choose(row); if (active) audioEngine.pause(); else void audioEngine.play(row, region.start_ms / 1000, region); }} />
+              onAudition={() => { focused = file.id; if (active) audioEngine.pause(); else void audioEngine.play(row, region.start_ms / 1000, region); }} />
           {/each}
         </div>
       {/if}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import ExpiryBadge from './ExpiryBadge.svelte';
+  import { isBrowseFocus, isPostClick } from '../lib/inspector';
   import type { Item } from '../lib/types';
   import { channelLabel } from '../lib/channels';
   import { formatTimeExact, formatTimeShort } from '../lib/format';
@@ -12,6 +13,7 @@
     showChannelBadge = false,
     highlighted = false,
     focused = false,
+    inspecting = false,
     onOpen,
     onFocusItem,
     onJumpChannel,
@@ -24,6 +26,7 @@
     showChannelBadge?: boolean;
     highlighted?: boolean;
     focused?: boolean;
+    inspecting?: boolean;
     onOpen: (item: Item) => void;
     onFocusItem?: (item: Item) => void;
     onJumpChannel: (slug: string) => void;
@@ -63,14 +66,15 @@
   data-wzyrm-part="card"
   data-item-id={item.id}
   tabindex="-1"
+  onfocusin={e => { if (isBrowseFocus(e)) onFocusItem?.(item); }}
   onkeydown={e => {
     if (e.target === e.currentTarget && e.key === 'Enter') onOpen(item);
   }}
   oncontextmenu={(e) => onContextMenu?.(e, item)}
-  onclick={() => {
-    if (window.getSelection()?.isCollapsed === false) return;
+  onclick={(e) => {
+    if (!isPostClick(e)) return;
     onFocusItem?.(item);
-    onOpen(item);
+    if (!inspecting || e.detail !== 1) onOpen(item);
   }}
   class={`group relative rounded-lg border px-3 py-2.5 transition-colors cursor-pointer ${
     highlighted ? 'item-jump-highlight' : ''

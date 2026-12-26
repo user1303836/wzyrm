@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isBrowseFocus } from '../lib/inspector';
   import { copyFeedback } from '../lib/copyFeedback';
   import { channelLabel } from '../lib/channels';
   import type { Attachment, Item } from '../lib/types';
@@ -10,10 +11,11 @@
   import TransferThumbnail from './TransferThumbnail.svelte';
   import Icon from './Icon.svelte';
 
-  let { items, onOpen, onShow, onShare, onDownload, onSend, onToast, onConnect }: {
+  let { items, onOpen, onShow, onInspect, onShare, onDownload, onSend, onToast, onConnect }: {
     items: Item[];
     onOpen: (item: Item, file: Attachment) => void;
     onShow: (item: Item) => void;
+    onInspect?: (item: Item, fileId?: string) => void;
     onShare: (item: Item) => void;
     onDownload: (file: Attachment) => void;
     onSend: (item: Item, file?: Attachment) => void;
@@ -62,7 +64,8 @@
     {#each item.attachments?.length ? item.attachments : [undefined] as file (file?.id)}
       <article data-item-id={item.id} data-attachment-id={file?.id} data-recent-file={file?.id} tabindex="-1">
         <TransferThumbnail {item} {file} size={64} onOpen={() => open(item, file)} onError={onToast} />
-        <button class="summary" onclick={() => open(item, file)}>
+        <button class="summary" onfocus={e => { if (isBrowseFocus(e)) onInspect?.(item, file?.id); }}
+          onclick={() => onInspect ? onInspect(item, file?.id) : open(item, file)}>
           <span class="label">{itemTitle(item, file)}</span>
           <span class="meta">{item.source_device} · {channelLabel(item.channel_slug)} · <time datetime={item.created_at} title={formatTimeExact(item.created_at)}>{formatRelativeDate(item.created_at)}</time></span>
         </button>

@@ -1673,9 +1673,9 @@ export async function fetchAttachmentLocation(attachmentId: string): Promise<Att
   );
 }
 
-export async function fetchAttachmentMetadata(attachmentId: string): Promise<AttachmentMetadataResponse> {
+export async function fetchAttachmentMetadata(attachmentId: string, signal?: AbortSignal): Promise<AttachmentMetadataResponse> {
   return reqJSON<AttachmentMetadataResponse>(
-    `/api/v1/attachments/${encodeURIComponent(attachmentId)}/metadata`
+    `/api/v1/attachments/${encodeURIComponent(attachmentId)}/metadata`, { signal }
   );
 }
 

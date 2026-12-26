@@ -14,7 +14,7 @@
   import { fileTags, hasTag, matchedAttachments } from '../lib/tags';
   import type {
     Attachment,
-    AttachmentLocationResponse,
+    AttachmentMetadataResponse,
     AttachmentMetadata,
     Item
   } from '../lib/types';
@@ -38,7 +38,8 @@
     item,
     libraryId,
     selectedAttachments,
-    initialAttachmentId = null,
+    selectedAttId,
+    onSelectAttachment,
     edit,
     getHubPin,
     onClose,
@@ -66,7 +67,8 @@
     item: Item | null;
     libraryId: string | null;
     selectedAttachments: Attachment[];
-    initialAttachmentId?: string | null;
+    selectedAttId: string | null;
+    onSelectAttachment: (attachmentId: string) => void;
     edit?: { field: 'tag' | 'note' };
     getHubPin: (item: Item, att: Attachment) => HubPinControl | null;
     onClose: () => void;
@@ -92,7 +94,7 @@
     onToast?: (msg: string) => void;
   } = $props();
 
-  let selectedAttId = $state<string | null>(null);
+  let scroller = $state<HTMLDivElement>();
   let failedThumb = $state('');
   let switcher = $state<HTMLDivElement>();
   const note = createNoteEditor();
@@ -105,10 +107,7 @@
   let savedTimer: ReturnType<typeof setTimeout>;
 
   let loadingMeta = $state(false);
-  let hydratedAtt = $state<Attachment | null>(null);
-  let metaData = $state<AttachmentMetadata | null>(null);
-  let locData = $state<AttachmentLocationResponse | null>(null);
-  let metaReqSeq = 0;
+  let details = $state.raw<AttachmentMetadataResponse>();
 
   let ocrExpanded = $state(false);
 
@@ -123,8 +122,8 @@
   });
 
   const effectiveAtt = $derived(
-    hydratedAtt && activeAttachment && hydratedAtt.id === activeAttachment.id
-      ? { ...hydratedAtt, filename: activeAttachment.filename, tags: activeAttachment.tags }
+    details && activeAttachment && details.attachment.id === activeAttachment.id
+      ? { ...details.attachment, ...activeAttachment }
       : activeAttachment
   );
   const fileTarget = $derived(selectedAttId ? effectiveAtt : null);
@@ -138,7 +137,7 @@
   });
 
   const effectiveMeta = $derived<AttachmentMetadata>(
-    metaData ?? effectiveAtt?.metadata ?? {}
+    details?.metadata ?? effectiveAtt?.metadata ?? {}
   );
 
   const firstLink = $derived(item?.links?.find(link => link.id === effectiveMeta.source_link_id) ?? item?.links?.[0] ?? null);
@@ -154,32 +153,25 @@
       ? extractNormalizedExt(effectiveAtt.filename)
       : ''
   );
+  const locData = $derived(details?.location);
   const effectiveLocalPath = $derived(
     (locData?.exists_on_hub && locData.local_path) || effectiveAtt?.linked_path || null
   );
 
-  let lastNoteKey = '';
-  let lastInitAttId: string | null = null;
+  $effect(() => note.open(noteKey, item?.body ?? ''));
+
   $effect(() => {
-    note.open(noteKey, item?.body ?? '');
-    const initAtt = initialAttachmentId ?? null;
-    if (noteKey !== lastNoteKey || initAtt !== lastInitAttId) {
-      lastNoteKey = noteKey;
-      lastInitAttId = initAtt;
-      selectedAttId = initAtt;
-      addingTag = false;
-      noteSavedFlash = false;
-      ocrExpanded = false;
-    }
+    if (!noteKey) return;
+    void selectedAttId;
+    addingTag = noteSavedFlash = ocrExpanded = false;
+    failedThumb = '';
+    if (scroller) scroller.scrollTop = 0;
   });
 
   $effect(() => {
     const request = edit;
     if (!request) return;
-    if (request.field === 'tag') {
-      selectedAttId = initialAttachmentId;
-      addingTag = true;
-    }
+    if (request.field === 'tag') addingTag = true;
     void tick().then(() => {
       if (edit !== request) return;
       if (request.field === 'tag') tagInput?.focus();
@@ -187,45 +179,18 @@
     });
   });
 
-  let loadedMetaForAttId = '';
-  let loadedFilename = '';
-  let loadedChannelSlug: string | undefined;
+  const metadataKey = $derived(activeId && JSON.stringify([libraryId, activeId, item?.seq, item?.channel_slug, activeAttachment?.filename]));
   $effect(() => {
-    const attId = activeAttachment?.id ?? '';
-    const slug = item?.channel_slug;
-    const filename = activeAttachment?.filename ?? '';
-    if (attId === loadedMetaForAttId && slug === loadedChannelSlug && filename === loadedFilename) return;
-    loadedFilename = filename;
-    const changedAttachment = attId !== loadedMetaForAttId;
-    loadedMetaForAttId = attId;
-    loadedChannelSlug = slug;
-    const seq = ++metaReqSeq;
-    locData = null;
-    if (!attId) {
-      hydratedAtt = null;
-      metaData = null;
-      loadingMeta = false;
-      return;
-    }
-    if (changedAttachment) {
-      hydratedAtt = null;
-      metaData = activeAttachment?.metadata ?? null;
-      loadingMeta = true;
-    }
-
-    fetchAttachmentMetadata(attId)
-      .then((res) => {
-        if (seq !== metaReqSeq) return;
-        hydratedAtt = res.attachment;
-        metaData = res.metadata ?? res.attachment.metadata ?? {};
-        locData = res.location ?? null;
-      })
-      .catch(() => {
-        if (seq !== metaReqSeq) return;
-      })
-      .finally(() => {
-        if (seq === metaReqSeq) loadingMeta = false;
-      });
+    const id = activeId;
+    details = undefined;
+    loadingMeta = !!id;
+    if (!id || !metadataKey) return;
+    const request = new AbortController();
+    fetchAttachmentMetadata(id, request.signal)
+      .then(result => { if (!request.signal.aborted) details = result; })
+      .catch(() => {}) // The post still supplies basic file details while offline.
+      .finally(() => { if (!request.signal.aborted) loadingMeta = false; });
+    return () => request.abort();
   });
 
   onDestroy(() => {
@@ -447,14 +412,14 @@
       </div>
     </div>
 
-    <div class="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
+    <div bind:this={scroller} class="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
       <!-- Attachment switcher when item has >1 attachment -->
       {#if attachments.length > 1}
         <div bind:this={switcher} class="flex items-center gap-1 overflow-x-auto pb-0.5">
           {#each attachments as att (att.id)}
             <button
               type="button"
-              onclick={() => { addingTag = false; selectedAttId = att.id; }}
+              onclick={() => onSelectAttachment(att.id)}
               aria-pressed={activeId === att.id}
               class={`shrink-0 px-2 py-1 rounded-md border font-mono-meta text-[10.5px] transition cursor-pointer whitespace-nowrap max-w-[140px] truncate ${
                 activeId === att.id

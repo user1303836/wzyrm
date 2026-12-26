@@ -127,7 +127,7 @@
     floating {recentRevision} {libraryId} {deviceName} {shelf} channels={displayChannels(channels)} {tags} {status}
     onClose={hideQuickFind}
     onSelectChannel={(slug) => openQuickFindResult({ kind: 'channel', slug })}
-    onSelectItem={(item) => openQuickFindResult({ kind: 'item', id: item.id }, item.match_context)}
+    onSelectItem={(item, _request, target) => openQuickFindResult({ kind: 'item', id: item.id, target }, item.match_context)}
   />
 {/if}
 <DragPreview />

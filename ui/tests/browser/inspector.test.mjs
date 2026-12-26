@@ -1,0 +1,354 @@
+// Run with Playwright available to Node and WZYRM_TEST_DAEMON pointing at a freshly built wzyrmd.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { after, before, test } from 'node:test';
+import { startHub } from './hub.mjs';
+import { generateSyntheticPng, generateSyntheticWav } from './themeFixture.mjs';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const panel = '[data-wzyrm-part="inspector-drawer"]';
+const photo = (name, i) => [name + '.png', 'image/png', generateSyntheticPng(140, 100, (x, y) => [x, y, i * 51])];
+const wav = name => [name + '.wav', 'audio/wav', generateSyntheticWav()];
+let hub, browser, a, b, c, d, audio, link;
+
+async function save(body, ...files) {
+  const data = new FormData();
+  data.set('body', body);
+  for (const [name, type, bytes] of files) data.append('files', new Blob([bytes], { type }), name);
+  const res = await fetch(hub.baseURL + '/api/v1/channels/general/items', { method: 'POST', body: data });
+  assert.ok(res.ok);
+  return res.json();
+}
+
+before(async () => {
+  hub = await startHub();
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  a = await save('Choose a quieter opening');
+  b = await save('Keep the reflection');
+  c = await save('Print candidates', photo('riverbank', 1), photo('shorebirds', 2));
+  d = await save('Delivery manifest', ['packing-list.txt', 'text/plain', 'Two prints']);
+  audio = await save('Field recordings', wav('garden'), wav('evening'));
+  link = await save('Artist reference');
+  const db = new DatabaseSync(join(hub.home, 'wzyrm.db'));
+  try {
+    db.exec('PRAGMA busy_timeout=5000');
+    db.prepare('UPDATE items SET pinned=1 WHERE id IN (?,?)').run(a.id, b.id);
+    db.prepare(`INSERT INTO link_embeds (id,item_id,url,domain,title,status,created_at)
+      VALUES ('portfolio',?,?, 'example.invalid','Field journal','ready',?)`)
+      .run(link.id, 'https://example.invalid/journal', new Date().toISOString());
+  } finally {
+    db.close();
+  }
+});
+
+after(async () => { await browser?.close(); await hub?.close(); });
+
+async function workspace(t, platform, events) {
+  const context = await browser.newContext({ baseURL: hub.baseURL, viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+  if (events) await context.routeWebSocket(/\/api\/v1\/events/, socket => events.resolve(socket));
+  if (platform) await context.addInitScript(platform => {
+    Object.defineProperty(navigator, 'platform', { value: platform });
+    localStorage.wzyrm_hub_url = location.origin;
+    localStorage.wzyrm_updates_auto = 'false';
+    window.tauriEvents = {};
+    const event = { listen: async (name, handler) => {
+      window.tauriEvents[name] = handler;
+      return () => delete window.tauriEvents[name];
+    } };
+    window.__TAURI__ = { event, core: { invoke: async (name, args) => {
+      if (name === 'get_hub_config') return { url: location.origin };
+      if (name === 'prepare_drag_files') return args.items.map(file => '/' + file.filename);
+      return null;
+    } } };
+  }, platform);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  t.after(async () => { await context.close(); assert.deepEqual(errors, []); });
+  page.setDefaultTimeout(4500);
+  await page.goto('/');
+  await page.locator('main textarea').waitFor();
+  const card = item => page.locator('main article[data-item-id="' + item.id + '"]');
+  const row = file => page.locator('[data-file-row="' + file.id + '"]');
+  const tile = file => page.locator('[data-sheet-cell] [data-attachment-id="' + file.id + '"]');
+  const drawer = page.locator(panel);
+  const mode = name => page.locator('[data-view-mode="' + name + '"]').click();
+  const lens = name => page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name, exact: true }).click();
+  await card(a).getByText(a.body).click();
+  await page.keyboard.press('i');
+  const original = await drawer.elementHandle();
+  async function showing(item, file) {
+    await page.waitForFunction(body => document.querySelector('[data-inspector-note]')?.value === body, item.body);
+    assert.ok(await original.evaluate(el => el.isConnected), 'Inspector must stay mounted');
+    if (file) await drawer.getByRole('button', { name: 'Download ' + file.filename + ' to this device', exact: true }).waitFor();
+  }
+  await showing(a);
+  return { page, card, row, tile, drawer, mode, lens, showing };
+}
+
+for (const platform of [null, 'Win32', 'MacIntel', 'Linux x86_64']) {
+  test('Inspector follows Stream A → B, Grid C and Files D in ' + (platform ? 'Tauri mock ' + platform : 'the browser'), async t => {
+    const { page, card, tile, row, mode, lens, showing, drawer } = await workspace(t, platform);
+    await card(b).getByText(b.body).click();
+    await showing(b);
+    await mode('grid');
+    const [left, right] = c.attachments;
+    await tile(right).click();
+    await showing(c, right);
+    assert.equal(await page.locator('dialog[open]').count(), 0);
+    await tile(left).click();
+    await showing(c, left);
+    await drawer.getByRole('button', { name: right.filename, exact: true }).click();
+    await showing(c, right);
+    await tile(left).click();
+    await showing(c, left);
+    await lens('Files');
+    const [file] = d.attachments;
+    await row(file).locator('.filename').click();
+    await showing(d, file);
+    assert.equal(await row(file).getAttribute('aria-expanded'), 'true');
+    await row(right).locator('.filename').click();
+    await showing(c, right);
+    await page.keyboard.press('i');
+    await drawer.waitFor({ state: 'hidden' });
+  });
+}
+
+test('Inspector follows Pinned, Links, Media, Audio, Semantic and Quick Find', async t => {
+  const { page, card, tile, mode, lens, showing } = await workspace(t);
+  await lens('Pinned');
+  await card(b).getByText(b.body).click();
+  await showing(b);
+  await lens('Links');
+  await card(link).getByText(link.body).click();
+  await showing(link);
+  await lens('Media');
+  const [left, right] = c.attachments;
+  await tile(right).click();
+  await showing(c, right);
+  await lens('Audio');
+  const sample = file => page.locator('[data-audio-row="' + file.id + '"]');
+  const [one, two] = audio.attachments;
+  await sample(two).locator('.sample-name').click();
+  await showing(audio, two);
+  await sample(one).locator('.number').first().click();
+  await showing(audio, one);
+  await page.locator('[data-channel-drop-slug="general"]').click();
+  await mode('semantic');
+  await page.locator('[data-semantic-cell="' + b.id + '"]').click();
+  await showing(b);
+  await page.locator('[data-semantic-cell="' + a.id + '"]').click();
+  await showing(a);
+  const find = async (query, item) => {
+    await page.getByRole('button', { name: 'Quick Find', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Quick Find' }).fill(query);
+    await page.locator('#qf-results[aria-busy="false"] [data-item-id="' + item.id + '"]').first().click();
+    await page.locator('#qf-results').waitFor({ state: 'hidden' });
+  };
+  await find('reflection', b);
+  await showing(b);
+  await find('shorebirds', c);
+  await showing(c, right);
+  await card(c).getByRole('button', { name: 'Select ' + left.filename, exact: true }).click();
+  await showing(c, right);
+});
+
+test('desktop Quick Find and the audio shortcut preserve a specific sibling file', async t => {
+  const { page, drawer, showing, lens } = await workspace(t, 'Win32');
+  const [, right] = c.attachments;
+  await page.evaluate(({ id, file }) => window.tauriEvents['wzyrm://quick-find-result']({
+    payload: { kind: 'item', id, target: { attachment_id: file, child_id: file, field: 'file' } }
+  }), { id: c.id, file: right.id });
+  await showing(c, right);
+  await lens('Audio');
+  const [, two] = audio.attachments;
+  await page.locator('[data-audio-row="' + two.id + '"] .sample-name').click();
+  await showing(audio, two);
+  await page.keyboard.press('i');
+  await drawer.waitFor({ state: 'detached' });
+  await page.keyboard.press('i');
+  await drawer.getByRole('button', { name: 'Download ' + two.filename + ' to this device', exact: true }).waitFor();
+});
+
+test('collection clicks and arrow keys browse blocks without following a range selection', async t => {
+  const { page, drawer } = await workspace(t);
+  const collection = { slug: 'prints', thread_id: 'archive', title: 'Prints', owner: 'studio', status: 'done',
+    total_blocks: 3, archived_blocks: 3, downloaded_files: 2, failed_files: 0, preview_attachment_ids: [] };
+  await page.route('**/api/v1/channels/*/items?*', async route => {
+    const blocks = [a, b, c].map(item => ({ ...item, metadata: { arena_parent_id: link.id, arena_channel_slug: 'prints' } }));
+    if (route.request().url().includes('arena_slug=prints')) return route.fulfill({ json: blocks.reverse() });
+    await route.fulfill({ json: [{ ...link, metadata: { arena_collection: collection } }] });
+  });
+  await page.reload();
+  await page.getByRole('button', { name: 'Open Are.na collection Prints' }).click();
+  const block = item => page.locator('[data-block-id="' + item.id + '"] .target');
+  const showing = item => page.waitForFunction(body => document.querySelector('[data-inspector-note]')?.value === body, item.body);
+  await block(a).click();
+  await showing(a);
+  await block(b).click();
+  await showing(b);
+  await page.keyboard.press('ArrowRight');
+  await showing(c);
+  await page.keyboard.press('Shift+ArrowLeft');
+  await showing(c);
+  await page.keyboard.press('i');
+  await drawer.waitFor({ state: 'detached' });
+});
+
+test('actions, links, Lightbox and modified selections keep the inspected file intact', async t => {
+  const { page, card, tile, row, drawer, mode, lens, showing } = await workspace(t);
+  const [left, right] = c.attachments;
+  const unchanged = async () => assert.equal(await drawer.locator('[data-inspector-note]').inputValue(), a.body);
+  await card(b).hover();
+  await card(b).getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem').first().waitFor();
+  await unchanged();
+  await page.keyboard.press('Escape');
+  const anchor = card(link).locator('a').first();
+  await anchor.evaluate(node => node.addEventListener('click', e => {
+    window.linkActivated = !e.defaultPrevented;
+    e.preventDefault();
+  }));
+  await anchor.click();
+  assert.ok(await page.evaluate(() => window.linkActivated));
+  await unchanged();
+  const box = page.locator('[data-wzyrm-part="lightbox"]');
+  await card(c).getByAltText(right.filename).click();
+  await box.waitFor();
+  await page.keyboard.press('Escape');
+  await box.waitFor({ state: 'hidden' });
+  await unchanged();
+  await card(c).getByAltText(left.filename).click({ modifiers: ['ControlOrMeta'] });
+  await card(c).getByAltText(right.filename).click({ modifiers: ['Shift'] });
+  await unchanged();
+  assert.equal(await card(c).locator('[data-attachment-select][aria-pressed="true"]').count(), 2);
+  await mode('grid');
+  await tile(right).click({ modifiers: ['Meta'] });
+  await tile(left).dispatchEvent('click', { ctrlKey: true, detail: 1 });
+  assert.equal(await page.locator('[data-sheet-cell].selected').count(), 0);
+  await unchanged();
+  await tile(right).click();
+  await showing(c, right);
+  await tile(left).hover();
+  await page.locator('[data-sheet-cell]').getByRole('button', { name: 'Preview ' + left.filename }).click();
+  await box.waitFor();
+  await page.keyboard.press('Escape');
+  await box.waitFor({ state: 'hidden' });
+  await showing(c, right);
+  await lens('Files');
+  await row(d.attachments[0]).locator('.filename').click({ modifiers: ['ControlOrMeta'] });
+  await row(left).locator('.filename').click({ modifiers: ['Shift'] });
+  assert.ok(await page.locator('[data-file-row][aria-selected="true"]').count() >= 2);
+  await showing(c, right);
+});
+
+test('keyboard focus and saving an edited note while switching Inspector do not cross posts', async t => {
+  const { page, card, tile, mode, showing, drawer } = await workspace(t);
+  await page.keyboard.press('ArrowDown');
+  await showing(b);
+  const note = await save('First draft');
+  await card(note).getByText(note.body).click();
+  await showing(note);
+  const input = drawer.locator('[data-inspector-note]');
+  await input.fill('Approved for printing');
+  const patch = page.waitForResponse(r => r.url().endsWith('/items/' + note.id) && r.request().method() === 'PATCH');
+  await card(a).getByText(a.body).click();
+  await showing(a);
+  assert.ok((await patch).ok());
+  await card(note).getByText('Approved for printing').waitFor();
+  await showing(a);
+  await mode('grid');
+  const [left, right] = c.attachments;
+  await tile(left).click();
+  await showing(c, left);
+  await page.keyboard.press('ArrowRight');
+  await showing(c, right);
+  await page.keyboard.press('Space');
+  await page.locator('[data-wzyrm-part="lightbox"][aria-label="' + right.filename + '"]').waitFor();
+});
+
+test('live edits, pins, tags, moves, file changes and deletion follow the inspected post', async t => {
+  const { page, card, mode, tile, drawer, showing } = await workspace(t);
+  const post = await save('Live proof', photo('contact', 3), photo('final', 4));
+  const [left, right] = post.attachments;
+  await card(post).waitFor();
+  await mode('grid');
+  await tile(right).click();
+  await showing(post, right);
+  const api = async (method, path, data) => {
+    const res = await page.request.fetch('/api/v1/' + path, { method, data });
+    assert.ok(res.ok(), method + ' ' + path + ' ' + res.status());
+    return res.json();
+  };
+  const item = 'items/' + post.id;
+  const file = 'attachments/' + right.id;
+  const next = await api('PATCH', item, { body: 'Approved proof', pinned: true });
+  await showing(next, right);
+  await drawer.getByRole('button', { name: 'Unpin entire post', exact: true }).waitFor();
+  await api('POST', item + '/tags', { add: ['spring'] });
+  await drawer.getByText('spring', { exact: true }).waitFor();
+  await api('POST', file + '/tags', { add: ['printable'] });
+  await drawer.getByText('printable', { exact: true }).waitFor();
+  await api('PATCH', file, { filename: 'final-print.png' });
+  await showing(next, { filename: 'final-print.png' });
+  await api('PATCH', item, { channel_slug: 'notes' });
+  await tile(right).waitFor({ state: 'detached' });
+  await drawer.getByRole('button', { name: '#notes', exact: true }).waitFor();
+  await showing(next, { filename: 'final-print.png' });
+  const current = await api('GET', item);
+  await api('DELETE', file + '/at/' + current.seq);
+  await showing(next, left);
+  assert.equal(await drawer.getByText('printable', { exact: true }).count(), 0);
+  await api('DELETE', item);
+  await drawer.waitFor({ state: 'detached' });
+});
+
+test('attachment.ready refreshes metadata for the same inspected file', async t => {
+  const events = Promise.withResolvers();
+  const { page, mode, tile, drawer, showing } = await workspace(t, null, events);
+  const [left] = c.attachments;
+  let format = 'Initial';
+  await page.route('**/attachments/' + left.id + '/metadata', async route => {
+    const data = await (await route.fetch()).json();
+    data.metadata.format = format;
+    await route.fulfill({ json: data });
+  });
+  await mode('grid');
+  await tile(left).click();
+  const table = drawer.locator('[data-inspector-meta-table]');
+  await table.getByText(format, { exact: true }).waitFor();
+  const seq = 100000;
+  format = 'Processed';
+  await page.route('**/items/' + c.id, route => route.fulfill({ json: { ...c, seq } }));
+  (await events.promise).send(JSON.stringify({
+    type: 'attachment.ready', seq, item_id: c.id, channel_id: c.channel_id,
+    payload: { item_id: c.id, attachment_id: left.id }
+  }));
+  await table.getByText(format, { exact: true }).waitFor();
+  await showing(c, left);
+});
+
+test('a delayed metadata response cannot overwrite a newly inspected attachment', async t => {
+  const { page, mode, tile, drawer, showing } = await workspace(t);
+  const [left, right] = c.attachments;
+  const request = Promise.withResolvers();
+  await page.route('**/attachments/' + left.id + '/metadata', r => request.resolve(r), { times: 1 });
+  await mode('grid');
+  await tile(left).click();
+  await showing(c, left);
+  const pending = await request.promise;
+  const previous = await pending.fetch();
+  assert.ok(previous.ok());
+  const next = page.waitForResponse(r => r.url().endsWith(right.id + '/metadata'));
+  await tile(right).click();
+  await showing(c, right);
+  await (await next).finished();
+  const stale = await previous.json();
+  stale.metadata.format = 'old dimensions';
+  await pending.fulfill({ json: stale });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await showing(c, right);
+  assert.equal(await drawer.getByText('old dimensions').count(), 0);
+});
