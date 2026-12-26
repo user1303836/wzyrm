@@ -11,9 +11,13 @@ class WebRefreshLayout(context: Context, attrs: AttributeSet) : SwipeRefreshLayo
     private val gesture = RefreshGesture(maxOf(ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
         12f * resources.displayMetrics.density))
 
+    override fun canChildScrollUp(): Boolean = gesture.canChildScrollUp(super.canChildScrollUp())
+
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> gesture.start(event.x, event.y)
+            MotionEvent.ACTION_DOWN -> return gesture.start(event.x, event.y) {
+                super.onInterceptTouchEvent(event)
+            }
             MotionEvent.ACTION_POINTER_DOWN -> gesture.cancel()
             MotionEvent.ACTION_MOVE -> if (!gesture.canRefresh(event.x, event.y)) return false
         }
@@ -26,11 +30,21 @@ internal class RefreshGesture(private val slop: Float) {
     private var x = 0f
     private var y = 0f
     private var pull: Boolean? = null
+    private var recordingDown = false
 
-    fun start(x: Float, y: Float) {
+    fun canChildScrollUp(blocked: Boolean) = !recordingDown && blocked
+
+    // The parent sees DOWN before WebView can report the new target. Always seed AndroidX's pointer.
+    fun start(x: Float, y: Float, record: () -> Boolean = { false }): Boolean {
         this.x = x
         this.y = y
         pull = null
+        recordingDown = true
+        return try {
+            record()
+        } finally {
+            recordingDown = false
+        }
     }
 
     fun cancel() {

@@ -201,6 +201,64 @@ async function swipe(cdp, ...path) {
   await touch(cdp, 'touchEnd');
 }
 
+async function installRefreshHook(page) {
+  const activity = await readFile(new URL('../../../mobile/android/app/src/main/java/io/wzyrm/android/MainActivity.kt', import.meta.url), 'utf8');
+  const script = activity.match(/private fun installPageHooks[\s\S]*?val script = """([\s\S]*?)"""/)[1];
+  await page.evaluate(() => {
+    window.refreshReports = [];
+    window.WzyrmAndroid = { onThemeChanged() {}, setAtTop(value) { window.refreshReports.push(value); } };
+  });
+  await page.evaluate(script.replaceAll('$JS_BRIDGE_NAME', 'WzyrmAndroid'));
+  return expected => page.waitForFunction(flag => window.refreshReports.at(-1) === flag, expected);
+}
+
+test('Android reports scroll and Attach changes before the next parent DOWN', async t => {
+  const { page, cdp } = await phone(t, { native: true });
+  const reported = await installRefreshHook(page);
+  await reported(false);
+  await page.locator(feed).evaluate(el => el.scrollTop = 0);
+  await reported(true);
+  await page.getByRole('button', { name: 'Attach files' }).tap();
+  await reported(false);
+  await page.getByRole('button', { name: 'Close attachments' }).tap();
+  await reported(true);
+  await swipe(cdp, 90, 130, 3, 200);
+  assert.equal(await page.evaluate(() => window.refreshReports.at(-1)), true);
+  await page.locator(feed).evaluate(el => el.scrollTop = 180);
+  await reported(false);
+});
+
+test('Android leaves Inspector, Pinned, replies and Semantic map drags to the page', async t => {
+  const { page, card, cdp } = await phone(t, { native: true });
+  const reported = await installRefreshHook(page);
+  async function pull(target) {
+    const box = await target.boundingBox();
+    assert.ok(box);
+    await page.evaluate(() => window.refreshReports.length = 0);
+    await swipe(cdp, box.x + 95, box.y + 120, 3, 192);
+    await reported(false);
+    assert.deepEqual(await page.evaluate(() => [...new Set(window.refreshReports)]), [false]);
+  }
+  for (const [action, part] of [['Inspect', 'inspector-drawer'], ['Reply', 'thread-drawer'], ['Pinned', 'pinned-drawer']]) {
+    if (action === 'Pinned') await page.keyboard.press('Control+Shift+p');
+    else {
+      await card.getByRole('button', { name: 'More', exact: true }).tap();
+      await page.getByRole('menuitem', { name: action, exact: true }).tap();
+    }
+    const panel = page.locator(`[data-wzyrm-part="${part}"]`);
+    await panel.waitFor();
+    await pull(panel);
+    await pull(panel);
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'hidden' });
+  }
+  await page.locator(header + ' [data-view-switch]').tap();
+  await page.getByRole('menuitemradio', { name: 'Semantic' }).tap();
+  const map = page.getByRole('grid', { name: 'Semantic map canvas' });
+  await map.waitFor();
+  await pull(map);
+});
+
 test('channel drawer follows the finger, snaps both ways and supports cancellation', async t => {
   const { page, cdp, card } = await phone(t);
   const side = page.locator(rail);

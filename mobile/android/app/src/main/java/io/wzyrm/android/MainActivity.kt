@@ -72,7 +72,7 @@ class MainActivity : AppCompatActivity() {
     private var pageIsDark: Boolean? = null
 
     @Volatile
-    private var isPageAtTop: Boolean = true
+    private var isPageAtTop: Boolean = false
 
     private val setupLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -292,6 +292,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 cancelPendingMicrophone()
+                isPageAtTop = false
                 offlineContainer.visibility = View.GONE
                 loadingBar.visibility = View.VISIBLE
                 loadingBar.progress = 15
@@ -510,18 +511,47 @@ class MainActivity : AppCompatActivity() {
                   window.__wzyrmAndroidHooks = true;
                   var obs = new MutationObserver(reportTheme);
                   obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] });
-                  document.addEventListener('touchstart', function(ev) {
-                    var el = ev.target;
-                    var atTop = ev.touches.length === 1 && window.scrollY <= 0 &&
-                      !document.querySelector('dialog[open], [aria-modal="true"], [role="menu"]') &&
-                      !el.closest('input, textarea, [contenteditable], [role="slider"], audio, video, canvas, [data-wzyrm-part="video-player"]') &&
-                      window.getSelection()?.isCollapsed !== false;
-                    while (el && el !== document.body && el !== document.documentElement) {
-                      if (el.scrollTop > 0 || el.dataset?.wzyrmPart === 'composer') { atTop = false; break; }
+                  var panels = '[data-wzyrm-part="inspector-drawer"], [data-wzyrm-part="pinned-drawer"], ' +
+                    '[data-wzyrm-part="thread-drawer"], [data-wzyrm-part="semantic-grid"]';
+                  var controls = 'input, textarea, [contenteditable], [role="slider"], audio, video, canvas, ' +
+                    '[data-wzyrm-part="video-player"], [data-wzyrm-part="composer"]';
+                  var target = null, blocked = false, last;
+                  function syncRefresh(force) {
+                    var el = target || document.querySelector('[data-wzyrm-part="feed"]');
+                    var atTop = !blocked && window.scrollY <= 0 && window.getSelection()?.isCollapsed !== false &&
+                      !document.querySelector('dialog[open], [aria-modal="true"], [role="menu"], [role="listbox"]') &&
+                      (target ? target.isConnected && !target.closest(panels + ', ' + controls) : !document.querySelector(panels));
+                    while (el && atTop) {
+                      if (el.scrollTop > 0) atTop = false;
                       el = el.parentElement;
                     }
-                    if (window.$JS_BRIDGE_NAME) window.$JS_BRIDGE_NAME.setAtTop(atTop);
-                  }, { passive: true, capture: true });
+                    // Reaching the top during an existing scroll must not turn it into a refresh.
+                    if (target && !atTop) blocked = true;
+                    if ((force === true || last !== atTop) && window.$JS_BRIDGE_NAME) {
+                      window.$JS_BRIDGE_NAME.setAtTop(atTop);
+                      last = atTop;
+                    }
+                  }
+                  function release(ev) {
+                    if (ev.touches.length) return;
+                    target = null;
+                    blocked = false;
+                    syncRefresh();
+                  }
+                  var capture = { passive: true, capture: true };
+                  document.addEventListener('touchstart', function(ev) {
+                    target = ev.target;
+                    blocked = ev.touches.length !== 1;
+                    syncRefresh(true);
+                  }, capture);
+                  document.addEventListener('touchend', release, capture);
+                  document.addEventListener('touchcancel', release, capture);
+                  document.addEventListener('scroll', syncRefresh, capture);
+                  document.addEventListener('selectionchange', syncRefresh);
+                  new MutationObserver(syncRefresh).observe(document.body, {
+                    subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'role', 'aria-modal', 'inert']
+                  });
+                  syncRefresh();
                 }
               } catch (e) {}
             })();
