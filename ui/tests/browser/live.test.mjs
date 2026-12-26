@@ -240,6 +240,137 @@ test('crossing the sidebar breakpoint never slides desktop channels into place',
   assert.deepEqual(await rail.evaluate(el => [el.getBoundingClientRect().left, el.getAnimations().length]), [0, 0]);
 });
 
+const androidPhone = {
+  userAgent: 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/136.0 Mobile Safari/537.36',
+  serviceWorkers: 'block', isMobile: true, hasTouch: true, viewport: { width: 320, height: 568 }
+};
+
+test('an open Android shortcut notices pairing completed in another tab on unlock', async t => {
+  const context = await browser.newContext({ ...androidPhone, baseURL });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(4000);
+  let paired = false;
+  await page.route('**/api/v1/bootstrap', async route => {
+    if (!paired) return route.fulfill({ status: 401, json: { error: 'pairing_required' } });
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), device_id: 'phone' } });
+  });
+  await page.goto('/');
+  await page.locator('[data-pair-code-form]').waitFor();
+  paired = true;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.locator('main textarea').waitFor();
+  assert.equal(await page.locator('[data-pair-landing]').count(), 0);
+});
+
+test('restored Android pairing routes wait through an outage and never replay the invite', async t => {
+  const context = await browser.newContext({ ...androidPhone, baseURL });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  let outage = true, attempts = 0;
+  page.on('request', request => { if (request.url().includes('/pairing/request')) attempts++; });
+  await page.route('**/api/v1/bootstrap', async route => {
+    if (outage) return route.fulfill({ status: 503, json: { error: 'auth_unavailable' } });
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), device_id: 'android' } });
+  });
+  await page.goto('/pair?p=used');
+  await page.getByText(/Reconnecting/).waitFor();
+  assert.equal(page.url(), baseURL + '/pair');
+  assert.equal(await page.locator('[data-pair-code-form], [data-pair-android]').count(), 0);
+  outage = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.locator('main textarea').waitFor();
+  for (const path of ['/#pair=used', '/pair/', '/pair?p=used']) {
+    const checked = page.waitForResponse('**/api/v1/bootstrap');
+    await page.goto(path);
+    await checked;
+    await page.waitForURL(url => url.pathname === '/' && !url.hash.includes('pair'));
+    await page.locator('main textarea').waitFor();
+  }
+  assert.equal(attempts, 0);
+
+  let rejected = false;
+  await page.route('**/api/v1/status', route => route.fulfill({
+    status: 401, json: { error: rejected ? 'invalid_device_session' : 'proxy_unavailable' }
+  }));
+  const resume = async () => {
+    const status = page.waitForResponse('**/api/v1/status');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await (await status).finished();
+  };
+  await resume();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await page.locator('[data-pair-landing]').count(), 0);
+  rejected = true;
+  await resume();
+  await page.locator('[data-pair-code-form]').waitFor();
+
+  await page.unroute('**/api/v1/status');
+  await page.route('**/api/v1/pairing/nearby-request', route => route.fulfill({
+    json: { id: 'new', status: 'approved', verify_code: '123456', pair_token: 'new-invite' }
+  }));
+  await page.route('**/api/v1/pairing/claim', route => route.fulfill({
+    json: { session_token: 'replacement', device: { id: 'android' } }
+  }));
+  // Keep HTTP down until the new session starts its socket, past all initial bootstrap retries.
+  outage = true;
+  page.once('websocket', () => { outage = false; });
+  const recovered = page.waitForResponse(r => r.url().endsWith('/api/v1/bootstrap') && r.ok(), { timeout: 9000 });
+  await page.locator('[data-pair-request-access]').tap();
+  await recovered;
+  await page.locator('main textarea').waitFor();
+  assert.equal(await page.locator('[data-pair-landing]').count(), 0);
+});
+
+test('Android QR opens the app before consumption or pairs the selected browser exactly once', async t => {
+  for (const native of [false, true]) {
+    const context = await browser.newContext({ ...androidPhone, baseURL,
+      userAgent: androidPhone.userAgent + (native ? ' wzyrm-android/test' : '') });
+    t.after(() => context.close());
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    if (native) await page.addInitScript(() => {
+      window.WzyrmSession = {
+        postMessage(value) { (window.notifications ??= []).push(value); }
+      };
+    });
+    let starts = 0, claims = 0;
+    await page.route('**/api/v1/pairing/request', route => {
+      starts++;
+      return route.fulfill({ json: { id: 'qr', status: 'approved', verify_code: '123456', library_id: 'desk' } });
+    });
+    await page.route('**/api/v1/pairing/claim', route => {
+      claims++;
+      return route.fulfill({ json: { session_token: 'private', device: { id: 'phone' }, library_id: 'desk' } });
+    });
+    await page.goto('/pair?p=invite');
+    if (native) {
+      await page.waitForFunction(() => window.notifications?.length === 1);
+      assert.deepEqual(await page.evaluate(() => window.notifications), ['desk']);
+      assert.equal(page.url(), baseURL + '/pair');
+      await page.evaluate(() => window.WzyrmSession.onmessage({ data: 'failed' }));
+      await page.getByRole('button', { name: 'Try again' }).tap();
+      await page.waitForFunction(() => window.notifications.length === 2);
+      await page.evaluate(() => window.WzyrmSession.onmessage({ data: 'saved' }));
+    } else {
+      const open = page.locator('[data-pair-android]');
+      const intent = new URL(await open.getAttribute('href'));
+      assert.equal(intent.searchParams.get('url'), baseURL);
+      assert.equal(intent.searchParams.get('p'), 'invite');
+      assert.equal(starts, 0);
+      assert.ok(await open.evaluate(el => el.getBoundingClientRect().right <= innerWidth));
+      await page.locator('[data-pair-browser]').tap();
+    }
+    await page.locator('main textarea').waitFor();
+    assert.equal(new URL(page.url()).pathname, '/');
+    assert.deepEqual([starts, claims], [1, 1]);
+    assert.equal(await page.evaluate(() => localStorage.getItem('wzyrm_token')), null);
+  }
+});
+
 test('phone pairing fits narrow screens and keeps the composer above the home indicator', async t => {
   const context = await browser.newContext({
     baseURL, serviceWorkers: 'block', isMobile: true, hasTouch: true, viewport: { width: 320, height: 568 }

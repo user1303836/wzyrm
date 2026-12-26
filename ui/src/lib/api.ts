@@ -397,7 +397,7 @@ export async function testHubConnection(
 
 export async function fetchBootstrap(signal?: AbortSignal): Promise<BootstrapResponse> {
   const url = getEffectiveHubUrl();
-  const boot = await reqJSON<BootstrapResponse>('/api/v1/bootstrap', { signal, priority: signal ? 'low' : 'auto' });
+  const boot = await reqJSON<BootstrapResponse>('/api/v1/bootstrap', { signal, cache: 'no-store', priority: signal ? 'low' : 'auto' });
   const version = boot.status?.hub?.version || boot.server_info?.version;
   if (version && compareVersions(version, '0.3.0') === -1) hubsWithoutClientId.add(url);
   else hubsWithoutClientId.delete(url);
@@ -414,7 +414,7 @@ export function sendToClipboard(itemId: string, files?: string | string[]): Prom
 }
 
 export async function fetchStatus(refresh = false): Promise<StatusResponse> {
-  return reqJSON<StatusResponse>(refresh ? '/api/v1/status?refresh=1' : '/api/v1/status');
+  return reqJSON<StatusResponse>(refresh ? '/api/v1/status?refresh=1' : '/api/v1/status', { cache: 'no-store' });
 }
 
 export function fetchShareStatus(signal: AbortSignal) {

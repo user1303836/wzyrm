@@ -1,4 +1,4 @@
-import { isLanHubUrl, normalizePairingCode, pairingState, type PairingLink } from './pairing.ts';
+import { isLanHubUrl, isSessionRejection, normalizePairingCode, pairingState, type PairingLink } from './pairing.ts';
 import type { PairingClaimResponse, PairingPollResponse, PairingRequestResponse } from './types';
 
 export interface PairingConfirmation {
@@ -36,6 +36,53 @@ export function canRetryPairingLink(error: unknown): boolean {
   return error instanceof PairingUnavailable || (error instanceof PairingError && error.status === 429);
 }
 
+export async function hasPairedSession(signal: AbortSignal): Promise<boolean> {
+  try {
+    const boot = await pairingRequest<{ device_id?: string }>('/api/v1/bootstrap', signal);
+    if (typeof boot?.device_id !== 'string') throw new PairingUnavailable();
+    return boot.device_id.trim() !== '';
+  } catch (error) {
+    if (error instanceof PairingError && error.status === 401) return false;
+    throw error;
+  }
+}
+
+interface AndroidSession {
+  postMessage(libraryId: string): void;
+  onmessage: ((event: MessageEvent<string>) => void) | null;
+}
+
+declare global {
+  interface Window {
+    WzyrmSession?: AndroidSession;
+    WzyrmAndroid?: { openHubSettings(): void };
+  }
+}
+
+export async function saveAndroidSession(bridge: AndroidSession | undefined, libraryId: string | undefined, signal: AbortSignal) {
+  if (!bridge) return;
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const finish = (error?: Error) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      bridge.onmessage = null;
+      if (error) reject(error);
+      else resolve();
+    };
+    const abort = () => finish(signal.reason);
+    const failed = () => finish(new Error('The app couldn’t save this connection. Check free space and try again.'));
+    const timer = setTimeout(failed, 8000);
+    signal.addEventListener('abort', abort, { once: true });
+    bridge.onmessage = event => event.data === 'saved' ? finish() : failed();
+    try {
+      bridge.postMessage(libraryId ?? '');
+    } catch {
+      failed();
+    }
+  });
+}
+
 async function pairingRequest<T>(url: string, signal: AbortSignal, body?: object): Promise<T> {
   const ctrl = new AbortController();
   const abort = () => ctrl.abort();
@@ -59,6 +106,9 @@ async function pairingRequest<T>(url: string, signal: AbortSignal, body?: object
         const errData = (await response.json()) as { error?: string };
         if (typeof errData?.error === 'string') apiCode = errData.error;
       } catch {}
+      if (isSessionRejection(response.status, apiCode)) {
+        throw new PairingError('This device needs to pair.', { status: 401, code: apiCode });
+      }
       if (response.status === 400 && apiCode === 'invalid_pairing_code') {
         throw new PairingError('Enter the 6-digit code shown in Add a device.', { status: 400, code: apiCode });
       }

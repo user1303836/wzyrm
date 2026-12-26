@@ -1,20 +1,22 @@
 <script lang="ts">
   import PairingCode from './PairingCode.svelte';
   import { onDestroy, onMount, tick } from 'svelte';
-  import { renameDevice, setAuthToken, setHubBaseUrl, testHubConnection } from '../lib/api';
+  import { getAuthToken, renameDevice, setAuthToken, setHubBaseUrl, testHubConnection } from '../lib/api';
   import {
+    androidPairingIntent,
     formatPairingCodeInput,
     formatShortHubAddress,
+    isPairingRoute,
     normalizePairingCode,
     parsePairingLink
   } from '../lib/pairing';
-  import { canRetryPairingLink, joinPairing, PairingError, type PairingTarget } from '../lib/pairingClient';
+  import { canRetryPairingLink, hasPairedSession, joinPairing, PairingError, saveAndroidSession, type PairingTarget } from '../lib/pairingClient';
   import { setStoredLibraryId } from '../lib/offline';
   import Icon from './Icon.svelte';
 
   let { onAuthenticated }: { onAuthenticated?: () => void } = $props();
 
-  type PairPhase = 'ready' | 'submitting' | 'waiting' | 'claiming' | 'done' | 'error';
+  type PairPhase = 'checking' | 'offline' | 'choose' | 'ready' | 'submitting' | 'waiting' | 'claiming' | 'done' | 'error' | 'save-error';
 
   function detectDeviceDefaults(): { name: string; kind: string; platform: string } {
     const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
@@ -29,12 +31,14 @@
 
   const defaults = detectDeviceDefaults();
   const isMobile = defaults.kind === 'ios' || defaults.kind === 'android';
-  const initialLink = parsePairingLink(window.location.href);
-  let link = $state(initialLink);
+  const pairRoute = isPairingRoute(window.location);
+  const inAndroidApp = !!window.WzyrmAndroid || /wzyrm-android\//i.test(navigator.userAgent);
+  const offerApp = defaults.kind === 'android' && !inAndroidApp && !window.matchMedia('(display-mode: standalone)').matches;
+  let link = $state(parsePairingLink(window.location.href));
   const shortHost = formatShortHubAddress(window.location.origin);
 
   let deviceName = $state(defaults.name);
-  let phase = $state<PairPhase>(initialLink ? 'submitting' : 'ready');
+  let phase = $state<PairPhase>(pairRoute ? 'checking' : 'ready');
   let verifyCode = $state('');
   let hubName = $state('');
   let pairingCode = $state('');
@@ -45,13 +49,68 @@
   let codeInput: HTMLInputElement | undefined = $state();
   let tokenInput: HTMLInputElement | undefined = $state();
   let controller: AbortController | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryDelay = 1500;
+  let claimedLibrary: string | undefined;
 
   function completeSignIn() {
-    if (onAuthenticated && window.location.pathname !== '/pair' && window.location.pathname !== '/pair/') {
+    if (onAuthenticated && !pairRoute && !(inAndroidApp && !window.WzyrmSession)) {
       onAuthenticated();
       return;
     }
     window.location.replace('/');
+  }
+
+  function resumeSession() {
+    if (document.hidden || tokenBusy) return;
+    if (phase === 'offline') void checkSession();
+    else if ((phase === 'ready' || phase === 'choose' || phase === 'error') && !getAuthToken()) {
+      void checkSession(true);
+    }
+  }
+
+  async function checkSession(resumeOnly = false) {
+    clearTimeout(retryTimer);
+    controller?.abort();
+    controller = new AbortController();
+    const { signal } = controller;
+    try {
+      const paired = await hasPairedSession(signal);
+      if (signal.aborted) return;
+      if (paired) {
+        setHubBaseUrl('');
+        setAuthToken(null);
+        completeSignIn();
+      } else if (resumeOnly) {
+        return;
+      } else if (link && !offerApp) {
+        await submitPairingRequest(link);
+      } else {
+        phase = link ? 'choose' : 'ready';
+      }
+    } catch {
+      if (signal.aborted || resumeOnly) return;
+      phase = 'offline';
+      retryTimer = setTimeout(checkSession, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 30000);
+    }
+  }
+
+  async function finishClaim(renamed?: Promise<unknown>) {
+    const signal = controller?.signal;
+    if (!signal || signal.aborted) return;
+    phase = 'claiming';
+    try {
+      await saveAndroidSession(window.WzyrmSession, claimedLibrary, signal);
+      await renamed;
+      if (signal.aborted) return;
+      phase = 'done';
+      completeSignIn();
+    } catch (err) {
+      if (signal.aborted) return;
+      errorMsg = err instanceof Error ? err.message : 'Could not save this connection.';
+      phase = 'save-error';
+    }
   }
 
   async function submitPairingRequest(target?: PairingTarget) {
@@ -83,14 +142,14 @@
       // The landing page always claims its own origin's HttpOnly cookie.
       setHubBaseUrl('');
       setAuthToken(null);
-      if (claimed.library_id) setStoredLibraryId(claimed.library_id);
+      link = null;
+      claimedLibrary = claimed.library_id;
+      if (claimedLibrary) setStoredLibraryId(claimedLibrary);
       const desiredName = deviceName.trim();
-      if (desiredName && desiredName !== submittedName) {
-        await renameDevice(claimed.device.id, desiredName).catch(() => {});
-      }
-      if (signal.aborted) return;
-      phase = 'done';
-      completeSignIn();
+      const renamed = desiredName && desiredName !== submittedName
+        ? renameDevice(claimed.device.id, desiredName).catch(() => {})
+        : undefined;
+      await finishClaim(renamed);
     } catch (err) {
       if (signal.aborted) return;
       const msg = err instanceof Error ? err.message : 'Could not finish pairing.';
@@ -134,6 +193,7 @@
     e.preventDefault();
     const tok = apiToken.trim();
     if (!tok || tokenBusy) return;
+    controller?.abort();
     tokenBusy = true;
     errorMsg = null;
     try {
@@ -155,11 +215,11 @@
   }
 
   onMount(() => {
-    if (link) {
+    if (pairRoute) {
       window.history.replaceState(null, '', '/pair');
-      void submitPairingRequest(link);
-      return;
+      void checkSession();
     }
+    if (link) return;
     const health = new AbortController();
     fetch('/api/v1/health', { cache: 'no-store', signal: health.signal })
       .then((res) => (res.ok ? res.json() : null))
@@ -170,8 +230,14 @@
     return () => health.abort();
   });
 
-  onDestroy(() => controller?.abort());
+  onDestroy(() => {
+    controller?.abort();
+    clearTimeout(retryTimer);
+  });
 </script>
+
+<svelte:window ononline={resumeSession} onpageshow={event => { if (event.persisted) resumeSession(); }} />
+<svelte:document onvisibilitychange={resumeSession} />
 
 <main
   data-pair-landing="true"
@@ -185,7 +251,7 @@
       <span class="brand-mark size-8" aria-hidden="true"></span>
       <div class="min-w-0">
         <h1 class="text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
-          {link ? 'Pair with wzyrm' : 'Connect to wzyrm'}
+          {phase === 'checking' || phase === 'offline' ? 'wzyrm' : link ? 'Pair with wzyrm' : 'Connect to wzyrm'}
         </h1>
         <div class="font-mono-meta text-[11px] text-[var(--ink-muted)] truncate">
           {#if hubName && hubName.toLowerCase() !== shortHost.toLowerCase()}
@@ -197,7 +263,33 @@
       </div>
     </div>
 
-    {#if phase === 'ready'}
+    {#if phase === 'checking' || phase === 'offline'}
+      <div class="space-y-3 text-xs text-[var(--ink-secondary)]" aria-live="polite">
+        {#if phase === 'checking'}
+          Opening your library…
+        {:else}
+          <p>Can’t reach your library. Reconnecting…</p>
+          <button type="button" onclick={() => void checkSession()}
+            class="h-8 px-3 rounded-md border border-[var(--border-subtle)] text-[var(--ink-primary)] cursor-pointer">
+            Try again
+          </button>
+        {/if}
+      </div>
+    {:else if phase === 'choose' && link}
+      <div class="space-y-3 text-xs">
+        <p class="text-[var(--ink-secondary)] leading-relaxed">
+          Pair in the app to save files from the Android share sheet. Your browser pairs separately.
+        </p>
+        <a href={androidPairingIntent(link)} rel="noreferrer" data-pair-android="true"
+          class="flex h-11 items-center justify-center rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium hover:bg-[var(--action-primary-hover)]">
+          Pair in Android app
+        </a>
+        <button type="button" data-pair-browser="true" onclick={() => void submitPairingRequest()}
+          class="w-full h-11 rounded-md border border-[var(--border-subtle)] font-medium hover:bg-[var(--bg-subtle)] cursor-pointer">
+          Continue in browser
+        </button>
+      </div>
+    {:else if phase === 'ready'}
       <div class="space-y-4">
         <label class="block space-y-1">
           <span class="text-[11.5px] font-medium text-[var(--ink-secondary)]">Device name</span>
@@ -275,6 +367,10 @@
               type="button"
               data-pair-token-toggle="true"
               onclick={async () => {
+                if (window.WzyrmAndroid?.openHubSettings) {
+                  window.WzyrmAndroid.openHubSettings();
+                  return;
+                }
                 showTokenForm = true;
                 errorMsg = null;
                 await tick();
@@ -375,10 +471,10 @@
     {:else}
       <div class="rounded-lg border border-[var(--status-danger)]/30 bg-[var(--status-danger-soft)] p-4 space-y-2.5">
         <div class="text-xs font-medium text-[var(--status-danger-ink)]">{errorMsg || 'Unable to pair'}</div>
-        {#if link}
+        {#if link || phase === 'save-error'}
           <button
             type="button"
-            onclick={() => void submitPairingRequest()}
+            onclick={() => phase === 'save-error' ? void finishClaim() : void submitPairingRequest()}
             class="h-7 px-3 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs font-medium cursor-pointer"
           >
             Try again

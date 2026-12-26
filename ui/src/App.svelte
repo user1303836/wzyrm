@@ -2,7 +2,7 @@
   import { preserveSuffix } from './lib/filename';
   import { articleSource, copyableText } from './lib/article';
   import PairingCode from './components/PairingCode.svelte';
-  import { isPairingRoute, mergeDiscoveredHubs, pairingArrival } from './lib/pairing';
+  import { isPairingRoute, isSessionRejection, mergeDiscoveredHubs, pairingArrival, parsePairingLink } from './lib/pairing';
   import { onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { autofocus, escape, focusNearest, focusPanel, gridNeighbor, navigationKey, overlayDrag, restoreFocus, showDialog } from './lib/focus';
@@ -3446,8 +3446,8 @@
   }
 
   function checkBrowserSession(error: unknown, hub: string) {
-    if (inTauri || isPairRoute || !(error instanceof HttpError) || error.status !== 401) return;
-    if (isLoopbackHub(hub) && error.data?.error !== 'pairing_required' && error.data?.error !== 'invalid_device_session') return;
+    if (inTauri || isPairRoute || !(error instanceof HttpError)) return;
+    if (!isSessionRejection(error.status, error.data?.error, !isLoopbackHub(hub) && !!getAuthToken())) return;
     disconnectWS?.();
     disconnectWS = null;
     wsConnected = false;
@@ -4049,6 +4049,7 @@
       await restoring;
       if (reqSeq !== feedRequestSeq) return;
       isOffline = true;
+      if (hub === getEffectiveHubUrl() && token === getAuthToken()) checkBrowserSession(err, hub);
       if (!cached?.length && !(opts?.silent && items.length) && !changes.size) {
         let fallback = recent === null ? (await loadCachedFeed(key, lib)) ?? [] : [];
         if (!fallback.length && serverType) {
@@ -6243,6 +6244,7 @@
     } else {
       loadingFeed = false;
       feedError = 'Unable to reach hub';
+      if (!inTauri && !browserNeedsPairing) reconnectSocket();
     }
   }
 
@@ -6569,7 +6571,7 @@
       const now = Date.now();
       if (now >= nextStatus) {
         nextStatus = now + interval;
-        if (!isOffline) void refreshStatus();
+        if (!browserNeedsPairing && (!isOffline || !inTauri)) void refreshStatus();
         checkAutomatically();
       }
       statusTimer = window.setTimeout(scheduleStatus, nextStatus - now);
@@ -6674,6 +6676,9 @@
 </script>
 
 <svelte:window
+  onhashchange={() => {
+    if (!inTauri && !auxiliaryWindow && parsePairingLink(location.href)) location.reload();
+  }}
   onkeydown={handleWindowKeydown}
   onkeyup={(e) => { if (e.key === ' ' && spacePreview.release()) e.preventDefault(); }}
   onblur={spacePreview.cancel}

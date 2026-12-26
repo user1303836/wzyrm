@@ -6,6 +6,17 @@ export interface PairingLink {
   id?: string;
 }
 
+export function androidPairingIntent(link: PairingLink): string {
+  const params = new URLSearchParams({ url: link.hubUrl, p: link.pairToken });
+  if (link.id) params.set('id', link.id);
+  return `intent://pair?${params}#Intent;scheme=wzyrm;package=io.wzyrm.android;end`;
+}
+
+export function isSessionRejection(status: number, code: unknown, hasBearer = false): boolean {
+  return status === 401 && (code === 'pairing_required' || code === 'invalid_device_session' ||
+    (hasBearer && code === 'unauthorized'));
+}
+
 export function normalizePairingCode(raw: string): string | null {
   const cleaned = raw.trim();
   if (!cleaned) return null;
