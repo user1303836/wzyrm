@@ -261,6 +261,7 @@
   import ViewSwitcher from './components/ViewSwitcher.svelte';
   import { fitViewport, phoneLayout } from './lib/mobile';
   import { inspectedPost, refreshInspection, type Inspection } from './lib/inspector';
+  import { ItemWrites, olderItem } from './lib/itemWrites';
   import { sidebarSwipe } from './lib/swipe';
   import RightUtilityRail from './components/RightUtilityRail.svelte';
 
@@ -365,6 +366,7 @@
   let statusInfo = $state<StatusResponse | null>(null);
   const mediaTools = provideMediaTools(() => statusInfo, next => statusInfo = next);
   let latestSeq = $state(0);
+  const itemWrites = new ItemWrites(upsertLocalItem);
 
   const initialSafeTheme = isSafeThemeActive();
   let safeThemeActive = $state<boolean>(initialSafeTheme);
@@ -1316,11 +1318,8 @@
   }
 
   async function patchAndRefresh(id: string, patch: Parameters<typeof updateItem>[1], atSeq?: number) {
-    const revision = connectionRevision;
-    const updated = await updateItem(id, patch, atSeq);
-    if (revision !== connectionRevision) return;
-    upsertLocalItem(updated);
-    if (activeReplyParent?.id === id) activeReplyParent = updated;
+    const updated = await itemWrites.save(id, updateItem(id, patch, atSeq));
+    if (!updated) return;
     scheduleTabDumpRefresh();
     arenaViewRef?.refresh();
     refreshLive(null);
@@ -1467,7 +1466,7 @@
     if (!item || !visibleInspection) return;
     if (inspectedItem?.id === item.id) {
       if (!attachmentId || visibleInspection.attachmentId === attachmentId) return;
-      if (inspectedItem.seq > item.seq) item = inspectedItem;
+      if (olderItem(item, inspectedItem)) item = inspectedItem;
     }
     inspectedTarget = { item, attachmentId };
   }
@@ -2392,16 +2391,11 @@
     });
   }
 
-  async function saveFilename(id: string, name: string) {
-    const revision = connectionRevision;
-    const updated = await renameAttachment(id, name);
-    if (revision !== connectionRevision) return;
+  async function saveFilename(id: string, name: string, itemId: string) {
+    const updated = await itemWrites.save(itemId, renameAttachment(id, name));
+    if (!updated) return;
     recentRevision++;
     scheduleSemanticRefresh();
-    // A second edit can arrive over the socket before this response.
-    if (updated.seq < latestSeq) return refreshLive(updated.id);
-    upsertLocalItem(updated);
-    if (activeReplyParent?.id === updated.id) activeReplyParent = updated;
   }
 
   function openAttachmentContextMenu(
@@ -4960,7 +4954,12 @@
   }
 
   function upsertLocalItem(it: Item) {
+    if (inspectedPost({ item: it }, items, semanticItems, pinnedItems, threadReplies) !== it ||
+        (inspectedItem?.id === it.id && olderItem(it, inspectedItem)) ||
+        (activeReplyParent?.id === it.id && olderItem(it, activeReplyParent))) return false;
     it = currentChannels.item(it);
+    itemWrites.observe(it);
+    if (activeReplyParent?.id === it.id) activeReplyParent = it;
     reconcileSource(it.id, it);
     invalidateFeeds(it);
     if (activeArena?.parent.id === it.id) {
@@ -5004,9 +5003,11 @@
       const freshLink = it.links?.find((entry) => entry.id === readerLink?.id);
       if (freshLink) readerLink = freshLink;
     }
+    return true;
   }
 
   function handleItemRemoved(itemId: string) {
+    itemWrites.remove(itemId);
     freshDeviceSaves = freshDeviceSaves.filter(save => save.id !== itemId);
     undo.forget('revision:clip:' + itemId);
     if (recallId === itemId) recallId = undefined;
@@ -5103,21 +5104,17 @@
     const revision = connectionRevision;
     tagUpdates = tagUpdates.then(async () => {
       if (revision !== connectionRevision) return;
-      const updated = file
-        ? await modifyAttachmentTags(file.id, add, remove)
-        : await modifyItemTags(target.id, add, remove);
-      if (revision !== connectionRevision) return;
-      upsertLocalItem(updated);
-      if (activeReplyParent?.id === updated.id) activeReplyParent = updated;
+      const updated = await itemWrites.save(target.id, file
+        ? modifyAttachmentTags(file.id, add, remove)
+        : modifyItemTags(target.id, add, remove));
+      if (!updated || revision !== connectionRevision) return;
       if (remove.length) {
         offerUndo(`Removed #${remove.join(', #')}`, async () => {
-          const restored = file
-            ? await modifyAttachmentTags(file.id, remove, [])
-            : await modifyItemTags(target.id, remove, []);
           if (revision !== connectionRevision) return;
-          upsertLocalItem(restored);
-          if (activeReplyParent?.id === restored.id) activeReplyParent = restored;
-          refreshLive(null);
+          const restored = await itemWrites.save(target.id, file
+            ? modifyAttachmentTags(file.id, remove, [])
+            : modifyItemTags(target.id, remove, []));
+          if (restored) refreshLive(null);
         });
       }
       refreshLive(null);
@@ -5166,9 +5163,8 @@
     const revision = connectionRevision;
     const pinned = !target.pinned;
     try {
-      const updated = await updateItem(target.id, { pinned });
-      if (revision !== connectionRevision) return;
-      upsertLocalItem(updated);
+      const updated = await itemWrites.save(target.id, updateItem(target.id, { pinned }));
+      if (!updated || revision !== connectionRevision) return;
       void refreshBootstrap();
       if (pinnedDrawerOpen) void loadPinnedForActiveChannel({ silent: true });
     } catch {
@@ -5196,6 +5192,7 @@
   }
 
   function cancelLiveRefresh() {
+    itemWrites.clear();
     clearTimeout(countTimer);
     countRequest?.abort();
     historyRequest?.abort();
@@ -5224,10 +5221,7 @@
         } else {
           try {
             const fresh = await fetchItem(id, signal);
-            if (!signal.aborted && !read.dirty) {
-              upsertLocalItem(fresh);
-              if (activeReplyParent?.id === id) activeReplyParent = currentChannels.item(fresh);
-            }
+            if (!signal.aborted && !read.dirty) upsertLocalItem(fresh);
           } catch {}
         }
       } while (read.dirty && !signal.aborted);
@@ -5237,6 +5231,7 @@
 
   async function handleWSEvent(ev: WSEvent) {
     if (ev.seq > latestSeq) latestSeq = ev.seq;
+    itemWrites.event(ev);
     if (ev.restored && ev.item_id) {
       forgetTrashUndo('item', ev.item_id);
       for (const file of ev.payload?.attachments ?? []) forgetTrashUndo('attachment', file.id);
@@ -7697,15 +7692,16 @@
             const library = activeLibraryId;
             const current = () => library === activeLibraryId && channelsAreCurrent();
             if (!current()) throw new Error('Library changed');
-            try {
-              const updated = await updateItem(target.id, { body: nextBody, expected_body: expected });
-              if (current()) upsertLocalItem(updated);
-            } catch (error) {
+            let conflict = false;
+            const response = updateItem(target.id, { body: nextBody, expected_body: expected }).catch(error => {
               if (!current() || !(error instanceof HttpError) || error.status !== 409) throw error;
-              const latest = await fetchItem(target.id);
-              if (current()) upsertLocalItem(latest);
-              return { conflict: latest.body ?? '' };
-            }
+              conflict = true;
+              return fetchItem(target.id);
+            });
+            const updated = await itemWrites.save(target.id, response);
+            if (!updated && conflict) throw new Error('The post changed again');
+            if (!updated) return 'superseded' as const;
+            if (conflict) return { conflict: updated.body ?? '' };
           }}
           onAddTag={changeTags}
           onRemoveTag={(target, tag) => changeTags(target, [], [tag])}

@@ -47,7 +47,7 @@
     onRemoved?: (message: string, restore: () => Promise<unknown>, id: string) => void;
     onPosted?: (item: Item, libraryId: string | null) => void;
     onReveal?: (item: Item) => void;
-    onRenameAttachment: (id: string, name: string) => Promise<void>;
+    onRenameAttachment: (id: string, name: string, itemId: string) => Promise<void>;
     onClose?: () => void;
     extraHeight?: number;
     pending?: number;

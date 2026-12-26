@@ -1,4 +1,5 @@
 import type { Item } from './types';
+import { olderItem } from './itemWrites';
 
 export type Inspection = {
   item: Item;
@@ -11,13 +12,13 @@ export function inspectedPost(target: Inspection, ...sources: Item[][]): Item {
   let latest = target.item;
   for (const source of sources) {
     const row = source.find(item => item.id === latest.id);
-    if (row && row.seq > latest.seq) latest = row;
+    if (row && olderItem(latest, row)) latest = row;
   }
   return latest;
 }
 
 export function refreshInspection(target: Inspection, item: Item): Inspection {
-  if (item.seq < target.item.seq) return target;
+  if (olderItem(item, target.item)) return target;
   if (target.attachmentId && !item.attachments?.some(file => file.id === target.attachmentId)) return { item };
   return { ...target, item };
 }

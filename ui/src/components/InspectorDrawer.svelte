@@ -73,7 +73,7 @@
     getHubPin: (item: Item, att: Attachment) => HubPinControl | null;
     onClose: () => void;
     onTogglePin: (item: Item) => void;
-    onSaveNote: (item: Item, nextBody: string, expected: string) => Promise<{ conflict: string } | void>;
+    onSaveNote: (item: Item, nextBody: string, expected: string) => Promise<{ conflict: string } | 'superseded' | void>;
     onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onAddAttachmentTag: (item: Item, file: Attachment, tags: string[]) => void;
@@ -88,7 +88,7 @@
     onDownloadAttachment: (att: Attachment) => void;
     onRevealAttachment: (att: Attachment) => void;
     onRemoveFile: (att: Attachment, item: Item) => void;
-    onRenameAttachment: (id: string, name: string) => Promise<void>;
+    onRenameAttachment: (id: string, name: string, itemId: string) => Promise<void>;
     onDeletePost: (item: Item) => void;
     onShareFile: (att: Attachment) => void;
     onToast?: (msg: string) => void;
@@ -210,10 +210,17 @@
     const library = libraryId;
     if (!target || $note.key !== noteKey) return;
     try {
-      const saved = await note.save((body, expected) => {
+      let superseded = false;
+      const saved = await note.save(async (body, expected) => {
         if (library !== libraryId) throw new Error('Library changed');
-        return onSaveNote(target, body, expected);
+        const result = await onSaveNote(target, body, expected);
+        superseded = result === 'superseded';
+        if (result !== 'superseded') return result;
       }, replace);
+      if (superseded && !disposed && item?.id === target.id && library === libraryId) {
+        note.open(noteKey, item.body);
+        return;
+      }
       if (!saved || disposed) return;
       noteSavedFlash = true;
       clearTimeout(savedTimer);

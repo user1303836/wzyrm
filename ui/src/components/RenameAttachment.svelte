@@ -9,7 +9,7 @@
   let { file, inline = false, onSave, onClose }: {
     file: Attachment;
     inline?: boolean;
-    onSave: (id: string, name: string) => Promise<void>;
+    onSave: (id: string, name: string, itemId: string) => Promise<void>;
     onClose?: () => void;
   } = $props();
 
@@ -52,7 +52,7 @@
 
     pending = true;
     try {
-      await onSave(file.id, name);
+      await onSave(file.id, name, file.item_id);
     } catch (err) {
       error = err instanceof HttpError && err.status === 403 ? 'You need permission to edit this channel.'
         : err instanceof HttpError && err.status === 404 ? 'This file is no longer available.'

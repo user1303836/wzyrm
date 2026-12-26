@@ -352,3 +352,105 @@ test('a delayed metadata response cannot overwrite a newly inspected attachment'
   await showing(c, right);
   assert.equal(await drawer.getByText('old dimensions').count(), 0);
 });
+
+async function holdWrite(page, path, method) {
+  const held = Promise.withResolvers();
+  const pattern = '**/api/v1/' + path;
+  await page.route(pattern, async route => {
+    if (route.request().method() !== method) return route.continue();
+    try {
+      const response = await route.fetch();
+      assert.ok(response.ok());
+      held.resolve(async () => {
+        const delivered = page.waitForResponse(res => res.request() === route.request());
+        await route.fulfill({ response });
+        await (await delivered).finished();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      });
+    } catch (error) { held.reject(error); }
+  });
+  return held;
+}
+
+test('the visible note follows a newer edit while its earlier save is returning', { timeout: 15000 }, async t => {
+  const { page, card, drawer, showing } = await workspace(t);
+  const post = await save('Print crop');
+  await card(post).getByText(post.body).click();
+  await showing(post);
+  const held = await holdWrite(page, 'items/' + post.id, 'PATCH');
+  const input = drawer.locator('[data-inspector-note]');
+  await input.fill('First edit');
+  await input.press('Control+Enter');
+  const release = await held.promise;
+  const edit = await page.request.patch('/api/v1/items/' + post.id, { data: { body: 'Final revision' } });
+  assert.ok(edit.ok());
+  await card(post).getByText('Final revision').waitFor();
+  await release();
+  await showing(await edit.json());
+  assert.equal(await drawer.getByText('Saved', { exact: true }).count(), 0);
+});
+
+for (const [write, later] of [
+  ['note', 'delete'], ['tag', 'delete'], ['note', 'edit'], ['tag', 'edit'], ['untag', 'tag'], ['file tag', 'remove file']
+]) {
+  test(`late Inspector ${write} cannot undo a subsequent ${later}`, { timeout: 15000 }, async t => {
+    const { page, card, drawer, showing } = await workspace(t);
+    const post = await save('Proof ' + write + ' ' + later, photo('upper', 2), photo('lower', 3));
+    const [left, right] = post.attachments;
+    const path = 'items/' + post.id;
+    const api = async (path, method, data) => {
+      const response = await page.request.fetch('/api/v1/' + path, { method, data });
+      assert.ok(response.ok(), method + ' ' + path);
+      return response.json();
+    };
+    if (write === 'untag') await api(path + '/tags', 'POST', { add: ['linen'] });
+    await card(post).getByText(post.body).click();
+    await showing(post);
+    const file = write === 'file tag';
+    if (file) await drawer.getByRole('button', { name: right.filename, exact: true }).click();
+    const tagPath = file ? 'attachments/' + right.id + '/tags' : path + '/tags';
+    const held = await holdWrite(page, write === 'note' ? path : tagPath, write === 'note' ? 'PATCH' : 'POST');
+    if (write === 'note') {
+      await drawer.locator('[data-inspector-note]').fill('First local change');
+    } else if (write === 'untag') {
+      await drawer.getByRole('button', { name: 'Remove tag linen from post' }).click();
+    } else {
+      await drawer.getByRole('button', { name: file ? 'Add tag to this file' : 'Add tag to post' }).click();
+      const input = drawer.getByRole('textbox', { name: 'Tag name' });
+      await input.fill('linen');
+      await input.press('Enter');
+    }
+    await card(b).getByText(b.body).click();
+    const release = await held.promise;
+    await showing(b);
+    if (later === 'delete') {
+      await api(path, 'DELETE');
+      await card(post).waitFor({ state: 'detached' });
+      await release();
+      assert.equal(await card(post).count(), 0);
+      assert.equal((await page.request.get('/api/v1/' + path)).status(), 404);
+    } else if (later === 'remove file') {
+      const current = await api(path, 'GET');
+      await api('attachments/' + right.id + '/at/' + current.seq, 'DELETE');
+      await card(post).locator('.photo').nth(1).waitFor({ state: 'detached' });
+      await release();
+      assert.equal(await card(post).locator('.photo').count(), 1);
+      await card(post).getByText(post.body).click();
+      await showing(post, left);
+      return;
+    } else {
+      const updated = later === 'edit' ? await api(path, 'PATCH', { body: 'Newer change on phone' })
+        : await api(tagPath, 'POST', { add: ['canvas'] });
+      const visible = card(post).getByText(later === 'edit' ? updated.body : 'canvas');
+      await visible.waitFor();
+      await release();
+      assert.ok(await visible.isVisible());
+      await showing(b);
+      await card(post).getByText(updated.body).click();
+      await showing(updated);
+      if (later === 'tag') await drawer.getByText('canvas', { exact: true }).waitFor();
+      return;
+    }
+    await showing(b);
+  });
+}
