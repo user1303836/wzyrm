@@ -374,6 +374,24 @@ test('attachment.ready refreshes metadata for the same inspected file', async t 
   await showing(c, left);
 });
 
+test('an attachment deletion event drops the inspected sibling from both Inspector and the feed', async t => {
+  const events = Promise.withResolvers();
+  const { page, card, drawer, showing } = await workspace(t, null, events);
+  const [left, right] = c.attachments;
+  await card(c).getByText(c.body).click();
+  await drawer.getByRole('button', { name: right.filename, exact: true }).click();
+  await showing(c, right);
+  const seq = 100000;
+  await page.route('**/items/' + c.id, route => route.fulfill({ json: { ...c, seq, attachments: [left] } }));
+  (await events.promise).send(JSON.stringify({
+    type: 'attachment.deleted', seq, item_id: c.id, channel_id: c.channel_id,
+    payload: { item_id: c.id, attachment_id: right.id }
+  }));
+  await showing(c, left);
+  assert.equal(await card(c).locator('.photo').count(), 1);
+  assert.equal(await drawer.getByRole('button', { name: right.filename, exact: true }).count(), 0);
+});
+
 test('a delayed metadata response cannot overwrite a newly inspected attachment', async t => {
   const { page, mode, tile, drawer, showing } = await workspace(t);
   const [left, right] = c.attachments;
@@ -523,6 +541,30 @@ test('the visible note follows a newer edit while its earlier save is returning'
   await release();
   await showing(await edit.json());
   assert.equal(await drawer.getByText('Saved', { exact: true }).count(), 0);
+});
+
+test('a note submitted by closing Inspector on a phone cannot restore a deleted gallery', { timeout: 15000 }, async t => {
+  const { page, card, drawer } = await workspace(t, null, null, true);
+  const post = await save('Phone contact sheet', photo('north', 1), photo('south', 2));
+  await card(post).getByText(post.body).tap();
+  await page.setViewportSize({ width: 412, height: 915 });
+  const path = 'items/' + post.id;
+  const held = await holdWrite(page, path, 'PATCH');
+  const note = drawer.locator('[data-inspector-note]');
+  await note.fill('Closing this post');
+  await drawer.getByRole('button', { name: 'Close inspector' }).tap();
+  const release = await held.promise;
+  await card(b).getByRole('button', { name: 'More', exact: true }).tap();
+  await page.getByRole('menuitem', { name: 'Inspect', exact: true }).tap();
+  await note.waitFor();
+  assert.equal(await note.inputValue(), b.body);
+  assert.ok((await page.request.delete('/api/v1/' + path)).ok());
+  await card(post).waitFor({ state: 'detached' });
+  await release();
+  assert.equal(await note.inputValue(), b.body);
+  await drawer.getByRole('button', { name: 'Close inspector' }).tap();
+  assert.equal(await card(post).count(), 0);
+  assert.equal((await page.request.get('/api/v1/' + path)).status(), 404);
 });
 
 for (const [write, later] of [

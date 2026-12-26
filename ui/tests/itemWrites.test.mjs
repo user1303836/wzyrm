@@ -69,3 +69,15 @@ test('other posts and usage events never suppress a valid write', async () => {
   await done(row(2));
   assert.deepEqual(applied, [2]);
 });
+
+test('a file tombstone survives a repeated snapshot until a newer restore is observed', async () => {
+  const { applied, writes, pending } = setup();
+  const stale = pending();
+  const restored = pending();
+  writes.event({ type: 'attachment.deleted', seq: 3, item_id: 'post', payload: { attachment_id: 'b' } });
+  writes.observe(row(3));
+  await stale(row(3));
+  writes.event({ type: 'item.updated', seq: 4, restored: true, item_id: 'post', payload: row(4) });
+  await restored(row(4));
+  assert.deepEqual(applied, [4]);
+});

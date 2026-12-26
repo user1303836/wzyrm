@@ -39,7 +39,9 @@ export class ItemWrites {
     if (!entry || (entry.revision && olderItem(item, entry.revision))) return;
     const files = new Set(item.attachments?.map(file => file.id));
     for (const id of entry.files ?? []) if (!files.has(id)) entry.removed.add(id);
-    for (const id of files) entry.removed.delete(id);
+    if (!entry.revision || olderItem(entry.revision, item)) {
+      for (const id of files) entry.removed.delete(id);
+    }
     entry.files = files;
     entry.revision = { seq: item.seq, updated_at: item.updated_at };
   }
@@ -50,8 +52,8 @@ export class ItemWrites {
     const entry = this.pending.get(id);
     if (!entry || (entry.revision && ev.seq < entry.revision.seq)) return;
     if (ev.type === 'item.deleted') return this.remove(id);
-    if (ev.type === 'attachment.deleted' && ev.payload?.attachment_id) entry.removed.add(ev.payload.attachment_id);
     if (ev.payload?.id === id && ev.payload.updated_at) this.observe(ev.payload);
+    if (ev.type === 'attachment.deleted' && ev.payload?.attachment_id) entry.removed.add(ev.payload.attachment_id);
     if (!entry.revision || ev.seq > entry.revision.seq) {
       entry.revision = { seq: ev.seq, updated_at: ev.timestamp };
     }

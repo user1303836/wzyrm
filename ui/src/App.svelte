@@ -5622,6 +5622,7 @@
         ev.type === 'attachment.ready' ||
         ev.type === 'attachment.indexed' ||
         ev.type === 'attachment.added' ||
+        ev.type === 'attachment.deleted' ||
         ev.type === 'link.ready')
     ) {
       scheduleSemanticRefresh();
