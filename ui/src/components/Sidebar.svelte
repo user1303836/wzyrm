@@ -1645,11 +1645,14 @@
   }
   @media (prefers-reduced-motion: no-preference) {
     aside.mobile.slide:not([data-swiping]) {
-      transition: transform 145ms cubic-bezier(.2,.8,.2,1), visibility 145ms;
+      transition: transform 145ms cubic-bezier(.2,.8,.2,1);
     }
     [data-sidebar-backdrop]:not([data-swiping]) {
-      transition: opacity 145ms cubic-bezier(.2,.8,.2,1), visibility 145ms;
+      transition: opacity 145ms cubic-bezier(.2,.8,.2,1);
     }
+    /* Allow immediate keyboard focus on open, defer hiding until the close finishes. */
+    aside.mobile.slide[inert]:not([data-swiping]) { transition-property: transform, visibility; }
+    [data-sidebar-backdrop][inert]:not([data-swiping]) { transition-property: opacity, visibility; }
   }
 
   .resize {

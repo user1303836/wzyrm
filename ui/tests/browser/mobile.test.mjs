@@ -139,6 +139,23 @@ async function touch(cdp, type, ...touchPoints) {
   await cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
 }
 
+test('a visual-only keyboard resize constrains the composer, but pinch zoom leaves layout alone', async t => {
+  const { page } = await phone(t, { width: 390, height: 844 });
+  await page.locator('main textarea').fill('An unsent note');
+  for (const [height, scale, expected] of [[432, 1, 432], [302, 2, 844], [414, 1, 414], [844, 1, 844]]) {
+    const bounds = await page.evaluate(([height, scale]) => {
+      Object.defineProperties(visualViewport, {
+        height: { configurable: true, value: height }, scale: { configurable: true, value: scale }
+      });
+      visualViewport.dispatchEvent(new Event('resize'));
+      const field = document.querySelector('main textarea');
+      const status = document.querySelector('[data-wzyrm-part="status-strip"]').getBoundingClientRect();
+      return [innerHeight, status.bottom, field.getBoundingClientRect().bottom <= status.top, field.value];
+    }, [height, scale]);
+    assert.deepEqual(bounds, [844, expected, true, 'An unsent note']);
+  }
+});
+
 test('a landscape drawer clears the cutout and keeps channels and Settings reachable', async t => {
   const { page } = await phone(t, { width: 915, height: 412, reducedMotion: 'reduce', insets: { left: 34, right: 48 } });
   await page.getByRole('button', { name: 'Open channels' }).tap();
@@ -220,6 +237,11 @@ test('channel drawer follows the finger, snaps both ways and supports cancellati
   await swipe(cdp, 370, 320, -130);
   await side.waitFor({ state: 'hidden' });
   assert.equal(await page.locator('.workspace').evaluate(el => el.inert), false);
+  const opener = page.getByRole('button', { name: 'Open channels' });
+  await opener.press('Enter');
+  await side.locator('button:focus-visible').waitFor();
+  await page.keyboard.press('Escape');
+  await opener.and(page.locator(':focus')).waitFor();
 });
 
 test('vertical movement, code, controls, selections and dialogs retain their gestures', async t => {
