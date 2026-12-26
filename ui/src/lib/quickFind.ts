@@ -350,6 +350,9 @@ export function resolveQuickFindEvidence(
         field: 'filename',
         version: evidenceFieldVersion(item, synthesized, attachment)
       };
+    } else if (rawMatch?.source === 'body' && !rawMatch.attachment_id && !rawMatch.link_id && !isAggregatePostMatch(rawMatch)) {
+      // The result describes a note while the preview and Inspector target a file on it.
+      match = { ...rawMatch, field: 'body', version: evidenceFieldVersion(item, rawMatch) };
     }
   } else if (aggregate && rawMatch) {
     const postMatch: MatchContext = {
@@ -382,7 +385,8 @@ export function resolveQuickFindEvidence(
     link_id: attachment ? (match?.source === 'transcript' ? match.link_id : undefined) : match?.link_id,
     source: match?.source,
     field: match?.field ?? (attachment ? 'file' : match?.source ?? 'post'),
-    version: match?.version ?? evidenceFieldVersion(item, match, attachment, link),
+    version: attachment && !match?.attachment_id ? evidenceFieldVersion(item, undefined, attachment)
+      : match?.version ?? evidenceFieldVersion(item, match, attachment, link),
     timestamp_ms: match?.timestamp_ms
   };
   return { attachment, link, match, target, aggregate };
@@ -393,6 +397,7 @@ export function verifyQuickFindTarget(item: Item, target?: QuickFindTarget, matc
   if (attId) {
     const att = item.attachments?.find(a => a.id === attId);
     if (!att) return false;
+    if (match?.source === 'body' && !match.attachment_id && !verifyQuickFindTarget(item, undefined, match)) return false;
     if (target?.attachment_id && match?.attachment_id && target.attachment_id !== match.attachment_id) return false;
     const expectedVersion = target?.version ?? (match as BoundMatchContext | undefined)?.version;
     if (expectedVersion) {
@@ -473,9 +478,10 @@ export function matchedLink(item: Item): (Partial<LinkEmbed> & Pick<LinkEmbed, '
   return item.links?.find(link => link.id === match?.link_id) ?? item.links?.[0];
 }
 
-function noteTitle(body: string) {
+function noteTitle(body: string, rendered = false) {
   function label(nodes: Inline[]): string {
     return nodes.map(node => {
+      if (rendered && node.kind === 'tag') return node.value;
       if (node.kind === 'spoiler') return 'Spoiler';
       if (node.kind === 'break') return ' ';
       if (node.kind === 'footnoteRef') return `[${node.label}]`;
@@ -604,12 +610,18 @@ export function verifyPassageInText(text: string, match: MatchContext): PassageV
   if (!fullSnippet || !spanSnippet) return { status: 'missing' };
 
   let candidates = allQuoteOffsets(text, fullSnippet, { wordBoundary: true, maxMatches: 2 });
-  if (!candidates.length && fullSnippet.includes('\n')) {
+  if (!candidates.length && (fullSnippet.includes('\n') || match.source === 'body')) {
     const leftTail = parts[0].split('\n').at(-1) ?? '';
     const rightHead = parts.at(-1)!.split('\n')[0] ?? '';
     const sameLine = (leftTail + spanSnippet + rightHead).trim();
     if (sameLine && sameLine !== fullSnippet && (leftTail.trim() || rightHead.trim() || fullSnippet === spanSnippet)) {
       candidates = allQuoteOffsets(text, sameLine, { wordBoundary: true, maxMatches: 2 });
+    }
+    if (!candidates.length && match.source === 'body' && !isAggregatePostMatch(match)) {
+      const rendered = noteTitle(sameLine, true);
+      if (rendered !== sameLine && rendered.includes(spanSnippet)) {
+        candidates = allQuoteOffsets(text, rendered, { wordBoundary: true, maxMatches: 2 });
+      }
     }
   }
   if (candidates.length > 1) return { status: 'ambiguous' };

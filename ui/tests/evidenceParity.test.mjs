@@ -82,6 +82,30 @@ test('#256 preview, snippet, drag, history and Enter bind to one verified child 
   assert.equal(verifyQuickFindTarget({ ...item, attachments: [item.attachments[0]] }, resolvedB.target, resolvedB.match), false);
 });
 
+test('a matching note and the file selected for Inspector are validated independently', () => {
+  const note = { id: 'saved', body: 'Field recording', attachments: [
+    { id: 'one', filename: 'morning.wav' }, { id: 'two', filename: 'dusk.wav' }
+  ], match_context: { source: 'body', label: 'Note', snippet: 'Field recording', highlights: [{ start: 0, end: 5 }] } };
+  const { target, match } = resolveQuickFindEvidence(note, 'Field', 'two');
+  assert.equal(match.source, 'body');
+  assert.equal(match.attachment_id, undefined);
+  assert.equal(target.attachment_id, 'two');
+  assert.equal(verifyQuickFindTarget(note, target, match), true);
+  assert.equal(verifyQuickFindTarget({ ...note, body: 'Another take' }, target, match), false);
+  assert.equal(verifyQuickFindTarget({ ...note, attachments: [note.attachments[0]] }, target, match), false);
+});
+
+test('rendered note highlights require a unique match for the formatted line', () => {
+  const match = { source: 'body', snippet: '> Keep *room tone* here', highlights: [{ start: 8, end: 17 }] };
+  const text = 'Keep room tone here';
+  const result = verifyPassageInText(text, match);
+  assert.equal(result.status, 'verified');
+  assert.equal(text.slice(result.ranges[0].start, result.ranges[0].end), 'room tone');
+  assert.equal(verifyPassageInText('Just room tone', match).status, 'missing');
+  assert.equal(verifyPassageInText(text + '\n' + text, match).status, 'ambiguous');
+  assert.equal(verifyPassageInText(text, { ...match, source: 'article' }).status, 'missing');
+});
+
 test('#256 whole-post aggregate hits stay post-level with zero fake child attribution', () => {
   const item = {
     id: 'post-agg',
