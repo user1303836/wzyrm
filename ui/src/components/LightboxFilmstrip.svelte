@@ -95,5 +95,10 @@
   }
   .tile:hover .check, .tile:focus-within .check, .current .check, .selected { opacity: 1; }
   .selected { background: var(--accent); color: var(--accent-fg); }
+  @media (hover: none), (pointer: coarse) {
+    .tile:has([data-attachment-select="true"]) { display: flex; width: 90px; }
+    .thumbnail { position: relative; width: 46px; flex: none; }
+    .check { position: static; flex: none; }
+  }
   .mark { bottom: 3px; right: 3px; font: 11px var(--font-mono); color: var(--action-primary-ink); background: var(--action-primary-bg); }
 </style>

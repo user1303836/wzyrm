@@ -132,4 +132,15 @@
     .tools { padding-inline: 6px; }
     button { padding-inline: 5px; gap: 3px; }
   }
+  @media (pointer: coarse) {
+    .tools { overflow-x: auto; scrollbar-width: none; }
+    button, input { height: 44px; min-width: 44px; justify-content: center; }
+    @container feed (width < 560px) {
+      .tools { padding-inline: 4px; gap: 2px; }
+      .spacing, .grouping { padding-left: 2px; }
+      [role="group"] { gap: 0; }
+      button { padding-inline: 0; gap: 2px; }
+      label :global(svg) { display: none; }
+    }
+  }
 </style>

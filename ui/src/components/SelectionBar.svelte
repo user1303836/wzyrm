@@ -76,6 +76,7 @@
 {#if selected.length > 0}
   <div
     data-wzyrm-part="selection-bar"
+    class:tagging
     class="selection absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-max max-w-[calc(100%-24px)] overflow-x-auto rounded-[var(--radius-overlay)] bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex flex-wrap items-center justify-center gap-1 text-xs select-none animate-item-in"
     style="box-shadow: var(--shadow-popover);"
     bind:clientHeight={actionsHeight}
@@ -185,5 +186,23 @@
     .selection > div:first-child { width: 100%; justify-content: center; }
     .divider { display: none; }
     .selection > button { min-height: 28px; }
+  }
+  @media (pointer: coarse) {
+    .selection { padding: 4px 6px; gap: 0 2px; }
+    .selection > :is(button, [role="button"]), .selection :global(form button) {
+      flex: none;
+      min-width: 44px;
+      min-height: 44px;
+      justify-content: center;
+    }
+    .selection :global(form input) { min-height: 44px; }
+    .selection > button :global(svg) { width: 16px; height: 16px; }
+  }
+  @media (pointer: coarse) and (width < 560px) {
+    .selection > div:first-child { width: 100%; }
+    .divider, .selection > button span { display: none; }
+    .selection.tagging > div:first-child { order: -2; width: 40%; padding: 0; font-size: 12px; }
+    .selection.tagging > :global(form) { order: -1; flex: 1 1 58%; padding: 4px; min-width: 0; }
+    .selection.tagging :global(form input) { flex: 1; min-width: 0; }
   }
 </style>

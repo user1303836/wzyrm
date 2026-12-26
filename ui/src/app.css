@@ -821,14 +821,42 @@ kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
 
 @media (hover: none), (pointer: coarse) {
   [data-wzyrm-part] button[data-attachment-select="false"] { display: none; }
-  [data-wzyrm-part] button[data-attachment-select="true"] {
+  [data-wzyrm-part] button[data-attachment-select="true"][aria-pressed] {
     opacity: 1;
-    min-width: 24px;
-    min-height: 24px;
+    top: 0;
+    left: 0;
+    min-width: 44px;
+    min-height: 44px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    background: transparent;
+    border: 0;
+
+    &::before, & > svg { grid-area: 1 / 1; }
+    &::before {
+      content: '';
+      width: 20px;
+      height: 20px;
+      border: 1px solid var(--ink-muted);
+      border-radius: var(--radius-micro);
+      background: var(--bg-canvas);
+    }
+    &[aria-pressed="true"]::before { background: var(--accent); border-color: var(--accent); }
+    &[aria-pressed="true"] > svg { color: var(--accent-fg); }
+    &[aria-pressed="false"] > svg { visibility: hidden; }
   }
 }
 
 @media (pointer: coarse) {
+  .workspace-drawer .workspace-header { min-height: 48px; }
+  .workspace-drawer .workspace-header button {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
   /* Avoid focus zoom without disabling pinch zoom. */
   input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), textarea, select {
     font-size: 16px !important;

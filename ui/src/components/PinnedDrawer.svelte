@@ -165,7 +165,7 @@
                 datetime={it.pinned_at || it.created_at} title={formatTimeExact(it.pinned_at || it.created_at)}>
                 pinned {formatRelativeDate(it.pinned_at || it.created_at)}
               </time>
-              <div class="flex items-center gap-0.5">
+              <div class="pin-actions flex items-center gap-0.5">
                 <button
                   type="button"
                   onclick={() => onJumpItem(it)}
@@ -245,6 +245,7 @@
                               : 'border-[var(--ink-muted)] bg-[var(--bg-canvas)] text-transparent opacity-0 group-hover/patt:opacity-100 focus:opacity-100'
                         }`}
                         data-attachment-select={selectionMode}
+                        aria-pressed={isSel}
                         aria-label={isSel ? `Deselect ${att.filename}` : `Select ${att.filename}`}
                       >
                         <Icon name="check" size={10} strokeWidth={2.4} />
@@ -311,6 +312,14 @@
 {/if}
 
 <style>
+  @media (pointer: coarse) {
+    .pin-actions button, [data-pinned-file] button:not([data-attachment-select]) {
+      display: grid;
+      place-items: center;
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
   aside > :global([data-wzyrm-part="selection-bar"]) {
     position: static;
     translate: none;

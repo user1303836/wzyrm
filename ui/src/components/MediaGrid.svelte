@@ -3,6 +3,7 @@
   import { shelfBadge, useShelfMembership } from '../lib/shelfMembership.svelte';
   import { gridPreviewSource, isSvgImage, thumbnailSource } from '../lib/imagePreview';
   import { devicePixelRatio } from 'svelte/reactivity/window';
+  import { MediaQuery } from 'svelte/reactivity';
   import { marqueeVelocity, scrollStep as edgeScrollStep } from '../lib/edgeScroll';
   import { dismissDragFirst } from '../lib/layerStack';
   import { flushSync, tick, untrack } from 'svelte';
@@ -121,7 +122,8 @@
   let spriteDims = $state<Record<string, { w: number; h: number }>>({});
   let failedSprites = $state<Record<string, true>>({});
   let canvas: HTMLDivElement;
-  const toolbarHeight = $derived(quietMode ? 0 : 42);
+  const coarsePointer = new MediaQuery('(pointer: coarse)');
+  const toolbarHeight = $derived(quietMode ? 0 : coarsePointer.current ? 48 : 42);
   let width = $state(0);
   let canvasLeft = $state(0);
   let viewportHeight = $state(0);

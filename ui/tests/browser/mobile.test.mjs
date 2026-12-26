@@ -245,6 +245,64 @@ test('a long press and Select enable the touch checkboxes without opening the pr
   assert.equal(await page.locator(lightbox).count(), 0);
 });
 
+async function assertTouchTargets(controls) {
+  await controls.first().waitFor();
+  const targets = await controls.evaluateAll(nodes => nodes.map(node => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    const hit = (dx, dy) => node.contains(document.elementFromPoint(x + width / 2 + dx, y + height / 2 + dy));
+    return { label: node.getAttribute('aria-label'), width, height,
+      reachable: hit(20, 0) && hit(-20, 0) && hit(0, 20) && hit(0, -20) };
+  }));
+  for (const t of targets) assert.ok(t.width >= 44 && t.height >= 44 && t.reachable, JSON.stringify(t));
+}
+
+for (const [width, height] of [[360, 800], [412, 915]]) {
+  test('touch selection and Keep on Shelf accept near-edge taps at ' + width, async t => {
+    const { page, card, cdp } = await phone(t, { width, height });
+    const photos = card.locator('.photo');
+    await longPressSelect(page, cdp, photos.first());
+    const bar = page.getByRole('region', { name: 'Selected files actions' });
+    await bar.getByText('1 file selected').waitFor();
+    await assertTouchTargets(bar.locator('button'));
+    await assertTouchTargets(photos.first().locator('[data-attachment-select]'));
+    const next = await photos.nth(1).locator('[data-attachment-select]').boundingBox();
+    await page.touchscreen.tap(next.x + next.width / 2 + 20, next.y + next.height / 2);
+    await bar.getByText('2 files selected').waitFor();
+    assert.equal(await page.locator(lightbox).count(), 0);
+    const keep = await bar.getByRole('button', { name: 'Keep on Shelf' }).boundingBox();
+    await page.touchscreen.tap(keep.x + keep.width / 2 + 20, keep.y + keep.height / 2);
+    await page.getByText('Added 2 to shelf', { exact: true }).first().waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Apply', exact: true }).count(), 0);
+    await bar.waitFor({ state: 'hidden' });
+  });
+
+  test('Inspector and Grid layout controls have separate touch targets at ' + width, async t => {
+    const { page, card, cdp } = await phone(t, { width, height });
+    await card.getByRole('button', { name: 'More', exact: true }).tap();
+    await page.getByRole('menuitem', { name: 'Inspect', exact: true }).tap();
+    const drawer = page.locator('[data-wzyrm-part="inspector-drawer"]');
+    await assertTouchTargets(drawer.locator('.workspace-header button'));
+    await drawer.getByRole('button', { name: 'Close inspector' }).tap();
+    await page.locator(header + ' [data-view-switch]').tap();
+    await page.getByRole('menuitemradio', { name: 'Grid' }).tap();
+    const tools = page.locator('[data-wzyrm-part="contact-sheet-toolbar"]');
+    await assertTouchTargets(tools.locator('button'));
+    const slider = await tools.getByRole('slider').boundingBox();
+    assert.ok(slider.width >= 44 && slider.x + slider.width <= width, JSON.stringify(slider));
+    await tools.getByRole('button', { name: 'Justified' }).tap();
+    await page.locator('[data-wzyrm-part="contact-sheet"][data-layout="justified"]').waitFor();
+    const tile = page.locator('[data-sheet-cell]').filter({ has: page.locator('[data-attachment-select]') }).first();
+    await longPressSelect(page, cdp, tile);
+    await assertTouchTargets(tile.locator('[data-attachment-select]'));
+    const bar = page.getByRole('region', { name: 'Selected files actions' });
+    await bar.getByRole('button', { name: 'Tag selected files' }).tap();
+    await bar.getByRole('button', { name: 'Apply' }).waitFor();
+    await assertTouchTargets(bar.locator('button, input'));
+    assert.ok((await bar.boundingBox()).height < 120);
+    await bar.getByRole('button', { name: 'Clear selection' }).tap();
+  });
+}
+
 async function openPins(page) {
   await page.locator(header + ' [aria-label="More"]').tap();
   await page.getByRole('menuitem', { name: /Pinned items/ }).tap();
@@ -302,6 +360,7 @@ test('Pinned keeps selection actions reachable when it covers the feed', async t
   await longPressSelect(page, cdp, pins.locator('[data-pinned-file] img').first());
   const bar = page.getByRole('region', { name: 'Selected files actions' });
   await bar.getByText('1 file selected').waitFor();
+  await assertTouchTargets(pins.locator('button:visible'));
   await bar.getByRole('button', { name: 'Clear selection' }).tap();
   await bar.waitFor({ state: 'hidden' });
   assert.ok(await pins.isVisible());

@@ -436,6 +436,7 @@
                 : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-0 group-hover/aud:opacity-100 focus:opacity-100'
           }`}
           data-attachment-select={selectionMode}
+          aria-pressed={selected}
           aria-label={selected ? `Deselect ${attachment.filename}` : `Select ${attachment.filename}`}
           title="Select file (⌘/Ctrl+Click)"
         >
