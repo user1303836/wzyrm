@@ -1230,7 +1230,7 @@ test('a repeated copy in Settings gets a full confirmation interval', async t =>
   await page.clock.install();
   await copy.click();
   await page.clock.fastForward(1100);
-  const copied = button(page, 'Template Copied');
+  const copied = button(page, 'Starter Copied');
   await copied.click();
   await page.clock.fastForward(650);
   assert.ok(await copied.isVisible());

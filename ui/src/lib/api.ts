@@ -2188,7 +2188,7 @@ export async function verifyTakeOriginals(
 export function connectEventSocket(opts: {
   getSinceSeq: () => number | undefined;
   onEvent: (ev: WSEvent) => void;
-  onStatusChange: (connected: boolean) => void;
+  onStatusChange: (connected: boolean, resumed?: boolean) => void;
 }): () => void {
   let ws: WebSocket | null = null;
   let closed = false;
@@ -2196,7 +2196,7 @@ export function connectEventSocket(opts: {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let hiddenAt: number | undefined;
 
-  function connect() {
+  function connect(resumed = false) {
     if (closed) return;
     timer = null;
     const qs = new URLSearchParams();
@@ -2218,7 +2218,7 @@ export function connectEventSocket(opts: {
     socket.onopen = () => {
       if (closed || ws !== socket) return;
       retryMs = 800;
-      opts.onStatusChange(true);
+      opts.onStatusChange(true, resumed);
     };
 
     socket.onmessage = (msg) => {
@@ -2256,7 +2256,7 @@ export function connectEventSocket(opts: {
     ws = null;
     stale?.close();
     if (stale) opts.onStatusChange(false);
-    connect();
+    connect(suspended);
   }
 
   const resumeDocument = typeof document !== 'undefined' && !isTauriOrigin() ? document : null;

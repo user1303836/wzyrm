@@ -6166,7 +6166,7 @@
     disconnectWS = connectEventSocket({
       getSinceSeq: () => serverInfo ? latestSeq : undefined,
       onEvent: handleWSEvent,
-      onStatusChange: (connected) => {
+      onStatusChange: (connected, resumed) => {
         const wasOfflineOrEmpty = isOffline || channels.length === 0 || Boolean(feedError);
         wsConnected = connected;
         if (connected) {
@@ -6186,7 +6186,8 @@
             });
           } else {
             void flushOfflineQueue();
-            void refreshStatus();
+            // A long suspension already triggers the overdue status poll on visibilitychange.
+            if (!resumed) void refreshStatus();
           }
         }
       }
