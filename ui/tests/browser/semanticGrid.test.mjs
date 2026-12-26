@@ -615,7 +615,8 @@ test('compact multi-image and video badges fit the front face, Shelf markers lea
     }));
     await route.fulfill({ json: data });
   });
-  await page.locator('.view-switch [data-view-mode="semantic"]').click();
+  await page.locator('[data-view-switch]').click();
+  await page.getByRole('menuitemradio', { name: 'Semantic' }).click();
   await page.locator('.sg-multi-badge-visual').waitFor();
   assert.equal(await page.locator('.sg-island-label').count(), 0);
   for (const selector of ['.sg-multi-badge-visual', '.sg-media-pill']) {

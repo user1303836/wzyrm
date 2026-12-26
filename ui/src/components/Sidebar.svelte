@@ -129,6 +129,15 @@
     hoveredValid: false
   });
   let rail: HTMLElement;
+  let slide = $state(false);
+  $effect(() => {
+    if (!mobile) return;
+    // Crossing the breakpoint places the closed drawer offscreen immediately.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => slide = true);
+    });
+    return () => { cancelAnimationFrame(frame); slide = false; };
+  });
   $effect(() => {
     if (!mobileOpen) return;
     if (!mobile) return onCloseMobile();
@@ -1195,6 +1204,7 @@
   data-wzyrm-part="rail"
   data-compact={compact || undefined}
   class:mobile
+  class:slide
   class:compact
   class:dragging={dragging || !!moving}
   class:threaded={hasThreads && !compact}
@@ -1626,7 +1636,7 @@
     pointer-events: none;
   }
   @media (prefers-reduced-motion: no-preference) {
-    aside.mobile:not([data-swiping]) {
+    aside.mobile.slide:not([data-swiping]) {
       transition: transform 145ms cubic-bezier(.2,.8,.2,1), visibility 145ms;
     }
     [data-sidebar-backdrop]:not([data-swiping]) {

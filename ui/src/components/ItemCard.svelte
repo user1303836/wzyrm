@@ -1556,7 +1556,7 @@
   .card-actions button[data-move-item-grip] { cursor: grab; touch-action: none; }
   .card-actions button[data-move-item-grip]:active { cursor: grabbing; }
   @media (hover: none), (width < 48rem) {
-    [data-capture-meta] { min-height: 24px; padding-right: 36px; }
+    [data-capture-meta] { min-height: 32px; padding-right: 40px; }
     .card-actions {
       top: 0;
       right: 0;
@@ -1568,18 +1568,17 @@
       background: transparent;
     }
     .card-actions button:not([aria-haspopup]), .continuation .card-actions time { display: none; }
-    .card-actions button { width: 44px; height: 36px; }
+    .card-actions button { width: 44px; height: 44px; }
     [data-grouped] .card-actions { top: 0; }
     [data-grouped]:not(.continuation) .card-actions { left: 12px; justify-content: space-between; }
     .card-actions time { padding: 0; }
-    [data-grouped]:not(.continuation) { padding-top: 32px; }
-    .continuation { min-height: 36px; padding-block: 7px; }
-    .continuation .card-actions { position: relative; float: right; margin: -7px -10px 0 4px; right: 0; }
+    [data-grouped]:not(.continuation) { padding-top: 40px; }
+    .continuation { min-height: 44px; padding-block: 11px; }
+    .continuation .card-actions { position: relative; float: right; margin: -11px -4px 0 4px; }
   }
   @media (width < 48rem), (pointer: coarse) and (width < 64rem) and (height < 32rem) {
     article { padding-inline: 4px; }
     .link-card, .multi { max-width: none; }
     [data-grouped]:not(.continuation) .card-actions { left: 4px; }
-    .card-actions { right: -6px; }
   }
 </style>
