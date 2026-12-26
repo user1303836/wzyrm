@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { startHub } from './hub.mjs';
+import { longPressSelect } from './touch.mjs';
 import { generateSyntheticPng, generateSyntheticWav } from './themeFixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -189,17 +190,43 @@ test('desktop Quick Find and the audio shortcut preserve a specific sibling file
   await drawer.getByRole('button', { name: 'Download ' + two.filename + ' to this device', exact: true }).waitFor();
 });
 
-test('collection clicks and arrow keys browse blocks without following a range selection', async t => {
-  const { page, drawer } = await workspace(t);
+async function openCollection(page) {
   const collection = { slug: 'prints', thread_id: 'archive', title: 'Prints', owner: 'studio', status: 'done',
     total_blocks: 3, archived_blocks: 3, downloaded_files: 2, failed_files: 0, preview_attachment_ids: [] };
   await page.route('**/api/v1/channels/*/items?*', async route => {
-    const blocks = [a, b, c].map(item => ({ ...item, metadata: { arena_parent_id: link.id, arena_channel_slug: 'prints' } }));
+    const blocks = [a, b, c].map(item => ({ ...item, thread_id: collection.thread_id,
+      metadata: { arena_parent_id: link.id, arena_channel_slug: 'prints' } }));
     if (route.request().url().includes('arena_slug=prints')) return route.fulfill({ json: blocks.reverse() });
     await route.fulfill({ json: [{ ...link, metadata: { arena_collection: collection } }] });
   });
   await page.reload();
   await page.getByRole('button', { name: 'Open Are.na collection Prints' }).click();
+}
+
+test('Are.na lets touch users select individual image and text blocks without previewing them', async t => {
+  const { page, drawer } = await workspace(t, null, null, true);
+  await page.setViewportSize({ width: 412, height: 915 });
+  await openCollection(page);
+  const cdp = await page.context().newCDPSession(page);
+  const selection = page.getByRole('region', { name: 'Selected blocks' });
+  for (const item of [c, a]) {
+    const block = page.locator('[data-block-id="' + item.id + '"]');
+    await block.waitFor();
+    assert.equal(await page.locator('[data-block-id] .check:visible').count(), 0);
+    await longPressSelect(page, cdp, block.locator('.target'));
+    await selection.getByText('1 selected').waitFor();
+    assert.equal(await block.locator('.check').getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('[data-block-id] .check:visible').count(), 3);
+    assert.equal(await page.locator('[data-wzyrm-part="lightbox"]').count(), 0);
+    assert.ok(!await drawer.isVisible());
+    await block.locator('.check').tap();
+    await selection.waitFor({ state: 'hidden' });
+  }
+});
+
+test('collection clicks and arrow keys browse blocks without following a range selection', async t => {
+  const { page, drawer } = await workspace(t);
+  await openCollection(page);
   const block = item => page.locator('[data-block-id="' + item.id + '"] .target');
   const showing = item => page.waitForFunction(body => document.querySelector('[data-inspector-note]')?.value === body, item.body);
   await block(a).click();

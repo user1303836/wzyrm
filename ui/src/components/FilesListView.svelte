@@ -240,7 +240,7 @@
     </div>
   {/if}
 
-  <table bind:this={table} role="grid" aria-label="Files" aria-multiselectable="true" aria-busy={$pager.loading}>
+  <table bind:this={table} class:selecting={!!selectedIds.size} role="grid" aria-label="Files" aria-multiselectable="true" aria-busy={$pager.loading}>
     <thead data-browse-nav>
       <tr>
         <th class="check" scope="col">
@@ -248,6 +248,7 @@
             checked={visible.length > 0 && checked === visible.length}
             indeterminate={checked > 0 && checked < visible.length}
             onchange={() => onSelectFiles(selectVisible(selectedAttachments, visible, checked === visible.length))} />
+          <span class="mark" aria-hidden="true"><Icon name={checked < visible.length ? 'minus' : 'check'} size={14} /></span>
         </th>
         {#each fileColumns as column}
           <th class={column.toLowerCase()} scope="col"
@@ -289,6 +290,7 @@
           <td class="check">
             <input type="checkbox" aria-label={`Select ${file.filename}`} checked={selectedIds.has(file.id)}
               onclick={(e) => toggle(file, e.shiftKey)} />
+            <span class="mark" aria-hidden="true"><Icon name="check" size={14} /></span>
           </td>
           <td class="name">
             <div class="identity">
@@ -438,6 +440,7 @@
   th button { width: 100%; height: 28px; font-size: 12px; font-weight: 500; gap: 4px; }
   th[aria-sort] button, th button:hover { color: var(--ink-primary); }
   .check { width: 42px; text-align: right; }
+  .mark { display: none; }
   .check input { width: 15px; height: 15px; accent-color: var(--accent); vertical-align: middle; }
   .kind { width: 12%; }
   .size { width: 98px; text-align: right; }
@@ -528,5 +531,32 @@
     .size { width: 72px; }
     .identity { gap: 2px; }
     th.name button { padding-left: 22px; }
+  }
+  @media (hover: none), (pointer: coarse) {
+    table:not(.selecting) .check { display: none; }
+    .check { position: relative; width: 44px; padding: 0; }
+    .check input { appearance: none; display: block; width: 44px; height: 44px; cursor: pointer; }
+    .mark {
+      position: absolute;
+      inset: 0;
+      margin: auto;
+      width: 20px;
+      height: 20px;
+      display: grid;
+      place-items: center;
+      pointer-events: none;
+      color: transparent;
+      border: 1px solid var(--ink-muted);
+      border-radius: var(--radius-micro);
+      background: var(--bg-canvas);
+    }
+    input:is(:checked, :indeterminate) + .mark {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-fg);
+    }
+    .file td { height: 45px; }
+    .disclosure { width: 44px; height: 44px; }
+    th.name button { padding-left: 46px; }
   }
 </style>

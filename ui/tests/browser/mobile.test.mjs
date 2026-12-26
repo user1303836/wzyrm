@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startHub } from './hub.mjs';
+import { longPressSelect, touch } from './touch.mjs';
 import { generateSyntheticPng, generateSyntheticWav } from './themeFixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -136,10 +137,6 @@ for (const native of [true, false]) {
   });
 }
 
-async function touch(cdp, type, ...touchPoints) {
-  await cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
-}
-
 test('a visual-only keyboard resize constrains the composer, but pinch zoom leaves layout alone', async t => {
   const { page } = await phone(t, { width: 390, height: 844 });
   await page.locator('main textarea').fill('An unsent note');
@@ -238,16 +235,6 @@ test('a landscape drawer clears the cutout and keeps channels and Settings reach
   await drawer.waitFor({ state: 'hidden' });
 });
 
-async function longPressSelect(page, cdp, target) {
-  await target.scrollIntoViewIfNeeded();
-  const box = await target.boundingBox();
-  await touch(cdp, 'touchStart', { x: box.x + 12, y: box.y + 12 });
-  const select = page.getByRole('menuitem', { name: 'Select', exact: true });
-  await select.waitFor();
-  await touch(cdp, 'touchEnd');
-  await select.tap();
-}
-
 test('a long press and Select enable the touch checkboxes without opening the preview', async t => {
   const { page, card, cdp } = await phone(t);
   const photo = card.locator('.photo').first();
@@ -265,6 +252,34 @@ async function openPins(page) {
   await pins.getByText('Earlier frame').waitFor();
   return pins;
 }
+
+test('Files List offers long-press selection, hides idle checks and keeps offset taps off Preview', async t => {
+  const { page, cdp } = await phone(t, { width: 360, height: 800 });
+  await page.getByRole('button', { name: 'Open channels' }).tap();
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Files', exact: true }).tap();
+  const list = page.locator('[data-wzyrm-part="files-list"]');
+  const rows = list.locator('[data-file-row]');
+  await rows.nth(1).waitFor();
+  const checks = list.getByRole('checkbox');
+  assert.equal(await checks.count(), 0);
+  await longPressSelect(page, cdp, rows.first().locator('.filename'));
+  const bar = page.getByRole('region', { name: 'Selected files actions' });
+  await bar.getByText('1 file selected').waitFor();
+  assert.equal(await checks.count(), (await rows.count()) + 1);
+  for (const box of await checks.evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()))) {
+    assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
+  }
+  const next = await rows.nth(1).getByRole('checkbox').boundingBox();
+  await page.touchscreen.tap(next.x + next.width / 2 + 18, next.y + next.height / 2);
+  await bar.getByText('2 files selected').waitFor();
+  assert.equal(await list.locator('[data-file-preview]').count(), 0);
+  await list.getByRole('checkbox', { name: 'Select all visible files' }).tap();
+  assert.equal(await list.locator('[data-file-row][aria-selected="true"]').count(), await rows.count());
+  await bar.getByRole('button', { name: 'Clear selection' }).tap();
+  assert.equal(await checks.count(), 0);
+  await rows.first().locator('.filename').tap();
+  await list.locator('[data-file-preview]').waitFor();
+});
 
 test('Pinned reveals the highlighted post after Jump and a body tap on a phone', async t => {
   const { page } = await phone(t);

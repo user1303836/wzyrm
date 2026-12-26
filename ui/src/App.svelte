@@ -2400,6 +2400,15 @@
     scheduleSemanticRefresh();
   }
 
+  function blockSelection(item: Item): ContextMenuAction | undefined {
+    const view = arenaViewRef;
+    if (!view?.visibleBlocks().some(block => block.id === item.id)) return;
+    return {
+      kind: 'action', id: 'select', label: view.isSelected(item.id) ? 'Deselect' : 'Select', icon: 'check',
+      onSelect: () => view.toggle(item.id)
+    };
+  }
+
   function openAttachmentContextMenu(
     e: MouseEvent,
     att: Attachment,
@@ -2408,8 +2417,6 @@
     opts?: { inSemanticGrid?: boolean }
   ) {
     const tauriActive = isTauri();
-    const workspace = item.thread_id === activeArena?.collection.thread_id ? arenaViewRef : undefined;
-    const isSel = workspace?.isSelected(item.id) ?? selectedIds.has(att.id);
     const entries: ContextMenuEntry[] = [];
 
     if (opts?.inSemanticGrid && !item._queued) {
@@ -2476,9 +2483,9 @@
     }
     const pin = itemHubPin(item, att);
     if (pin) entries.push(pin.entry);
-    entries.push({
-      kind: 'action', id: 'select', label: isSel ? 'Deselect' : 'Select', icon: 'check',
-      onSelect: () => workspace ? workspace.toggle(item.id) : toggleSelectAttachment(att)
+    entries.push(blockSelection(item) ?? {
+      kind: 'action', id: 'select', label: selectedIds.has(att.id) ? 'Deselect' : 'Select', icon: 'check',
+      onSelect: () => toggleSelectAttachment(att)
     });
     addFilingActions(entries, item, att);
     openContextMenu(e, entries);
@@ -2617,7 +2624,9 @@
     addItemActions(entries, item, triggerEditTags, undefined, opts);
     const pin = !isTabDump && itemHubPin(item);
     if (pin) entries.push(pin.entry);
-    if (firstAtt) {
+    const block = blockSelection(item);
+    if (block) entries.push(block);
+    else if (firstAtt) {
       const isSel = selectedIds.has(firstAtt.id);
       entries.push({
         kind: 'action',

@@ -168,7 +168,10 @@ export function closeContextMenu(): void {
   emit();
 }
 
-const pressTargets = '[data-wzyrm-part="card"], [data-sheet-cell], [data-wzyrm-part="pinned-drawer"] article, [data-wzyrm-part="rail"] .destination, [data-wzyrm-part="rail"] .category-btn';
+const pressTargets = [
+  '[data-wzyrm-part="card"]', '[data-sheet-cell]', '[data-block-id]', '[data-file-row]',
+  '[data-wzyrm-part="pinned-drawer"] article', '[data-wzyrm-part="rail"] .destination', '[data-wzyrm-part="rail"] .category-btn'
+].join(', ');
 
 export function installLongPress() {
   let press: { id: number; x: number; y: number; target: Element } | undefined;
@@ -197,9 +200,11 @@ export function installLongPress() {
   window.addEventListener('pointermove', e => {
     if (press?.id === e.pointerId && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) cancel();
   }, options);
-  for (const event of ['pointerup', 'pointercancel', 'dragstart', 'scroll', 'blur', 'pagehide']) {
+  for (const event of ['pointerup', 'pointercancel', 'dragstart', 'scroll', 'pagehide']) {
     window.addEventListener(event, cancel, options);
   }
+  // A row taking focus on pointerdown also blurs the previously focused control.
+  window.addEventListener('blur', cancel, { signal: controller.signal });
   function suppress(event: MouseEvent) {
     if (event.type === 'contextmenu') cancel();
     // Touch release can retarget its click to a menu action under the finger.

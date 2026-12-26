@@ -848,7 +848,7 @@ kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
 }
 
 @media (hover: none), (width < 48rem) {
-  [data-wzyrm-part="card"], [data-sheet-cell], [data-wzyrm-part="pinned-drawer"] article,
+  [data-wzyrm-part="card"], [data-sheet-cell], [data-file-row], [data-block-id], [data-wzyrm-part="pinned-drawer"] article,
   [data-wzyrm-part="rail"] .destination, [data-wzyrm-part="rail"] .category-btn {
     -webkit-touch-callout: none;
   }
