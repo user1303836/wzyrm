@@ -604,7 +604,9 @@ func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 
 		auth, failure := s.authenticate(r)
 		if failure != nil {
-			w.Header().Set("Cache-Control", "no-store")
+			if w.Header().Get("Cache-Control") == "" {
+				w.Header().Set("Cache-Control", "no-store")
+			}
 			writeError(w, failure.status, failure.code)
 			return
 		}

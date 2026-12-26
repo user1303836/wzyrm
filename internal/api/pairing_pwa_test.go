@@ -137,6 +137,7 @@ func TestAndroidSessionSurvivesHubRestartAndLookupOutage(t *testing.T) {
 	for _, headers := range append(clients, map[string]string{"Authorization": "Bearer wzyrm_test"}) {
 		rec := boot(headers)
 		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "auth_unavailable") ||
+			rec.Header().Get("Cache-Control") != "no-store" ||
 			len(rec.Result().Cookies()) != 0 {
 			t.Errorf("failed lookup reported %d %s, want 503 with no cookie change", rec.Code, rec.Body)
 		}
