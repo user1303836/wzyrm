@@ -2364,6 +2364,30 @@
       "source": "ui/src/app.css"
     },
     {
+      "name": "--safe-bottom",
+      "classification": "contextual",
+      "description": "Bottom safe area remaining inside the host window.",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--safe-left",
+      "classification": "contextual",
+      "description": "Left safe area remaining inside the host window.",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--safe-right",
+      "classification": "contextual",
+      "description": "Right safe area remaining inside the host window.",
+      "source": "ui/src/app.css"
+    },
+    {
+      "name": "--safe-top",
+      "classification": "contextual",
+      "description": "Top safe area remaining inside the host window.",
+      "source": "ui/src/app.css"
+    },
+    {
       "name": "--strip-direction",
       "classification": "contextual",
       "description": "Linear-gradient mask direction for clipped filmstrip images.",
@@ -3027,7 +3051,7 @@
   "stats": {
     "publicTokenCount": 153,
     "optionalOverrideCount": 5,
-    "internalTokenCount": 21,
+    "internalTokenCount": 25,
     "partCount": 69,
     "partOccurrenceCount": 85
   }

@@ -197,6 +197,10 @@ const INTERNAL_TOKEN_ALLOWLIST = {
   '--focus-offset': { classification: 'contextual', description: 'Contextual :focus-visible outline offset for flush/cropped controls.' },
   '--traffic-light-inset': { classification: 'contextual', description: 'macOS Tauri zoom-compensated traffic light clearance.' },
   '--rail-inset': { classification: 'contextual', description: 'Computed header clearance beside the compact icon rail on macOS.' },
+  '--safe-top': { classification: 'contextual', description: 'Top safe area remaining inside the host window.' },
+  '--safe-right': { classification: 'contextual', description: 'Right safe area remaining inside the host window.' },
+  '--safe-bottom': { classification: 'contextual', description: 'Bottom safe area remaining inside the host window.' },
+  '--safe-left': { classification: 'contextual', description: 'Left safe area remaining inside the host window.' },
   // Tailwind v4 radius bridge vars (when defined via @theme or :root bridge)
   '--radius-xs': { classification: 'tailwind-bridge', description: 'Tailwind rounded-xs utility bridge mapped to --radius-micro.' },
   '--radius-sm': { classification: 'tailwind-bridge', description: 'Tailwind rounded-sm utility bridge mapped to --radius-micro.' },
