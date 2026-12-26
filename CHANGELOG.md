@@ -4,6 +4,19 @@ All notable changes to `wzyrm` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and `wzyrm` adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.32] - 2026-12-26
+
+Fixes Android safe-area/layout rendering across all screen sizes, adds Discord-style swipe gestures for the sidebar and media Lightbox (`#1`), and keeps Inspector updated live as you select items across every view (`#2`).
+
+### Added
+
+- **Touch Swipe Navigation (`#1`):** Swipe right anywhere in the main feed or lenses (avoiding the system Back edge) to slide open the channel sidebar, and swipe left on the sidebar or backdrop to close it—matching Discord-style mobile navigation without hijacking horizontal code blocks, tables, sliders, or Semantic Grid panning. Swipe left/right inside the media Lightbox (including across post and video boundaries) to move between prev/next media, with zoom/pan arbitration when zoomed in.
+
+### Fixed
+
+- **Android Layout, Insets & Mobile Ergonomics (`mobile/android/`, `ui/`):** Fixes doubled top/bottom system-bar and cutout insets by applying `systemBars | displayCutout | ime` once on the native root and consuming handled insets before WebView delivery (with backwards-compatible guards for older APKs); fixes the crushed mobile header and unbalanced right card gutter; hides resting attachment selection checkboxes on touch screens outside multi-select (restoring long-press **Select** across Stream, Grid, Media, Files List, and Are.na collections); replaces stock `SwipeRefreshLayout` interception with direction-locked `WebRefreshLayout` that denies pull-to-refresh inside drawers/Semantic Grid and initializes every pull from its own touch; improves Quick Find keyboard-height layout and safe-area clearance; adds 44px coarse-pointer touch targets for selection/drawer/Grid controls; fixes compact 360px Discord Import and Files List clipping; fixes mobile Pinned drawer Jump/SelectionBar layering and batch-tag draft retention; and clamps action toasts with Retry inside visible mobile keyboard bounds.
+- **Live Inspector Selection & Write Ordering (`#2`):** Clicking another post, sibling file, Grid tile, Files row, Semantic node, Quick Find result, Pinned item, Tab Dump, Recent Device item, or Are.na block while Inspector is open now updates Inspector immediately without closing/reopening or pressing `I`; guards note/tag/filename saves against stale delayed responses overwriting newer WebSocket edits or resurrecting deleted posts; and preserves unfinished filename/tag drafts and retryable rename errors across target switches.
+
 ## [0.4.31] - 2026-12-26
 
 Fixes repeated re-pairing on Android after scanning a QR code, closing and reopening the app, or unlocking the phone.
