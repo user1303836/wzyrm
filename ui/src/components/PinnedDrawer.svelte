@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { selectAttachmentClick } from '../lib/feed';
   import { channelLabel } from '../lib/channels';
   import { formatTimeExact } from '../lib/format';
@@ -26,6 +27,7 @@
     error = null,
     selectedIds = new Set<string>(),
     selectedAttachments = [],
+    selection,
     onClose,
     onRetry,
     onJumpItem,
@@ -49,6 +51,7 @@
     error?: string | null;
     selectedIds?: Set<string>;
     selectedAttachments?: Attachment[];
+    selection?: Snippet;
     onClose: () => void;
     onRetry?: () => void;
     onJumpItem: (item: Item) => void;
@@ -156,7 +159,7 @@
         </div>
       {:else}
         {#each sortedItems as it (it.id)}
-          <article data-pinned-id={it.id} oncontextmenu={(e) => onItemContextMenu(e, it)} class="group/pin rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] p-2.5 transition space-y-2">
+          <article tabindex="-1" data-pinned-id={it.id} oncontextmenu={(e) => onItemContextMenu(e, it)} class="group/pin rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] p-2.5 transition space-y-2">
             <div class="flex items-center justify-between gap-2">
               <time class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]"
                 datetime={it.pinned_at || it.created_at} title={formatTimeExact(it.pinned_at || it.created_at)}>
@@ -186,7 +189,9 @@
             {#if it.body && (it.attachments?.length || it.body.trim() !== it.links?.[0]?.url)}
               <div role="presentation" onclick={(e) => {
                 if (e.target instanceof Element && e.target.closest('a, button, pre')) return;
-                if (window.getSelection()?.isCollapsed !== false) onJumpItem(it);
+                if (window.getSelection()?.isCollapsed === false) return;
+                e.currentTarget.closest('article')?.focus({ preventScroll: true });
+                onJumpItem(it);
               }}>
                 <RichText body={it.body} itemId={it.id} {onClickTag} {onJumpChannel} />
               </div>
@@ -301,5 +306,16 @@
         {/if}
       {/if}
     </div>
+    {@render selection?.()}
   </aside>
 {/if}
+
+<style>
+  aside > :global([data-wzyrm-part="selection-bar"]) {
+    position: static;
+    translate: none;
+    align-self: center;
+    flex: none;
+    margin-bottom: 12px;
+  }
+</style>

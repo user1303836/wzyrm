@@ -679,6 +679,7 @@
   const selectedIds = $derived(new Set([...selectedAttachments, ...selectedPosts].map(a => a.id)));
 
   let pinnedDrawerOpen = $state(false);
+  let workspaceWidth = $state(0);
   let pinnedItems = $state.raw<Item[]>([]);
   let loadingPinned = $state(false);
   let pinnedError = $state<string | null>(null);
@@ -1020,6 +1021,7 @@
 
   const drawer = $derived(pinnedDrawerOpen && activeChannel ? 'pinned' : activeReplyParent ? 'thread'
     : panels && inspectedItem ? 'inspector' : aroundAnchor ? 'around' : null);
+  const pinnedCoversFeed = $derived(drawer === 'pinned' && workspaceWidth < 720);
   let quietSession = $state.raw<{
     position: ReturnType<typeof quietPosition>;
     focus: Element | null;
@@ -3638,6 +3640,15 @@
     loadingPinned = true;
     pinnedDrawerOpen = true;
     await loadPinnedForActiveChannel();
+  }
+
+  async function jumpFromPins(item: Item) {
+    if (pinnedCoversFeed) {
+      pinnedDrawerOpen = false;
+      // Let the drawer restore the previous scroll anchor before installing the jump target.
+      await tick();
+    }
+    await jumpToItem(item);
   }
 
   function invalidateFeeds(changed?: Item) {
@@ -6846,7 +6857,25 @@
         onCloseMobile={() => (mobileSidebarOpen = false)}
       />
 
-      <div class="workspace" inert={sidebarCoversWorkspace} class:with-sidebar={!sidebarCollapsed}>
+      {#snippet selectionActions()}
+        <SelectionBar
+          shelfCombo={hotkeys.add_to_shelf}
+          bind:actionsHeight
+          selected={selectedFiles}
+          source={selectionSource}
+          onDownloadAll={handleDownloadSelected}
+          onKeepOnShelf={keepSelectionOnShelf}
+          onAddToThread={threadTargets.length ? showThreadTargets : undefined}
+          onTagSelected={tagSelectedItems}
+          onFloatImages={handleFloatImages}
+          onCopySelected={(e) => copyFiles(selectedFiles, e)}
+          onShareSelected={() => sharing = selectedEntries}
+          onClear={clearSelection}
+          onDragError={(msg) => showToast(msg)}
+        />
+      {/snippet}
+
+      <div class="workspace" bind:clientWidth={workspaceWidth} inert={sidebarCoversWorkspace} class:with-sidebar={!sidebarCollapsed}>
       <main class="flex-1 min-w-0 flex flex-col h-full relative overflow-hidden bg-[var(--bg-canvas)]">
         {#if quietMode && tauriMac}
           <div class="quiet-drag-region" data-tauri-drag-region></div>
@@ -7503,21 +7532,7 @@
             </div>
           {/if}
 
-          <SelectionBar
-            shelfCombo={hotkeys.add_to_shelf}
-            bind:actionsHeight
-            selected={selectedFiles}
-            source={selectionSource}
-            onDownloadAll={handleDownloadSelected}
-            onKeepOnShelf={keepSelectionOnShelf}
-            onAddToThread={threadTargets.length ? showThreadTargets : undefined}
-            onTagSelected={tagSelectedItems}
-            onFloatImages={handleFloatImages}
-            onCopySelected={(e) => copyFiles(selectedFiles, e)}
-            onShareSelected={() => sharing = selectedEntries}
-            onClear={clearSelection}
-            onDragError={(msg) => showToast(msg)}
-          />
+          {#if !pinnedCoversFeed}{@render selectionActions()}{/if}
         </div>
 
         {/if}
@@ -7600,6 +7615,7 @@
       </main>
 
       <PinnedDrawer
+        selection={pinnedCoversFeed ? selectionActions : undefined}
         open={pinnedDrawerOpen}
         channel={activeChannel}
         items={pinnedItems}
@@ -7611,7 +7627,7 @@
         {selectedAttachments}
         onClose={() => (pinnedDrawerOpen = false)}
         onRetry={() => loadPinnedForActiveChannel()}
-        onJumpItem={jumpToItem}
+        onJumpItem={jumpFromPins}
         onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
         onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
         onItemContextMenu={openItemContextMenu}

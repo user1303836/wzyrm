@@ -33,11 +33,12 @@ before(async () => {
   await save('Field recordings\n\n' + 'Recording notes for tomorrow.\n\n'.repeat(30));
   await save('Export\n\n~~~js\nconst source = "' + 'coastline'.repeat(20) + '";\n~~~');
   await save('Room tone', [['pier.wav', 'audio/wav', generateSyntheticWav()]]);
-  await save('Earlier frame', [photo(0)]);
+  const earlier = await save('Earlier frame', [photo(0)]);
   gallery = await save('Contact sheet', Array.from({ length: 7 }, (_, i) => photo(i + 1)));
   const db = new DatabaseSync(join(hub.home, 'wzyrm.db'));
   try {
     db.exec('PRAGMA busy_timeout = 5000');
+    db.prepare('UPDATE items SET pinned=1 WHERE id=?').run(earlier.id);
     const url = 'https://x.com/fieldnotes/status/7';
     db.prepare('UPDATE items SET body=?, source_device=? WHERE id=?').run(url, 'studio-mac', gallery.id);
     db.prepare(`INSERT INTO link_embeds
@@ -237,19 +238,58 @@ test('a landscape drawer clears the cutout and keeps channels and Settings reach
   await drawer.waitFor({ state: 'hidden' });
 });
 
-test('a long press and Select enable the touch checkboxes without opening the preview', async t => {
-  const { page, card, cdp } = await phone(t);
-  const photo = card.locator('.photo').first();
-  const box = await photo.boundingBox();
+async function longPressSelect(page, cdp, target) {
+  await target.scrollIntoViewIfNeeded();
+  const box = await target.boundingBox();
   await touch(cdp, 'touchStart', { x: box.x + 12, y: box.y + 12 });
   const select = page.getByRole('menuitem', { name: 'Select', exact: true });
   await select.waitFor();
   await touch(cdp, 'touchEnd');
   await select.tap();
+}
+
+test('a long press and Select enable the touch checkboxes without opening the preview', async t => {
+  const { page, card, cdp } = await phone(t);
+  const photo = card.locator('.photo').first();
+  await longPressSelect(page, cdp, photo);
   assert.equal(await card.locator('[data-attachment-select]:visible').count(), 7);
   await photo.getByRole('button', { name: /^Deselect/ }).tap();
   assert.equal(await card.locator('[data-attachment-select]:visible').count(), 0);
   assert.equal(await page.locator(lightbox).count(), 0);
+});
+
+async function openPins(page) {
+  await page.locator(header + ' [aria-label="More"]').tap();
+  await page.getByRole('menuitem', { name: /Pinned items/ }).tap();
+  const pins = page.locator('[data-wzyrm-part="pinned-drawer"]');
+  await pins.getByText('Earlier frame').waitFor();
+  return pins;
+}
+
+test('Pinned reveals the highlighted post after Jump and a body tap on a phone', async t => {
+  const { page } = await phone(t);
+  for (const jump of [true, false]) {
+    const pins = await openPins(page);
+    await (jump ? pins.getByRole('button', { name: 'Jump', exact: true }) : pins.getByText('Earlier frame')).tap();
+    await pins.waitFor({ state: 'hidden' });
+    const hit = page.locator('main article.item-jump-highlight').getByText('Earlier frame');
+    await hit.waitFor();
+    await page.waitForFunction(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + 6, r.top + 6));
+    }, await hit.elementHandle());
+  }
+});
+
+test('Pinned keeps selection actions reachable when it covers the feed', async t => {
+  const { page, cdp } = await phone(t);
+  const pins = await openPins(page);
+  await longPressSelect(page, cdp, pins.locator('[data-pinned-file] img').first());
+  const bar = page.getByRole('region', { name: 'Selected files actions' });
+  await bar.getByText('1 file selected').waitFor();
+  await bar.getByRole('button', { name: 'Clear selection' }).tap();
+  await bar.waitFor({ state: 'hidden' });
+  assert.ok(await pins.isVisible());
 });
 
 const rail = '[data-wzyrm-part="rail"]';

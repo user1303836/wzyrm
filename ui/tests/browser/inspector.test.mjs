@@ -117,6 +117,22 @@ for (const platform of [null, 'Win32', 'MacIntel', 'Linux x86_64']) {
   });
 }
 
+test('Pinned body and Jump keep the clicked post available to the Inspector shortcut on desktop', async t => {
+  const { page, drawer } = await workspace(t);
+  const pins = page.locator('[data-wzyrm-part="pinned-drawer"]');
+  for (const item of [b, a]) {
+    await drawer.getByRole('button', { name: 'Close inspector' }).click();
+    await page.getByRole('button', { name: 'Pinned items', exact: true }).click();
+    const row = pins.locator('[data-pinned-id="' + item.id + '"]');
+    await (item === b ? row.getByText(item.body) : row.getByRole('button', { name: 'Jump', exact: true })).click();
+    await page.locator('main article.item-jump-highlight').getByText(item.body).waitFor();
+    assert.ok(await pins.isVisible());
+    await page.keyboard.press('i');
+    await drawer.waitFor();
+    assert.equal(await drawer.locator('[data-inspector-note]').inputValue(), item.body);
+  }
+});
+
 test('Inspector follows Pinned, Links, Media, Audio, Semantic and Quick Find', async t => {
   const { page, card, tile, mode, lens, showing } = await workspace(t);
   await lens('Pinned');
