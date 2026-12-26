@@ -31,7 +31,13 @@ before(async () => {
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   const photo = i => ['frame-' + i + '.png', 'image/png',
     generateSyntheticPng(840, 560, (x, y) => [i * 26, y >> 2, x >> 2])];
-  await save('Field recordings\n\n' + 'Recording notes for tomorrow.\n\n'.repeat(30));
+  for (const name of ['fieldwork', 'soundtrack', 'layout']) {
+    const res = await fetch(hub.baseURL + '/api/v1/channels', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name })
+    });
+    assert.ok(res.ok);
+  }
+  await save('Field recordings #audio #fieldwork #layout\n\n' + 'Recording notes for tomorrow.\n\n'.repeat(30));
   await save('Export\n\n~~~js\nconst source = "' + 'coastline'.repeat(20) + '";\n~~~');
   await save('Room tone', [['pier.wav', 'audio/wav', generateSyntheticWav()]]);
   const earlier = await save('Earlier frame', [photo(0)]);
@@ -218,6 +224,25 @@ test('Quick Find input and Close stay inside browser safe areas after rotation',
         box.y + box.height <= height - bottom + 1, JSON.stringify({ width, height, box }));
     }
   }
+});
+
+test('the phone drawer keeps Tags clear of the footer and scrolls longer lists into reach', async t => {
+  const { page } = await phone(t, { native: true });
+  await page.getByRole('button', { name: 'Open channels' }).tap();
+  const drawer = page.locator(rail);
+  const tags = drawer.getByRole('button', { name: /^Tags \(/ });
+  const footer = drawer.locator('.sidebar-footer');
+  await page.waitForFunction(rail => document.querySelector(rail).getBoundingClientRect().left === 0, rail);
+  const box = await tags.boundingBox();
+  assert.ok(box.height >= 44 && box.y + box.height <= (await footer.boundingBox()).y, JSON.stringify(box));
+  await drawer.getByRole('button', { name: 'More channels' }).tap();
+  await tags.tap();
+  const last = drawer.locator('[data-sidebar-tag]').last();
+  await last.scrollIntoViewIfNeeded();
+  const tag = await last.boundingBox();
+  assert.ok(tag.y + tag.height <= (await footer.boundingBox()).y);
+  await last.tap();
+  await drawer.waitFor({ state: 'hidden' });
 });
 
 test('a landscape drawer clears the cutout and keeps channels and Settings reachable', async t => {

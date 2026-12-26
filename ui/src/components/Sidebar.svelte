@@ -1315,7 +1315,9 @@
   {/if}
 
   <!-- Scrollable navigation -->
-  <div data-workspace-rail class={compact ? 'rail-list' : 'flex-1 overflow-y-auto px-2 pt-1 pb-3 space-y-4'}
+  <div data-workspace-rail class={compact ? 'rail-list' : [
+    'flex-1 overflow-y-auto px-2 pt-1', mobile ? 'pb-1 space-y-1' : 'pb-3 space-y-4'
+  ]}
     use:rovingList={{
       rows: '.lens-row, .nav-row, .thread-list:not([inert]) > [data-sidebar-thread], button[aria-expanded]:not(.thread-toggle), [data-sidebar-tag]',
       stops: '.channel-row, .thread-list:not([inert]) > [data-sidebar-thread]'
@@ -1524,7 +1526,8 @@
           type="button"
           aria-expanded={tagsExpanded}
           onclick={() => (tagsExpanded = !tagsExpanded)}
-          class="w-full px-2 mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+          class={['w-full px-2 flex items-center justify-between text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer',
+            mobile ? 'min-h-[44px]' : 'mb-1.5']}
         >
           <span>Tags ({tags.length})</span>
           <Icon name={tagsExpanded ? 'chevron-down' : 'chevron-right'} size={12} />
