@@ -5,7 +5,7 @@
     android:layout_height="match_parent"
     android:background="@color/bg_frame">
 
-    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+    <io.wzyrm.android.WebRefreshLayout
         android:id="@+id/swipeRefresh"
         android:layout_width="match_parent"
         android:layout_height="match_parent">
@@ -15,7 +15,7 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:background="@color/bg_canvas" />
-    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+    </io.wzyrm.android.WebRefreshLayout>
 
     <ProgressBar
         android:id="@+id/loadingBar"

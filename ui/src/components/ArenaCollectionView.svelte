@@ -380,7 +380,7 @@
               <span class="size font-mono-meta">{att ? formatBytes(att.size_bytes) : block.metadata?.arena_block_type}</span>
             {/if}
           </button>
-          <button class="check" type="button" aria-pressed={selectedBlock}
+          <button class="check" type="button" aria-pressed={selectedBlock} data-attachment-select={selection.size > 0}
             aria-label={`${selectedBlock ? 'Deselect' : 'Select'} ${title}`}
             onclick={(e) => toggle(block.id, e.shiftKey)}>
             {#if selectedBlock}<Icon name="check" size={13} />{/if}
@@ -552,7 +552,7 @@
   .actions button:hover { background: var(--action-primary-hover); }
   .actions .drag { cursor: grab; }
   select { color: var(--ink-primary); background: var(--bg-canvas); border-radius: var(--radius-control); padding: 4px; max-width: 130px; cursor: pointer; }
-  @media (hover: none) { .check, .source { opacity: 1; } }
+  @media (hover: none) { .source { opacity: 1; } }
   @media (max-width: 767px) { .desktop { display: none; } .mobile { display: flex; } }
   @container (max-width: 710px) {
     .owner, .modes span, .domain { display: none; }

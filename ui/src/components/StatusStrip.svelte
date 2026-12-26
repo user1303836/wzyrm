@@ -242,6 +242,7 @@
 
 <footer
   data-wzyrm-part="status-strip"
+  class:busy={!!(outboxBadge || activeImportPill || activeMigration || migrationCleanupReady || storageOffline || hubNotice || updateVersion || updating)}
   style:z-index={outboxOpen ? 60 : undefined}
   class="relative h-[26px] w-full shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-frame)] px-3 pb-px flex items-center justify-between gap-3 text-[11px] leading-4 text-[var(--ink-muted)] select-none z-20"
 >
@@ -288,7 +289,7 @@
         title="Files moved and verified — review cleanup options"
       >
         <span class="w-1.5 h-1.5 rounded-full bg-[var(--status-ok)] shrink-0"></span>
-        <span>Files moved · Free up space</span>
+        <span class="truncate">Files moved · Free up space</span>
       </button>
     {:else if storageOffline}
       <span class="w-px h-3 bg-[var(--border-subtle)] shrink-0"></span>
@@ -350,7 +351,7 @@
 
     {#if outboxBadge}
       <span class="w-px h-3 bg-[var(--border-subtle)] shrink-0"></span>
-      <div class="relative shrink-0">
+      <div class="relative shrink-0 min-w-0">
         <button
           type="button"
           data-outbox-trigger="true"
@@ -369,7 +370,7 @@
               outboxBadge.tone === 'danger' ? 'bg-[var(--status-danger)]' : 'bg-[var(--status-warn)]'
             }`}
           ></span>
-          <span>{outboxBadge.label}</span>
+          <span class="truncate">{outboxBadge.label}</span>
         </button>
 
         {#if outboxOpen}
@@ -411,3 +412,15 @@
     </button>
   </div>
 </footer>
+
+<style>
+  @media (width < 40rem) {
+    footer { padding-inline: 12px 6px; gap: 6px; }
+    footer > div { gap: 4px; }
+    footer > div:first-child > :is(button, div) { min-width: 0; flex-shrink: 1; }
+    footer > div > button, [data-outbox-trigger] { white-space: nowrap; }
+    [data-outbox-trigger] { max-width: 100%; }
+    footer.busy > div:last-child > span { display: none; }
+    footer > div:last-child > button:last-child { width: 28px; height: 24px; }
+  }
+</style>

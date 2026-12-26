@@ -502,5 +502,8 @@
 
 <style>
   [data-cm-idx] { border-radius: max(0px, calc(var(--radius-card) - 5px)); }
+  @media (pointer: coarse) {
+    [data-cm-idx], [role="menuitemradio"] { min-height: 44px; }
+  }
   .danger { color: var(--status-danger-ink); }
 </style>

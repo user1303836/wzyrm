@@ -149,6 +149,7 @@
   let actionsFocused = $state(false);
 
   function placeGroupedActions(actions: HTMLElement) {
+    if (matchMedia('(hover: none), (width < 48rem)').matches) return;
     const card = actions.closest('article');
     const feed = card?.closest('[data-wzyrm-part="feed"]');
     if (!card || !feed) return;
@@ -476,6 +477,7 @@
   data-item-id={item.id}
   tabindex="-1"
   data-grouped={grouped || undefined}
+  class:continuation={grouped && !allAttachments.length && !links?.length && !source && blocks[0]?.kind === 'paragraph'}
   onpointerdown={(e) => {
     if (!(e.target instanceof Element) || e.target.closest('button, a, input, [role="button"]')) return;
     if (e.target === e.currentTarget || e.target.closest('[data-capture-meta]')) handleMoveItemPointerDown(e);
@@ -874,7 +876,7 @@
   {/if}
 
   {#snippet imageTiles(tiles: Attachment[])}
-    <div class={`mt-2 grid gap-1 ${imageGridClass(tiles.length)}`}>
+    <div class:multi={tiles.length > 1} class={`mt-2 grid gap-1 ${imageGridClass(tiles.length)}`}>
       {#each tiles as img, imgIdx (img.id)}
         {@const isSel = selectedIds.has(img.id)}
         {@const thumbnail = thumbnailSource(img)}
@@ -982,7 +984,7 @@
                     : 'bg-[var(--media-control-bg)] border-[var(--media-control-border)] opacity-0 group-hover/img:opacity-100 focus:opacity-100'
               }`}
               aria-pressed={isSel}
-              data-attachment-select
+              data-attachment-select={selectionMode}
               aria-label={isSel ? `Deselect ${img.filename}` : `Select ${img.filename}`}
               title="Select image (⌘/Ctrl+Click, Shift+Click range)"
             >
@@ -1028,7 +1030,7 @@
                     : 'bg-[var(--media-control-bg)] border-[var(--media-control-border)] opacity-0 group-hover/vid:opacity-100 focus:opacity-100'
               }`}
               aria-pressed={isSel}
-              data-attachment-select
+              data-attachment-select={selectionMode}
               aria-label={isSel ? `Deselect ${vid.filename}` : `Select ${vid.filename}`}
             >
               {#if isSel}<Icon name="check" size={12} strokeWidth={2.4} />{/if}
@@ -1227,7 +1229,7 @@
                     : 'border-[var(--ink-muted)] bg-[var(--bg-canvas)] opacity-0 group-hover/file:opacity-100 focus:opacity-100'
               }`}
               aria-pressed={isSel}
-              data-attachment-select
+              data-attachment-select={selectionMode}
               aria-label={isSel ? `Deselect ${f.filename}` : `Select ${f.filename}`}
             >
               {#if isSel}<Icon name="check" size={11} strokeWidth={2.3} />{/if}
@@ -1554,10 +1556,30 @@
   .card-actions button[data-move-item-grip] { cursor: grab; touch-action: none; }
   .card-actions button[data-move-item-grip]:active { cursor: grabbing; }
   @media (hover: none), (width < 48rem) {
+    [data-capture-meta] { min-height: 24px; padding-right: 36px; }
+    .card-actions {
+      top: 0;
+      right: 0;
+      padding: 0;
+      opacity: 1;
+      pointer-events: auto;
+      border: none;
+      box-shadow: none;
+      background: transparent;
+    }
+    .card-actions button:not([aria-haspopup]), .continuation .card-actions time { display: none; }
+    .card-actions button { width: 44px; height: 36px; }
     [data-grouped] .card-actions { top: 0; }
-    article { padding-right: 42px; }
-    .card-actions { opacity: 1; pointer-events: auto; border: none; box-shadow: none; background: transparent; }
-    .card-actions :is(time, button:not([aria-haspopup])) { display: none; }
-    .card-actions button { width: 32px; height: 32px; }
+    [data-grouped]:not(.continuation) .card-actions { left: 12px; justify-content: space-between; }
+    .card-actions time { padding: 0; }
+    [data-grouped]:not(.continuation) { padding-top: 32px; }
+    .continuation { min-height: 36px; padding-block: 7px; }
+    .continuation .card-actions { position: relative; float: right; margin: -7px -10px 0 4px; right: 0; }
+  }
+  @media (width < 48rem), (pointer: coarse) and (width < 64rem) and (height < 32rem) {
+    article { padding-inline: 4px; }
+    .link-card, .multi { max-width: none; }
+    [data-grouped]:not(.continuation) .card-actions { left: 4px; }
+    .card-actions { right: -6px; }
   }
 </style>

@@ -37,6 +37,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -68,6 +69,7 @@ class MainActivity : AppCompatActivity() {
     private var retryDelay = 1000L
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingMicrophone: PermissionRequest? = null
+    private var pageIsDark: Boolean? = null
 
     @Volatile
     private var isPageAtTop: Boolean = true
@@ -143,13 +145,16 @@ class MainActivity : AppCompatActivity() {
         applySystemBarAppearance(isSystemDarkMode())
 
         ViewCompat.setOnApplyWindowInsetsListener(mainRoot) { v, insets ->
-            val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or
-                    WindowInsetsCompat.Type.displayCutout() or
-                    WindowInsetsCompat.Type.ime()
-            )
+            val system = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            val handled = system or WindowInsetsCompat.Type.ime()
+            val bars = insets.getInsets(handled)
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
+            // WebView would otherwise forward the same occlusion to CSS and the visual viewport.
+            WindowInsetsCompat.Builder(insets)
+                .setInsets(handled, Insets.NONE)
+                .setInsetsIgnoringVisibility(system, Insets.NONE)
+                .setDisplayCutout(null)
+                .build()
         }
 
         requireViewById<View>(R.id.retryButton).setOnClickListener {
@@ -216,7 +221,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        applySystemBarAppearance(isSystemDarkMode())
+        applySystemBarAppearance(pageIsDark ?: isSystemDarkMode())
     }
 
     override fun onDestroy() {
@@ -507,13 +512,16 @@ class MainActivity : AppCompatActivity() {
                   obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] });
                   document.addEventListener('touchstart', function(ev) {
                     var el = ev.target;
-                    var atTop = window.scrollY <= 0;
+                    var atTop = ev.touches.length === 1 && window.scrollY <= 0 &&
+                      !document.querySelector('dialog[open], [aria-modal="true"], [role="menu"]') &&
+                      !el.closest('input, textarea, [contenteditable], [role="slider"], audio, video, canvas, [data-wzyrm-part="video-player"]') &&
+                      window.getSelection()?.isCollapsed !== false;
                     while (el && el !== document.body && el !== document.documentElement) {
                       if (el.scrollTop > 0 || el.dataset?.wzyrmPart === 'composer') { atTop = false; break; }
                       el = el.parentElement;
                     }
                     if (window.$JS_BRIDGE_NAME) window.$JS_BRIDGE_NAME.setAtTop(atTop);
-                  }, { passive: true });
+                  }, { passive: true, capture: true });
                 }
               } catch (e) {}
             })();
@@ -606,6 +614,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun onThemeChanged(bgHex: String?, isDark: Boolean) {
             runOnUiThread {
+                pageIsDark = isDark
                 applySystemBarAppearance(isDark)
                 if (!bgHex.isNullOrBlank()) {
                     try {

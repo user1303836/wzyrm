@@ -119,8 +119,9 @@
   }
   .pill:hover, .pill[aria-expanded="true"] { color: var(--ink-primary); background: var(--bg-hover); }
   .pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  @media (max-width: 767px) {
-    .pill { height: 32px; margin-block: 4px; }
+  @media (max-width: 767px), (pointer: coarse) and (width < 64rem) and (height < 32rem) {
+    .pill { height: 32px; margin-block: 6px; }
+    .pill::after { content: ''; position: absolute; inset: 0; }
   }
   .picker {
     position: absolute;

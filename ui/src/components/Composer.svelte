@@ -12,6 +12,7 @@
   import ProgressFill from './ProgressFill.svelte';
   import { onDestroy, tick } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
+  import { phoneLayout } from '../lib/mobile';
   import type { UploadProgress } from '../lib/api';
   import { escape } from '../lib/focus';
   import type { Draft } from '../lib/drafts';
@@ -71,7 +72,7 @@
   let textareaEl: HTMLTextAreaElement | undefined = $state();
   let textareaWidth = $state(0);
   let previewMap = $state<Map<File, PreviewMeta>>(new Map());
-  const mobile = new MediaQuery('(max-width: 767px)');
+  const mobile = new MediaQuery(phoneLayout);
   const hasDraft = $derived(!!body.trim() || stagedFiles.length > 0);
   let choosing = $state(false);
   let recording = $state(false);
@@ -415,6 +416,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   data-wzyrm-part="composer"
+  class:mobile={mobile.current}
   ondragover={handleComposerDragOver}
   ondrop={handleComposerDrop}
   class="bg-[var(--bg-canvas)] px-3 sm:px-5 pb-3 pt-1.5 shrink-0"
@@ -690,11 +692,15 @@
   }
   .send:hover:enabled { background: var(--action-primary-hover); }
   .composer-row .send:disabled { opacity: 1; color: var(--ink-secondary); background: var(--bg-subtle); }
-  @media (max-width: 767px) {
-    .composer-row { padding: 5px; gap: 6px; }
-    .composer-row textarea { margin-bottom: 4px; font-size: 16px; }
-    .composer-row .attach { width: 40px; height: 40px; border-radius: 50%; padding: 0; }
-    .composer-row .send { height: 40px; animation: fadeSlideUp 120ms ease-out; }
+  .mobile .composer-row { padding: 4px; gap: 4px; }
+  .mobile .composer-row textarea { margin-bottom: 6px; font-size: 16px; max-height: min(11rem, 30dvh); }
+  .mobile .composer-row .attach { width: 44px; height: 44px; border-radius: 50%; padding: 0; }
+  .mobile .composer-row .send { height: 44px; }
+  @media (prefers-reduced-motion: no-preference) {
+    .mobile .composer-row .send { animation: fadeSlideUp 120ms ease-out; }
+  }
+  @media (height < 420px) {
+    .mobile { padding-block: 3px 5px; }
   }
   @media (max-width: 359px) {
     .composer-row { gap: 4px; }

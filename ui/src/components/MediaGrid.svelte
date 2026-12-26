@@ -1031,7 +1031,7 @@
           {/if}
         </button>
       {/if}
-      <button type="button" class="check"
+      <button type="button" class="check" data-attachment-select={selectedIds.size > 0}
         tabindex={focused === tile.key ? 0 : -1}
         onclick={(e) => e.shiftKey ? onRangeSelectAttachment(att, gridAttachments, covers) : onToggleSelectAttachment(att)}
         aria-pressed={isSel} aria-label={`${isSel ? 'Deselect' : 'Select'} ${folded ? 'cover ' : ''}${att.filename}`}
@@ -1421,5 +1421,4 @@
   }
   .sheet.quiet .surface { padding: 0; }
   .quiet h2 { padding-inline: 12px; }
-  @media (hover: none) { .check { opacity: 1; } }
 </style>

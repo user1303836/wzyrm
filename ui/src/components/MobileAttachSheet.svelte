@@ -79,8 +79,8 @@
     display: flex;
     flex-direction: column;
     height: 100%;
-    padding: 9px 16px max(16px, env(safe-area-inset-bottom));
-    padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+    padding: 9px 16px max(16px, var(--safe-bottom));
+    padding-inline: max(16px, var(--safe-left)) max(16px, var(--safe-right));
   }
   .grip { margin: 0 auto; width: 36px; height: 4px; border-radius: 4px; background: var(--border-strong); flex: none; }
   header { display: flex; align-items: center; justify-content: space-between; margin-block: 4px 10px; }
@@ -108,7 +108,7 @@
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   button:hover, .tiles button:active { background: var(--bg-hover); }
   @media (max-height: 550px) {
-    .sheet { padding-block: 6px max(8px, env(safe-area-inset-bottom)); }
+    .sheet { padding-block: 6px max(8px, var(--safe-bottom)); }
     header { margin-block: 0 4px; }
     .tiles button { flex-direction: row; gap: 5px; }
   }

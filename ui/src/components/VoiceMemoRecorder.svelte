@@ -333,8 +333,8 @@
     border-radius: var(--radius-card);
     font-size: 12px;
   }
-  @media (max-width: 767px) {
-    button { width: 40px; height: 40px; }
+  @media (max-width: 767px), (pointer: coarse) and (width < 64rem) and (height < 32rem) {
+    button { width: 44px; height: 44px; }
     .mic:not(.holding) { animation: fadeSlideUp 120ms ease-out; }
   }
 </style>

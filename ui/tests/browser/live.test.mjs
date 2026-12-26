@@ -1270,7 +1270,7 @@ test('Inspector opened from Pinned keeps the file through a repeated I and Space
   await page.locator('[data-wzyrm-part="lightbox"][aria-label="wildlife.png"]').waitFor();
 });
 
-test('touch users can see Stream and Pinned file selectors before selecting anything', async t => {
+test('touch selectors in Stream and Pinned appear only while selecting files', async t => {
   const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: true });
   t.after(() => context.close());
   const page = await openPage(t, context);
@@ -1284,16 +1284,24 @@ test('touch users can see Stream and Pinned file selectors before selecting anyt
   const item = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form })).json();
   await page.request.patch('/api/v1/items/' + item.id, { data: { pinned: true } });
   await page.setViewportSize({ width: 390, height: 835 });
-  const check = async root => {
+  const check = async (root, selecting) => {
     for (const file of item.attachments) {
-      const button = root.getByRole('button', { name: 'Select ' + file.filename, exact: true });
-      await button.waitFor();
-      assert.ok(await button.evaluate(el => el.checkVisibility({ opacityProperty: true })), file.filename);
+      const button = root.locator(`[data-attachment-select][aria-label$="${file.filename}"]`);
+      await button.waitFor({ state: 'attached' });
+      assert.equal(await button.evaluate(el => el.checkVisibility({ opacityProperty: true })), selecting, file.filename);
     }
   };
-  await check(page.locator('article[data-item-id="' + item.id + '"]'));
+  const card = page.locator('article[data-item-id="' + item.id + '"]');
+  await check(card, false);
+  await cardAction(page, card, 'Select files');
+  await check(card, true);
   await page.keyboard.press('Control+Shift+p');
-  await check(page.locator('[data-pinned-id="' + item.id + '"]'));
+  const pinned = page.locator('[data-pinned-id="' + item.id + '"]');
+  await check(pinned, true);
+  for (const file of item.attachments) {
+    await pinned.getByRole('button', { name: 'Deselect ' + file.filename, exact: true }).tap();
+  }
+  await check(pinned, false);
 });
 
 test('one Semantic Grid drag adds a grouped post once to a populated Shelf', async t => {

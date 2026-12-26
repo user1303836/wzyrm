@@ -734,7 +734,8 @@ test('Per-channel persistence, Saved Views view_mode=semantic, empty/solo states
 
   // Narrow mobile viewport (390x844) renders Semantic Grid without horizontal overflow
   const mobilePage = await openApp(t, { width: 390, height: 844, hash: '/#channel/notes', theme: 'charcoal' });
-  await mobilePage.locator('.view-switch [data-view-mode="semantic"]').click();
+  await mobilePage.locator('[data-view-switch]').tap();
+  await mobilePage.getByRole('menuitemradio', { name: 'Semantic' }).tap();
   await mobilePage.locator('[data-semantic-cell]').first().waitFor();
   await mobilePage.locator('[data-semantic-cell]').first().click();
   await mobilePage.locator('[data-semantic-detail]').waitFor();

@@ -22,7 +22,7 @@
   } from './lib/navHistory';
   import { sheetStorageKey, type SheetPreferences } from './lib/contactSheet';
   import { firstRun, firstRunKey, globalFindKeys, welcomeTitle } from './lib/firstRun';
-  import { filesStorageKey, type FileSort } from './lib/filesView';
+  import { filesStorageKey, selectVisible, type FileSort } from './lib/filesView';
   import type { LibraryHistory, LibraryPage, LibraryScope } from './lib/library';
   import { rememberOpened, remapRecentSearches } from './lib/exploreMemory';
   import { matchedAttachments, taggedItem } from './lib/tags';
@@ -258,6 +258,8 @@
     allowedViewModes, fileTypeFilters, fileTypeMatches, filterQuery, matchesType, remapSavedViewModes,
     renameSavedViewMode, typeFilters, utilityActions, viewModeStorageKey, writeSavedViewMode, type UtilityId
   } from './lib/workspace';
+  import ViewSwitcher from './components/ViewSwitcher.svelte';
+  import { fitViewport, phoneLayout } from './lib/mobile';
   import RightUtilityRail from './components/RightUtilityRail.svelte';
 
   import Icon from './components/Icon.svelte';
@@ -516,7 +518,7 @@
     }
   });
 
-  const narrowSidebar = new MediaQuery('(width < 48rem)');
+  const narrowSidebar = new MediaQuery(phoneLayout);
   let mobileSidebarOpen = $state(false);
   let quickFind = $state.raw<QuickFindState>();
   let quickFindImage = $state.raw<Attachment | null>(null);
@@ -2635,6 +2637,13 @@
         label: isSel ? 'Deselect' : 'Select',
         icon: 'check',
         onSelect: () => toggleSelectAttachment(firstAtt)
+      });
+    } else if (!item._queued && item.attachments?.length && !isTabDump) {
+      const files = matchedAttachments(item);
+      const all = files.every(file => selectedIds.has(file.id));
+      entries.push({
+        kind: 'action', id: 'select-files', label: all ? 'Deselect files' : 'Select files', icon: 'check',
+        onSelect: () => selectFiles(selectVisible(selectedAttachments, files, all), selectedPosts)
       });
     }
 
@@ -6737,7 +6746,7 @@
     <Board.default />
   {/await}
 {:else}
-  <div class="app-viewport w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
+  <div use:fitViewport class="app-viewport w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
     class:mac={tauriMac} class:quiet-mode={quietMode} class:quiet-drawer={hiddenDrawer} data-inactive={inactive || undefined} style:--window-zoom={uiZoom}>
     {#if safeThemeActive}
       <div
@@ -6914,7 +6923,7 @@
             onToast={(msg) => showToast(msg)}
           />
         {:else}
-        <header data-wzyrm-part="header" class="workspace-header main-header"
+        <header data-wzyrm-part="header" class="workspace-header main-header" class:mobile={narrowSidebar.current}
           data-tauri-drag-region={tauriMac ? '' : undefined}>
           <div class="flex items-center min-w-0 gap-0.5 @sm/toolbar:gap-1" data-tauri-drag-region>
             <button type="button" class="header-button" onclick={toggleSidebar}
@@ -6923,7 +6932,7 @@
               data-shortcut={formatComboDisplay(hotkeys.toggle_sidebar)}>
               <Icon name={narrowSidebar.current ? 'menu' : 'sidebar'} />
             </button>
-            <div class="flex shrink-0">
+            <div class="history-controls flex shrink-0">
               <button type="button" class="history-button" aria-label="Back" disabled={!navControls.canBack}
                 data-shortcut={formatComboDisplay(hotkeys.history_back)} onclick={goBack}>
                 <Icon name="chevron-left" size={16} />
@@ -6934,7 +6943,7 @@
               </button>
             </div>
             {#if sidebarCollapsed || narrowSidebar.current}
-              <button type="button" class="header-button" aria-label="Quick Find" onclick={() => openQuickFind(null)}
+              <button type="button" class="header-button find" aria-label="Quick Find" onclick={() => openQuickFind(null)}
                 data-shortcut={formatComboDisplay(hotkeys.quick_find)}>
                 <Icon name="search" />
               </button>
@@ -6977,29 +6986,9 @@
               <Icon name="filter" /><span class="hidden @[390px]/toolbar:inline">Filter</span>
             </button>
             {#if !audioLens}
-            <div class="view-switch" role="group" aria-label="View mode">
-              {#each viewModes as mode}
-                {@const label = mode === 'stream' ? 'Stream' : mode === 'grid' ? 'Grid' : mode === 'semantic' ? 'Semantic' : 'List'}
-                <button type="button" class="header-button" aria-pressed={viewMode === mode} aria-label={label}
-                  data-view-mode={mode}
-                  data-shortcut={formatComboDisplay(hotkeys.toggle_view)}
-                  onclick={() => changeViewMode(mode)}>
-                  {#if mode === 'semantic'}
-                    <svg data-icon="semantic-grid" width="14" height="14" viewBox="0 0 24 24" fill="none"
-                      stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"
-                      class="shrink-0" aria-hidden="true">
-                      <rect x="3" y="3" width="8" height="6" rx="1" />
-                      <rect x="14" y="3" width="7" height="10" rx="1" />
-                      <rect x="3" y="12" width="8" height="9" rx="1" />
-                      <rect x="14" y="16" width="7" height="5" rx="1" />
-                    </svg>
-                  {:else}
-                    <Icon name={mode === 'stream' ? 'list' : mode === 'grid' ? 'grid' : 'table'} size={14} />
-                  {/if}
-                  <span class="hidden @[520px]/toolbar:inline">{label}</span>
-                </button>
-              {/each}
-            </div>
+              <ViewSwitcher modes={viewModes} current={viewMode} mobile={narrowSidebar.current}
+                expanded={menuAnchor?.hasAttribute('data-view-switch') ?? false}
+                shortcut={formatComboDisplay(hotkeys.toggle_view)} onChange={changeViewMode} />
             {/if}
             {#if narrowSidebar.current}
               <button type="button" class="header-button" data-tip aria-label="More" aria-haspopup="menu"
@@ -7587,7 +7576,7 @@
             role="status"
             data-wzyrm-part="action-toast"
             bind:clientHeight={toastHeight}
-            style:bottom={importModal.open ? 'calc(10px + env(safe-area-inset-bottom))' : `calc(${composeHeight + shelfHeight + (actionsHeight ? actionsHeight + 16 : 0) + 38}px + env(safe-area-inset-bottom))`}
+            style:bottom={importModal.open ? 'calc(10px + var(--safe-bottom))' : `calc(${composeHeight + shelfHeight + (actionsHeight ? actionsHeight + 16 : 0) + 38}px + var(--safe-bottom))`}
             class={`fixed right-4 max-w-[calc(100vw-2rem)] ${importModal.open ? 'z-[60]' : 'z-50'} px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in`}
             style="box-shadow: var(--shadow-popover);"
           >
@@ -7753,7 +7742,7 @@
         {/key}
       {/if}
       </div>
-      {#if !activeArena && !activeTabDumpId}
+      {#if !activeArena && !activeTabDumpId && !narrowSidebar.current}
         <RightUtilityRail actions={utilities} onAction={runUtility} />
       {/if}
     </div>

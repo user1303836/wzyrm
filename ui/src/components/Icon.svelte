@@ -52,6 +52,7 @@
     | 'list'
     | 'table'
     | 'grid'
+    | 'semantic-grid'
     | 'justified'
     | 'tight'
     | 'comfortable'
@@ -302,6 +303,11 @@
   {:else if name === 'comfortable'}
     <rect width="6" height="16" x="2" y="4" rx="1" />
     <rect width="6" height="16" x="16" y="4" rx="1" />
+  {:else if name === 'semantic-grid'}
+    <rect x="3" y="3" width="8" height="6" rx="1" />
+    <rect x="14" y="3" width="7" height="10" rx="1" />
+    <rect x="3" y="12" width="8" height="9" rx="1" />
+    <rect x="14" y="16" width="7" height="5" rx="1" />
   {:else if name === 'grid'}
     <rect width="7" height="7" x="3" y="3" rx="1" />
     <rect width="7" height="7" x="14" y="3" rx="1" />

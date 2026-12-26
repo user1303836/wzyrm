@@ -59,7 +59,7 @@
             <span class="mark"><Icon name="play" size={10} /></span>
           {/if}
         </button>
-        <button type="button" class="check" class:selected aria-pressed={selected}
+        <button type="button" class="check" class:selected aria-pressed={selected} data-attachment-select={selectedIds.size > 0}
           aria-label={`${selected ? 'Deselect' : 'Select'} ${file.filename}`} onclick={() => onToggle(file)}>
           {#if selected}<Icon name="check" size={12} strokeWidth={2} />{/if}
         </button>
@@ -96,5 +96,4 @@
   .tile:hover .check, .tile:focus-within .check, .current .check, .selected { opacity: 1; }
   .selected { background: var(--accent); color: var(--accent-fg); }
   .mark { bottom: 3px; right: 3px; font: 11px var(--font-mono); color: var(--action-primary-ink); background: var(--action-primary-bg); }
-  @media (pointer: coarse) { .check { opacity: 1; width: 20px; height: 20px; } }
 </style>

@@ -188,7 +188,7 @@
 
 {#if current}
   {@const entry = current}
-  <section style:bottom={`calc(${bottomSpace + 38}px + env(safe-area-inset-bottom))`}
+  <section style:bottom={`calc(${bottomSpace + 38}px + var(--safe-bottom))`}
     transition:fade={{ duration: reduced.current ? 0 : 110 }} data-wzyrm-part="incoming" data-item-id-arrived={entry.item.id}
     aria-label="From another device" onpointerenter={(e) => hover = e.pointerType !== 'touch'} onpointerleave={() => hover = false}
     onfocusin={(e) => focus = (e.target as HTMLElement).matches(':focus-visible')} onfocusout={() => focus = false}>

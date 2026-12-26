@@ -3,6 +3,10 @@ import './app.css';
 import App from './App.svelte';
 
 document.documentElement.style.removeProperty('background-color');
+// Older Android shells also pad the WebView but still report the system bars to CSS.
+if (window.WzyrmAndroid || /wzyrm-android\//i.test(navigator.userAgent)) {
+  document.documentElement.dataset.nativeInsets = '';
+}
 const target = document.getElementById('app');
 if (target) {
   try {

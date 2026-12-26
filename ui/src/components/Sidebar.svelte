@@ -1176,7 +1176,7 @@
     use:overlayDrag
     aria-label="Close sidebar"
     onclick={onCloseMobile}
-    class="fixed inset-0 bg-[var(--bg-overlay)] z-30 md:hidden"
+    class="fixed inset-0 bg-[var(--bg-overlay)] z-30"
   ></button>
 {/if}
 
@@ -1192,13 +1192,14 @@
   aria-label="Channels"
   data-wzyrm-part="rail"
   data-compact={compact || undefined}
+  class:mobile
   class:compact
   class:dragging={dragging || !!moving}
   class:threaded={hasThreads && !compact}
   style:width={compact ? 'var(--utility-width)' : `${mobile ? sidebarWidth.default : width}px`}
-  class={`fixed md:relative inset-y-0 left-0 z-40 shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] flex-col select-none ${
-    mobileOpen ? 'flex' : 'hidden'
-  } ${collapsed ? 'md:hidden' : 'md:flex'}`}
+  class={`inset-y-0 left-0 z-40 shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] flex-col select-none ${
+    mobile ? mobileOpen ? 'fixed flex' : 'hidden' : collapsed ? 'hidden' : 'relative flex'
+  }`}
 >
   {#if !mobile}
     <div class="resize" class:resizing={!!resizing} role="slider" aria-label="Sidebar width" tabindex="0"
