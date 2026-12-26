@@ -366,19 +366,19 @@
           <form onsubmit={handleConnectBot} class="space-y-2.5">
             <label class="block space-y-1">
               <span class="text-[11.5px] font-medium text-[var(--ink-primary)]">Discord Bot Token</span>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-col sm:flex-row sm:items-center gap-2">
                 <input
                   type="password"
                   autocomplete="off"
                   spellcheck="false"
                   bind:value={botToken}
-                  placeholder="Paste your Discord bot token…"
-                  class="flex-1 h-9 px-3 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent)] font-mono-meta text-xs text-[var(--ink-primary)] outline-none"
+                  placeholder="Paste bot token…"
+                  class="min-w-0 sm:flex-1 h-11 sm:h-9 px-3 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent)] font-mono-meta text-xs text-[var(--ink-primary)] outline-none"
                 />
                 <button
                   type="submit"
                   disabled={imp.connecting || !botToken.trim()}
-                  class="h-9 px-4 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium inline-flex items-center gap-1.5 transition-colors duration-100 cursor-pointer disabled:opacity-50 shrink-0"
+                  class="h-11 sm:h-9 justify-center px-4 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium inline-flex items-center gap-1.5 transition-colors duration-100 cursor-pointer disabled:opacity-50 shrink-0"
                 >
                   <span>{imp.connecting ? 'Connecting…' : 'Connect'}</span>
                 </button>
@@ -742,19 +742,19 @@
           <form onsubmit={handleConnectUser} class="space-y-2.5">
             <label class="block space-y-1">
               <span class="text-[11.5px] font-medium text-[var(--ink-primary)]">Temporary Discord Account Token</span>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-col sm:flex-row sm:items-center gap-2">
                 <input
                   type="password"
                   autocomplete="off"
                   spellcheck="false"
                   bind:value={userToken}
-                  placeholder="Paste temporary account token…"
-                  class="flex-1 h-9 px-3 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent)] font-mono-meta text-xs text-[var(--ink-primary)] outline-none"
+                  placeholder="Paste account token…"
+                  class="min-w-0 sm:flex-1 h-11 sm:h-9 px-3 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent)] font-mono-meta text-xs text-[var(--ink-primary)] outline-none"
                 />
                 <button
                   type="submit"
                   disabled={imp.connecting || !userToken.trim()}
-                  class="h-9 px-4 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium transition-colors duration-100 cursor-pointer disabled:opacity-50 shrink-0"
+                  class="h-11 sm:h-9 justify-center px-4 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium transition-colors duration-100 cursor-pointer disabled:opacity-50 shrink-0"
                 >
                   {imp.connecting ? 'Connecting…' : 'Connect'}
                 </button>
@@ -777,8 +777,8 @@
   </div>
 
   <!-- Footer -->
-  <div class="px-6 py-3 border-t border-[var(--border-hairline)] flex items-center justify-between gap-3 shrink-0 bg-[var(--bg-elevated)]">
-    <div class="text-[11.5px] text-[var(--ink-muted)] truncate">
+  <div class="px-6 py-3 border-t border-[var(--border-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 shrink-0 bg-[var(--bg-elevated)]">
+    <div class="text-[11.5px] text-[var(--ink-muted)] sm:truncate">
       {#if imp.mode === 'api_bot' && imp.sourceReady && !imp.sourcesLoading && imp.guilds.length === 0}
         Add your bot to a Discord server above, then click Refresh servers.
       {:else if imp.sourceReady}
@@ -793,7 +793,7 @@
       type="button"
       disabled={!imp.sourceReady || imp.connecting || imp.uploading}
       onclick={onContinue}
-      class="h-8 px-3.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium inline-flex items-center gap-1.5 transition-colors duration-100 cursor-pointer disabled:opacity-45 shrink-0"
+      class="h-11 sm:h-8 px-3.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors duration-100 cursor-pointer disabled:opacity-45 shrink-0"
     >
       <span>Choose Channels</span>
       <Icon name="arrow-right" size={13} />

@@ -235,6 +235,40 @@ test('a landscape drawer clears the cutout and keeps channels and Settings reach
   await drawer.waitFor({ state: 'hidden' });
 });
 
+for (const zoom of [100, 120]) {
+  test('Discord import description and both Connect forms fit 360px at ' + zoom + '% text', async t => {
+    const { page } = await phone(t, { width: 360, height: 800 });
+    await page.evaluate(percent => document.documentElement.style.fontSize = percent + '%', zoom);
+    await page.getByRole('button', { name: 'Open channels' }).tap();
+    await page.getByRole('dialog', { name: 'Channels' }).getByRole('button', { name: 'Settings', exact: true }).tap();
+    const settings = page.locator('[data-wzyrm-kind="settings"]');
+    await settings.getByRole('button', { name: 'Import', exact: true }).tap();
+    const launch = settings.getByRole('button', { name: 'Start Discord import' });
+    await launch.waitFor();
+    const intro = await settings.getByText(/Bring channels, threads/).boundingBox();
+    assert.ok(intro.width >= 210 && intro.height < 145, JSON.stringify(intro));
+    await launch.tap();
+    const dialog = page.locator('[data-wzyrm-kind="discord-import"]');
+    for (const name of [/Connect Your Server/, /Direct Account Session/]) {
+      await dialog.getByRole('tab', { name }).tap();
+      const connect = dialog.getByRole('button', { name: 'Connect', exact: true });
+      await connect.scrollIntoViewIfNeeded();
+      const input = await dialog.locator('input[type="password"]').boundingBox();
+      const button = await connect.boundingBox();
+      const panel = await dialog.boundingBox();
+      assert.ok(button.y >= input.y + input.height && input.x >= panel.x && button.x >= panel.x &&
+        Math.max(input.x + input.width, button.x + button.width) <= panel.x + panel.width &&
+        button.y + button.height <= panel.y + panel.height, JSON.stringify({ input, button, panel }));
+      assert.ok(await connect.evaluate(el => {
+        for (let p = el; p && !p.hasAttribute('data-wzyrm-kind'); p = p.parentElement) {
+          if (p.scrollLeft || p.scrollWidth > p.clientWidth + 1) return false;
+        }
+        return true;
+      }));
+    }
+  });
+}
+
 test('a long press and Select enable the touch checkboxes without opening the preview', async t => {
   const { page, card, cdp } = await phone(t);
   const photo = card.locator('.photo').first();

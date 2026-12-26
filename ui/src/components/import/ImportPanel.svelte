@@ -295,7 +295,7 @@
   {/if}
 
   <!-- Launcher row -->
-  <div class="flex items-center justify-between gap-4 py-3 border-y border-[var(--border-hairline)]">
+  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-3 border-y border-[var(--border-hairline)]">
     <div class="flex items-start gap-2.5 min-w-0">
       <div class="w-8 h-8 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-secondary)] shrink-0 mt-0.5">
         <Icon name="download" size={15} />
@@ -310,7 +310,7 @@
     <button
       type="button"
       onclick={onStartDiscordImport}
-      class="h-8 px-3 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium inline-flex items-center gap-1.5 transition-colors duration-100 cursor-pointer shrink-0"
+      class="h-11 sm:h-8 px-3 justify-center rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium inline-flex items-center gap-1.5 transition-colors duration-100 cursor-pointer shrink-0"
     >
       <Icon name="download" size={13} />
       <span>Start Discord import</span>
