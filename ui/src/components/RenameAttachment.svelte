@@ -1,68 +1,82 @@
+<script module lang="ts">
+  export type RenameDraft = { initial: string; name: string; pending: boolean; error: string };
+</script>
+
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { HttpError } from '../lib/api';
   import { filenameEditKey, filenameError, filenameStemRange, preserveSuffix } from '../lib/filename';
   import { showDialog } from '../lib/focus';
   import type { Attachment } from '../lib/types';
   import Icon from './Icon.svelte';
 
-  let { file, inline = false, onSave, onClose }: {
+  let { file, inline = false, onSave, onClose, drafts, onBackgroundError }: {
     file: Attachment;
     inline?: boolean;
+    drafts?: Map<string, RenameDraft>;
+    onBackgroundError?: (message: string) => void;
     onSave: (id: string, name: string, itemId: string) => Promise<void>;
     onClose?: () => void;
   } = $props();
 
   let editing = $state(!untrack(() => inline));
-  let initial = untrack(() => file.filename);
-  let draft = $state(initial);
-  let pending = $state(false);
-  let error = $state('');
+  const id = untrack(() => file.id);
+  const cache = untrack(() => drafts);
+  const draft = $state<RenameDraft>(untrack(() => cache?.get(id) ??
+    { initial: file.filename, name: file.filename, pending: false, error: '' }));
   let pencil = $state<HTMLButtonElement>();
   let input: HTMLInputElement;
   const errorId = $props.id();
 
+  onDestroy(() => {
+    if (!draft.pending && !draft.error && draft.name === draft.initial) cache?.delete(id);
+  });
+
   function start() {
-    draft = initial = file.filename;
-    error = '';
+    if (!cache?.has(id)) draft.name = draft.initial = file.filename;
+    cache?.set(id, draft);
     editing = true;
   }
 
   function selectStem(node: HTMLInputElement) {
     queueMicrotask(() => {
-      if (!node.isConnected) return;
+      if (!node.isConnected || !editing) return;
       node.focus({ preventScroll: true });
       node.setSelectionRange(...filenameStemRange(node.value));
     });
   }
 
   function close() {
-    if (pending) return;
+    if (draft.pending) return;
     if (!inline) return onClose?.();
+    cache?.delete(id);
+    draft.error = '';
     editing = false;
     void tick().then(() => pencil?.focus({ preventScroll: true }));
   }
 
   async function save() {
-    if (pending) return;
-    const name = draft.trim();
-    if (name === initial || name === file.filename) return close();
-    error = filenameError(draft);
-    if (error) return input.focus();
+    if (draft.pending) return;
+    const name = draft.name.trim();
+    if (name === draft.initial || name === file.filename) return close();
+    draft.error = filenameError(draft.name);
+    if (draft.error) return input.focus();
 
-    pending = true;
+    draft.pending = true;
+    const notify = onBackgroundError;
     try {
       await onSave(file.id, name, file.item_id);
     } catch (err) {
-      error = err instanceof HttpError && err.status === 403 ? 'You need permission to edit this channel.'
+      draft.error = err instanceof HttpError && err.status === 403 ? 'You need permission to edit this channel.'
         : err instanceof HttpError && err.status === 404 ? 'This file is no longer available.'
         : err instanceof HttpError && err.status === 400 ? err.message
         : 'Could not rename the file. Check the connection and try again.';
-      input?.focus();
+      if (input?.isConnected) input.focus();
+      else notify?.(draft.error);
     } finally {
-      pending = false;
+      draft.pending = false;
     }
-    if (!error) close();
+    if (!draft.error) close();
   }
 
   function keydown(e: KeyboardEvent) {
@@ -83,12 +97,13 @@
 {#snippet editor()}
   <div class="editor" class:inline role="group" aria-label="Rename file">
     <input type="text" aria-label="File name" autocomplete="off" autocapitalize="off" spellcheck={false}
-      bind:this={input} bind:value={draft} use:selectStem onkeydown={keydown} readonly={pending} oninput={() => error = ''}
-      aria-invalid={error ? 'true' : undefined} aria-describedby={error ? errorId : undefined} />
-    {#if error}<p id={errorId} role="alert">{error}</p>{/if}
+      bind:this={input} bind:value={draft.name} use:selectStem onkeydown={keydown} readonly={draft.pending}
+      oninput={() => { editing = true; draft.error = ''; }}
+      aria-invalid={draft.error ? 'true' : undefined} aria-describedby={draft.error ? errorId : undefined} />
+    {#if draft.error}<p id={errorId} role="alert">{draft.error}</p>{/if}
     <div class="actions">
-      <button type="button" disabled={pending} onkeydown={keydown} onclick={close}>Cancel</button>
-      <button type="button" class="save" disabled={pending} onkeydown={keydown} onclick={save}>{pending ? 'Saving…' : 'Save'}</button>
+      <button type="button" disabled={draft.pending} onkeydown={keydown} onclick={close}>Cancel</button>
+      <button type="button" class="save" disabled={draft.pending} onkeydown={keydown} onclick={save}>{draft.pending ? 'Saving…' : 'Save'}</button>
     </div>
   </div>
 {/snippet}
@@ -101,7 +116,7 @@
       {@render editor()}
     </section>
   </dialog>
-{:else if editing}
+{:else if editing || draft.pending || draft.error}
   {@render editor()}
 {:else}
   <div class="title">

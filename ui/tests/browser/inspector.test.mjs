@@ -45,8 +45,9 @@ before(async () => {
 
 after(async () => { await browser?.close(); await hub?.close(); });
 
-async function workspace(t, platform, events) {
-  const context = await browser.newContext({ baseURL: hub.baseURL, viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+async function workspace(t, platform, events, touch = false) {
+  const context = await browser.newContext({ baseURL: hub.baseURL, viewport: { width: 1440, height: 900 },
+    isMobile: touch, hasTouch: touch, serviceWorkers: 'block' });
   if (events) await context.routeWebSocket(/\/api\/v1\/events/, socket => events.resolve(socket));
   if (platform) await context.addInitScript(platform => {
     Object.defineProperty(navigator, 'platform', { value: platform });
@@ -371,6 +372,97 @@ async function holdWrite(page, path, method) {
   });
   return held;
 }
+
+test('Inspector keeps unsent names and post tags with their own posts until cancelled', async t => {
+  const { page, card, drawer, showing } = await workspace(t);
+  const writes = [];
+  page.on('request', r => {
+    if (/\/(tags|attachments\/[^/]+)$/.test(r.url()) && r.method() !== 'GET') writes.push(r.url());
+  });
+  const add = drawer.getByRole('button', { name: 'Add tag to post' });
+  const tag = drawer.getByRole('textbox', { name: 'Tag name' });
+  const rename = drawer.getByRole('button', { name: 'Rename file' });
+  const input = drawer.getByRole('textbox', { name: 'File name' });
+  await card(c).getByText(c.body).click();
+  await rename.click();
+  await input.fill('new-catalog.png');
+  await add.click();
+  await tag.fill('unsubmitted');
+  await card(b).getByText(b.body).click();
+  await showing(b);
+  await add.click();
+  assert.equal(await tag.inputValue(), '');
+  await tag.fill('other');
+  await card(c).getByText(c.body).click();
+  await showing(c);
+  await rename.click();
+  assert.equal(await input.inputValue(), 'new-catalog.png');
+  await input.press('Escape');
+  await add.click();
+  assert.equal(await tag.inputValue(), 'unsubmitted');
+  await tag.press('Escape');
+  await rename.click();
+  assert.equal(await input.inputValue(), c.attachments[0].filename);
+  await add.click();
+  assert.equal(await tag.inputValue(), '');
+  await card(b).getByText(b.body).click();
+  await add.click();
+  assert.equal(await tag.inputValue(), 'other');
+  assert.deepEqual(writes, []);
+});
+
+test('Inspector restores sibling drafts independently on a phone', async t => {
+  const { page, card, drawer } = await workspace(t, null, null, true);
+  await card(c).getByText(c.body).tap();
+  await page.setViewportSize({ width: 412, height: 915 });
+  const [left, right] = c.attachments;
+  const select = async file => drawer.getByRole('button', { name: file.filename, exact: true }).tap();
+  const add = drawer.getByRole('button', { name: 'Add tag to this file' });
+  const tag = drawer.getByRole('textbox', { name: 'Tag name' });
+  const rename = drawer.getByRole('button', { name: 'Rename file' });
+  const input = drawer.getByRole('textbox', { name: 'File name' });
+  await select(right);
+  await rename.tap();
+  await input.fill('new-mobile.png');
+  await add.tap();
+  await tag.fill('second');
+  await select(left);
+  await rename.tap();
+  assert.equal(await input.inputValue(), left.filename);
+  await add.tap();
+  assert.equal(await tag.inputValue(), '');
+  await select(right);
+  await rename.tap();
+  assert.equal(await input.inputValue(), 'new-mobile.png');
+  await add.tap();
+  assert.equal(await tag.inputValue(), 'second');
+});
+
+test('a failed rename after switching posts reports the error and retains a retryable filename', { timeout: 15000 }, async t => {
+  const { page, card, drawer, showing } = await workspace(t);
+  const post = await save('Proof to rename', photo('original', 3));
+  const file = post.attachments[0];
+  await card(post).getByText(post.body).click();
+  const pending = Promise.withResolvers();
+  await page.route('**/api/v1/attachments/' + file.id, route => pending.resolve(route), { times: 1 });
+  await drawer.getByRole('button', { name: 'Rename file' }).click();
+  const input = drawer.getByRole('textbox', { name: 'File name' });
+  await input.fill('lost-name.png');
+  await input.press('Enter');
+  const request = await pending.promise;
+  await card(b).getByText(b.body).click();
+  await showing(b);
+  await request.fulfill({ status: 503, json: { error: 'unavailable' } });
+  await page.getByText(/Could not rename/).first().waitFor();
+  await showing(b);
+  assert.equal(await input.count(), 0);
+  await card(post).getByText(post.body).click();
+  await drawer.getByRole('alert').filter({ hasText: /Could not rename/ }).waitFor();
+  assert.equal(await input.inputValue(), 'lost-name.png');
+  await input.press('Enter');
+  await showing(post, { filename: 'lost-name.png' });
+  await input.waitFor({ state: 'hidden' });
+});
 
 test('the visible note follows a newer edit while its earlier save is returning', { timeout: 15000 }, async t => {
   const { page, card, drawer, showing } = await workspace(t);

@@ -8,6 +8,7 @@
   import { audioEngine, sampleEditor } from '../lib/audioEngine';
   import AudioWave from './AudioWave.svelte';
   import { onDestroy, tick } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { autofocus, escape, focusPanel, rovingList } from '../lib/focus';
   import { createNoteEditor } from '../lib/noteEditor';
   import TagInput from './TagInput.svelte';
@@ -28,7 +29,7 @@
   import { attachmentDragProps, fileManagerRevealLabel, isTauri, openExternalUrl } from '../lib/native';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
-  import RenameAttachment from './RenameAttachment.svelte';
+  import RenameAttachment, { type RenameDraft } from './RenameAttachment.svelte';
   import TagLabel from './TagLabel.svelte';
   import { postActionLabels } from '../lib/actionLabels';
   import { getImportMeta } from '../lib/discordImport';
@@ -99,6 +100,10 @@
   let switcher = $state<HTMLDivElement>();
   const note = createNoteEditor();
   const noteKey = $derived(item ? JSON.stringify([libraryId, item.id]) : '');
+  const drafts = $derived.by(() => ({
+    libraryId, names: new Map<string, RenameDraft>(), tags: new SvelteMap<string, string>()
+  }));
+  const tagKey = $derived(JSON.stringify([item?.id, selectedAttId]));
   let disposed = false;
   let noteSavedFlash = $state(false);
   let addingTag = $state(false);
@@ -333,8 +338,10 @@
   {#if item?._queued}
     <span class="text-[12.5px] font-medium break-all">{file.filename}</span>
   {:else}
-    {#key file.id}
-      <RenameAttachment {file} inline onSave={onRenameAttachment} />
+    {#key JSON.stringify([libraryId, file.id])}
+      {@const cache = drafts}
+      <RenameAttachment {file} inline onSave={onRenameAttachment} drafts={cache.names}
+        onBackgroundError={message => { if (!disposed && cache.libraryId === libraryId) onToast?.(message); }} />
     {/key}
   {/if}
 {/snippet}
@@ -737,10 +744,15 @@
                 {/each}
                 {#if canAdd}
                   {#if addingTag}
-                    {#key item.id}
+                    {#key tagKey}
+                      {@const key = tagKey}
                       <TagInput bind:this={tagInput} variant="inspector"
+                        bind:draft={() => drafts.tags.get(key) ?? '', text => {
+                          if (text) drafts.tags.set(key, text);
+                          else drafts.tags.delete(key);
+                        }}
                         onAdd={(tags) => file ? onAddAttachmentTag(item, file, tags) : onAddTag(item, tags)}
-                        onClose={() => addingTag = false} />
+                        onClose={() => { drafts.tags.delete(key); addingTag = false; }} />
                     {/key}
                   {:else}
                     <button type="button" aria-label={file ? 'Add tag to this file' : 'Add tag to post'}
