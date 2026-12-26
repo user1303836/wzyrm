@@ -17,6 +17,7 @@
     source,
     shelfCombo,
     actionsHeight = $bindable(0),
+    availableHeight,
     tagEditor = $bindable(null),
     onDownloadAll,
     onCopySelected,
@@ -32,6 +33,7 @@
     source: WorkspaceSource;
     shelfCombo: string;
     actionsHeight?: number;
+    availableHeight: number;
     tagEditor: SelectionTagEditor | null;
     onDownloadAll: () => void;
     onCopySelected: (event: MouseEvent) => void;
@@ -78,6 +80,7 @@
     class:tagging={tagEditor !== null}
     class="selection absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-max max-w-[calc(100%-24px)] overflow-x-auto rounded-[var(--radius-overlay)] bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex flex-wrap items-center justify-center gap-1 text-xs select-none animate-item-in"
     style="box-shadow: var(--shadow-popover);"
+    style:bottom={tagEditor ? `min(0.75rem, ${availableHeight - actionsHeight - 4}px)` : undefined}
     bind:clientHeight={actionsHeight}
     role="region"
     aria-label="Selected files actions"

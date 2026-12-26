@@ -848,9 +848,15 @@ kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
   }
 }
 
+[data-wzyrm-part="action-toast"] {
+  right: max(1rem, var(--safe-right));
+  max-width: calc(100% - max(1rem, var(--safe-left)) - max(1rem, var(--safe-right)));
+}
+
 @media (pointer: coarse) {
   .workspace-drawer .workspace-header { min-height: 48px; }
-  .workspace-drawer .workspace-header button {
+  [data-wzyrm-part="action-toast"]:has(button) { padding-block: 4px; }
+  .workspace-drawer .workspace-header button, [data-wzyrm-part="action-toast"] button {
     min-width: 44px;
     min-height: 44px;
     display: inline-flex;

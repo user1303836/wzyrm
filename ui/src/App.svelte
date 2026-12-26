@@ -259,7 +259,7 @@
     renameSavedViewMode, typeFilters, utilityActions, viewModeStorageKey, writeSavedViewMode, type UtilityId
   } from './lib/workspace';
   import ViewSwitcher from './components/ViewSwitcher.svelte';
-  import { fitViewport, phoneLayout } from './lib/mobile';
+  import { fitViewport, phoneLayout, positionActionToast } from './lib/mobile';
   import { inspectedPost, refreshInspection, type Inspection } from './lib/inspector';
   import { ItemWrites, olderItem } from './lib/itemWrites';
   import { sidebarSwipe } from './lib/swipe';
@@ -685,6 +685,7 @@
 
   let pinnedDrawerOpen = $state(false);
   let workspaceWidth = $state(0);
+  let workspaceHeight = $state(0);
   let pinnedItems = $state.raw<Item[]>([]);
   let loadingPinned = $state(false);
   let pinnedError = $state<string | null>(null);
@@ -6883,11 +6884,13 @@
         onCloseMobile={() => (mobileSidebar = null)}
       />
 
-      <div class="workspace" bind:clientWidth={workspaceWidth} inert={sidebarCoversWorkspace} class:with-sidebar={!sidebarCollapsed}>
+      <div class="workspace" bind:clientWidth={workspaceWidth} bind:clientHeight={workspaceHeight}
+        inert={sidebarCoversWorkspace} class:with-sidebar={!sidebarCollapsed}>
       {#snippet selectionActions()}
         <SelectionBar
           shelfCombo={hotkeys.add_to_shelf}
           bind:actionsHeight
+          availableHeight={workspaceHeight - composeHeight}
           bind:tagEditor={selectionTag}
           selected={selectedFiles}
           source={selectionSource}
@@ -7608,8 +7611,8 @@
             role="status"
             data-wzyrm-part="action-toast"
             bind:clientHeight={toastHeight}
-            style:bottom={importModal.open ? 'calc(10px + var(--safe-bottom))' : `calc(${dock + (actionsHeight ? actionsHeight + 16 : 0) + 38}px + var(--safe-bottom))`}
-            class={`fixed right-4 max-w-[calc(100vw-2rem)] ${importModal.open ? 'z-[60]' : 'z-50'} px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in`}
+            use:positionActionToast={importModal.open ? 10 : dock + (actionsHeight ? actionsHeight + 16 : 0) + 38}
+            class={`fixed ${importModal.open ? 'z-[60]' : 'z-50'} px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in`}
             style="box-shadow: var(--shadow-popover);"
           >
             <span class={toast.wrap ? 'min-w-0 max-w-md [overflow-wrap:anywhere]' : 'truncate max-w-[min(55vw,28rem)]'}>{toast.msg}</span>

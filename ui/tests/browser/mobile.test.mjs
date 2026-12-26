@@ -494,6 +494,7 @@ test('batch tag follows Pinned through rotation and resets on Cancel and Clear',
     const host = width < 720 ? pins : page.locator('main');
     assert.equal(await host.getByLabel('Tags for selected files').inputValue(), 'studio2026, proof');
     assert.ok(await pins.isVisible());
+    await bar.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
     assert.ok((await bar.boundingBox()).height < 120);
     await assertTouchTargets(bar.locator('button, input'));
   }
@@ -545,6 +546,74 @@ test('batch tag keeps a failed draft and a late retry cannot close a new editor'
   await page.getByText('Tagged 1 file').waitFor();
   assert.equal(await input.inputValue(), 'second');
 });
+
+for (const pinned of [true, false]) {
+  test('batch tag Retry stays reachable above the landscape keyboard with ' + (pinned ? 'Pinned' : 'Add to Thread'), async t => {
+    if (!pinned) {
+      const res = await fetch(hub.baseURL + '/api/v1/channels/layout/threads', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Edits' })
+      });
+      assert.ok(res.ok);
+      const thread = await res.json();
+      t.after(async () => assert.ok((await fetch(hub.baseURL + '/api/v1/threads/' + thread.id, { method: 'DELETE' })).ok));
+    }
+    const { page, card, cdp } = await phone(t, { width: 915, height: 412, reducedMotion: 'reduce' });
+    const { bar, calls, open, input } = batchTags(page);
+    const photo = pinned ? (await openPins(page)).locator('[data-pinned-file] img').first() : card.locator('.photo').first();
+    await longPressSelect(page, cdp, photo);
+    if (!pinned) await bar.getByRole('button', { name: 'Add to Thread' }).waitFor();
+    await open.tap();
+    await input.fill('proof');
+    await page.setViewportSize({ width: 915, height: 208 });
+    assert.ok((await bar.boundingBox()).height >= 96);
+    await page.route('/api/v1/items/batch', route => route.fulfill({ status: 503, json: { error: 'Offline' } }), { times: 1 });
+    await bar.getByRole('button', { name: 'Apply' }).tap();
+    const toast = page.locator('[data-wzyrm-part="action-toast"]');
+    const message = toast.getByText('Could not tag selected items');
+    const retry = toast.getByRole('button', { name: 'Retry', exact: true });
+    await message.waitFor();
+    const check = async ({ top, right, bottom, left }) => {
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const field = await input.boundingBox();
+      assert.equal(await input.inputValue(), 'proof');
+      assert.ok(await input.isEditable());
+      assert.ok(field.y >= top && field.y + field.height <= 208 - bottom, JSON.stringify(field));
+      assert.ok(await message.evaluate(el => el.scrollWidth <= el.clientWidth));
+      for (const control of [toast, message, retry]) {
+        const box = await control.boundingBox();
+        assert.ok(box.y >= top + 8 && box.y + box.height <= 208 - bottom &&
+          box.x >= left && box.x + box.width <= 915 - right, JSON.stringify(box));
+        assert.ok(box.x >= field.x + field.width || box.x + box.width <= field.x ||
+          box.y >= field.y + field.height || box.y + box.height <= field.y, JSON.stringify({ box, field }));
+      }
+      assert.ok(await retry.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      }));
+      await assertTouchTargets(retry);
+    };
+    await check({ top: 0, right: 0, bottom: 0, left: 0 });
+    const insets = { top: 8, right: 48, bottom: 21, left: 32 };
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets });
+    await check(insets);
+    await page.setViewportSize({ width: 915, height: 412 });
+    await page.evaluate(() => {
+      Object.defineProperty(visualViewport, 'height', { configurable: true, value: 208 });
+      visualViewport.dispatchEvent(new Event('resize'));
+    });
+    await check(insets);
+    const done = page.waitForResponse('/api/v1/items/batch');
+    await retry.tap();
+    assert.ok((await done).ok());
+    await open.waitFor();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1], calls[0]);
+    assert.deepEqual(calls[0].add_tags, ['proof']);
+    assert.ok((await page.request.post('/api/v1/items/batch', {
+      data: { action: 'tag', attachment_ids: calls[0].attachment_ids, remove_tags: ['proof'] }
+    })).ok());
+  });
+}
 
 test('batch tag starts empty when the same file is selected in a different library', async t => {
   const { page, card, cdp } = await phone(t);
