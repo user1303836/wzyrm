@@ -1208,7 +1208,7 @@
   class:compact
   class:dragging={dragging || !!moving}
   class:threaded={hasThreads && !compact}
-  style:width={compact ? 'var(--utility-width)' : `${mobile ? sidebarWidth.default : width}px`}
+  style:width={compact ? 'var(--utility-width)' : mobile ? `calc(${sidebarWidth.default}px + var(--safe-left))` : `${width}px`}
   class={`inset-y-0 left-0 z-40 shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] flex-col select-none ${
     mobile ? 'fixed flex' : collapsed ? 'hidden' : 'relative flex'
   }`}
@@ -1248,7 +1248,7 @@
       <button type="button" bind:this={configureButton}
         onclick={() => configuring = true} aria-haspopup="dialog" aria-expanded={configuring}
         data-tip={mobile ? undefined : ''} aria-label="Configure lenses"
-        class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
+        class="configure p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
         <Icon name="sliders" size={14} />
       </button>
     </div>
@@ -1302,13 +1302,13 @@
         type="button"
         aria-label="Quick Find" data-shortcut={formatComboDisplay(quickFindCombo)}
         onclick={() => { onOpenSearch(); onCloseMobile(); }}
-        class="w-full px-[7px] h-9 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[12.5px] text-[var(--ink-muted)] flex items-center justify-between transition cursor-pointer"
+        class="find w-full px-[7px] h-9 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[12.5px] text-[var(--ink-muted)] flex items-center justify-between transition cursor-pointer"
       >
         <span class="flex items-center gap-3 truncate">
           <Icon name="search" size={16} />
           <span class="truncate">Quick Find</span>
         </span>
-        {#if quickFindCombo}<kbd>{formatComboDisplay(quickFindCombo)}</kbd>{/if}
+        {#if quickFindCombo && !mobile}<kbd>{formatComboDisplay(quickFindCombo)}</kbd>{/if}
       </button>
     </div>
   {/if}
@@ -1377,7 +1377,7 @@
         ondrop={(e) => reorderTarget(e, topGroup)}>
         {#if !compact}
           <span class="text-[11px] font-medium tracking-[0.01em] text-[var(--ink-muted)]">Channels</span>
-          <div class="flex items-center gap-0.5">
+          <div class="channel-actions flex items-center gap-0.5">
             <button
               type="button"
               onclick={() => {
@@ -1554,7 +1554,7 @@
     {/if}
   </div>
 
-  <div class={compact ? 'rail-tools rail-footer' : 'p-2 border-t border-[var(--border-hairline)] shrink-0 space-y-0.5'}
+  <div class={compact ? 'rail-tools rail-footer' : 'sidebar-footer p-2 border-t border-[var(--border-hairline)] shrink-0 space-y-0.5'}
     hidden={!compact && draggingFiles}>
     {#if compact && selectedChannels.length >= 2 && onMergeChannels}
       <button type="button" data-tip aria-label={`Merge ${selectedChannels.length} channels`}
@@ -1601,7 +1601,7 @@
         <Icon name="settings" size={16} class="text-[var(--ink-muted)]" />
         {#if !compact}<span>Settings</span>{/if}
       </span>
-      {#if settingsCombo && !compact}<kbd>{formatComboDisplay(settingsCombo)}</kbd>{/if}
+      {#if settingsCombo && !compact && !mobile}<kbd>{formatComboDisplay(settingsCombo)}</kbd>{/if}
     </button>
   </div>
 </aside>
@@ -1628,7 +1628,15 @@
 />
 
 <style>
-  aside.mobile { transform: translate3d(0, 0, 0); }
+  aside.mobile {
+    padding: var(--safe-top) 0 var(--safe-bottom) var(--safe-left);
+    transform: translate3d(0, 0, 0);
+  }
+  @media (height < 32rem) {
+    aside.mobile { overflow-y: auto; }
+    aside.mobile [data-workspace-rail] { flex: none; overflow: visible; }
+    aside.mobile .lens { height: 48px; gap: 3px; }
+  }
   aside.mobile[inert] { transform: translate3d(-100%, 0, 0); }
   [data-sidebar-backdrop][inert] { opacity: 0; }
   :is(aside.mobile, [data-sidebar-backdrop])[inert]:not([data-swiping]) {
@@ -2090,6 +2098,13 @@
   @media (hover: none), (width < 48rem) {
     .row-menu, .cat-menu-btn { opacity: 1; pointer-events: auto; }
     aside.mobile .row-menu { height: 44px; min-width: 44px; inset: 0 0 auto auto; }
+    aside.mobile .channel-actions button, aside.mobile .configure {
+      display: grid;
+      place-items: center;
+      width: 44px;
+      height: 44px;
+    }
+    aside.mobile .sidebar-footer button, aside.mobile .find { height: 44px; }
     aside.mobile .destination, aside.mobile .more-channels { height: 44px; }
     aside.mobile:not(.compact) .nav-row .destination { padding-right: 44px; }
     aside:not(.mobile) .destination { padding-right: 28px; }

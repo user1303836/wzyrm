@@ -105,7 +105,7 @@ for (const native of [true, false]) {
             checks: article.querySelectorAll('[data-attachment-select]').length,
             visible: [...article.querySelectorAll('[data-attachment-select]')].filter(b => b.offsetWidth).length,
             grid: margins(grid), link: margins(link),
-            overflow: [document.documentElement, feed, bar, status, grid, link].some(el => el.scrollWidth > el.clientWidth),
+            overflow: [document.documentElement, feed, bar, status, article, grid, link].some(el => el.scrollWidth > el.clientWidth),
             insets: [bar.getBoundingClientRect().top, innerWidth - bar.getBoundingClientRect().right,
               innerHeight - status.getBoundingClientRect().bottom, bar.getBoundingClientRect().left]
           };
@@ -138,6 +138,21 @@ for (const native of [true, false]) {
 async function touch(cdp, type, ...touchPoints) {
   await cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
 }
+
+test('a landscape drawer clears the cutout and keeps channels and Settings reachable', async t => {
+  const { page } = await phone(t, { width: 915, height: 412, reducedMotion: 'reduce', insets: { left: 34, right: 48 } });
+  await page.getByRole('button', { name: 'Open channels' }).tap();
+  const drawer = page.getByRole('dialog', { name: 'Channels' });
+  const channel = await drawer.locator('[data-channel-drop-slug="general"]').boundingBox();
+  assert.ok(channel.x >= 34 && channel.y + channel.height <= 412, JSON.stringify(channel));
+  assert.ok(await drawer.evaluate(node => node.scrollWidth === node.clientWidth));
+  const settings = drawer.getByRole('button', { name: 'Settings', exact: true });
+  await settings.scrollIntoViewIfNeeded();
+  const box = await settings.boundingBox();
+  assert.ok(box.x >= 34 && box.height >= 44 && box.y + box.height <= 412, JSON.stringify(box));
+  await settings.tap();
+  await drawer.waitFor({ state: 'hidden' });
+});
 
 test('a long press and Select enable the touch checkboxes without opening the preview', async t => {
   const { page, card, cdp } = await phone(t);

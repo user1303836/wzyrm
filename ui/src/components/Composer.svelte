@@ -694,6 +694,11 @@
   .composer-row .send:disabled { opacity: 1; color: var(--ink-secondary); background: var(--bg-subtle); }
   .mobile .composer-row { padding: 4px; gap: 4px; }
   .mobile .composer-row textarea { margin-bottom: 6px; font-size: 16px; max-height: min(11rem, 30dvh); }
+  .mobile .composer-face:has(.composer-row textarea:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+    & .composer-row textarea:focus-visible { outline: none !important; }
+  }
   .mobile .composer-row .attach { width: 44px; height: 44px; border-radius: 50%; padding: 0; }
   .mobile .composer-row .send { height: 44px; }
   @media (prefers-reduced-motion: no-preference) {

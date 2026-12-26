@@ -546,7 +546,7 @@ body {
   height: 100dvh;
 }
 
-.app-viewport, [data-wzyrm-part="lightbox"], [data-wzyrm-part="rail"].mobile {
+.app-viewport, [data-wzyrm-part="lightbox"] {
   padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
 }
 

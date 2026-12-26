@@ -861,7 +861,7 @@
     .zoom .fit { width: 34px; }
   }
   @media (max-width: 360px) { .crop-tools .copy .tool-label { display: none; } }
-  @media (pointer: coarse) and (max-width: 680px) {
+  @media (pointer: coarse) and (width < 64rem) {
     .nav { width: 44px; height: 44px; }
     header button { min-height: 44px; min-width: min(44px, 12vw); }
     header .drag { display: none; }
