@@ -235,7 +235,7 @@
 <svelte:document onfullscreenchange={() => fullscreen = document.fullscreenElement === player} />
 
 {#snippet picture()}
-  <button type="button" class="picture" tabindex="-1" aria-label="Toggle video playback" onclick={togglePlay}>
+  <button type="button" class="picture" data-lightbox-slide tabindex="-1" aria-label="Toggle video playback" onclick={togglePlay}>
     <!-- svelte-ignore a11y_media_has_caption -->
     <video bind:this={video} use:exclusiveVideo crossorigin={corsMode} {src} poster={resolveAssetUrl(att.thumb_url) || undefined}
       playsinline autoplay={!initial} loop={loop && !trimming} bind:volume bind:muted

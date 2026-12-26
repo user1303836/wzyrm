@@ -260,6 +260,7 @@
   } from './lib/workspace';
   import ViewSwitcher from './components/ViewSwitcher.svelte';
   import { fitViewport, phoneLayout } from './lib/mobile';
+  import { sidebarSwipe } from './lib/swipe';
   import RightUtilityRail from './components/RightUtilityRail.svelte';
 
   import Icon from './components/Icon.svelte';
@@ -1040,6 +1041,8 @@
   }>();
   const quietMode = $derived(!!quietSession);
   const sidebarCoversWorkspace = $derived(mobileSidebarOpen && !quietMode && narrowSidebar.current);
+  const modalActive = $derived(!!(quickFind || settingsOpen || importModal.open || addDeviceOpen || onboardingOpen ||
+    tabDumpModalOpen || pendingMergeChannels || pendingDeleteChannel || lightboxEntry || readerLink));
   const hiddenDrawer = $derived(!!drawer && quietSession?.drawer === drawer);
   let quietExitAwake = $state(false);
 
@@ -5926,17 +5929,6 @@
       }
     }
 
-    const modalActive =
-      quickFind ||
-      settingsOpen || importModal.open ||
-      addDeviceOpen ||
-      onboardingOpen ||
-      tabDumpModalOpen ||
-      Boolean(pendingMergeChannels) ||
-      Boolean(pendingDeleteChannel) ||
-      Boolean(lightboxEntry) ||
-      Boolean(readerLink);
-
     if (!assigned && !modalActive && browseRef && selectsCollection(e)) {
       e.preventDefault();
       if (!e.repeat) browseRef.selectAll();
@@ -6796,7 +6788,9 @@
         <Icon name="exit-fullscreen" size={14} />Exit Quiet Mode<kbd aria-hidden="true">Esc</kbd>
       </button>
     {/if}
-    <div class="flex-1 min-h-0 flex overflow-hidden">
+    <div class="flex-1 min-h-0 flex overflow-hidden"
+      {@attach narrowSidebar.current && !quietMode && !modalActive && !menuAnchor
+        ? sidebarSwipe(mobileSidebarOpen, open => mobileSidebarOpen = open) : undefined}>
       <Sidebar
         bind:this={sidebarRef}
         {categories}

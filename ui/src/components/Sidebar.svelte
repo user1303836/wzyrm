@@ -1170,10 +1170,12 @@
   {/if}
 {/snippet}
 
-{#if mobileOpen}
+{#if mobile}
   <button
     type="button"
     use:overlayDrag
+    data-sidebar-backdrop
+    inert={!mobileOpen}
     aria-label="Close sidebar"
     onclick={onCloseMobile}
     class="fixed inset-0 bg-[var(--bg-overlay)] z-30"
@@ -1198,7 +1200,7 @@
   class:threaded={hasThreads && !compact}
   style:width={compact ? 'var(--utility-width)' : `${mobile ? sidebarWidth.default : width}px`}
   class={`inset-y-0 left-0 z-40 shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] flex-col select-none ${
-    mobile ? mobileOpen ? 'fixed flex' : 'hidden' : collapsed ? 'hidden' : 'relative flex'
+    mobile ? 'fixed flex' : collapsed ? 'hidden' : 'relative flex'
   }`}
 >
   {#if !mobile}
@@ -1235,7 +1237,7 @@
 
       <button type="button" bind:this={configureButton}
         onclick={() => configuring = true} aria-haspopup="dialog" aria-expanded={configuring}
-        data-tip aria-label="Configure lenses"
+        data-tip={mobile ? undefined : ''} aria-label="Configure lenses"
         class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
         <Icon name="sliders" size={14} />
       </button>
@@ -1616,11 +1618,20 @@
 />
 
 <style>
-  @media (width < 48rem) and (prefers-reduced-motion: no-preference) {
-    aside[role="dialog"] { animation: open-channels 100ms ease-out; }
+  aside.mobile { transform: translate3d(0, 0, 0); }
+  aside.mobile[inert] { transform: translate3d(-100%, 0, 0); }
+  [data-sidebar-backdrop][inert] { opacity: 0; }
+  :is(aside.mobile, [data-sidebar-backdrop])[inert]:not([data-swiping]) {
+    visibility: hidden;
+    pointer-events: none;
   }
-  @keyframes open-channels {
-    from { transform: translateX(-12px); }
+  @media (prefers-reduced-motion: no-preference) {
+    aside.mobile:not([data-swiping]) {
+      transition: transform 145ms cubic-bezier(.2,.8,.2,1), visibility 145ms;
+    }
+    [data-sidebar-backdrop]:not([data-swiping]) {
+      transition: opacity 145ms cubic-bezier(.2,.8,.2,1), visibility 145ms;
+    }
   }
 
   .resize {
@@ -2068,7 +2079,10 @@
   .row-menu:hover { background: var(--bg-canvas); color: var(--ink-primary); }
   @media (hover: none), (width < 48rem) {
     .row-menu, .cat-menu-btn { opacity: 1; pointer-events: auto; }
-    .destination { padding-right: 28px; }
+    aside.mobile .row-menu { height: 44px; min-width: 44px; inset: 0 0 auto auto; }
+    aside.mobile .destination, aside.mobile .more-channels { height: 44px; }
+    aside.mobile:not(.compact) .nav-row .destination { padding-right: 44px; }
+    aside:not(.mobile) .destination { padding-right: 28px; }
     .category-btn { padding-right: 26px; }
   }
   .lens-settings {

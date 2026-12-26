@@ -1,6 +1,8 @@
 // Run with Playwright available to Node and WZYRM_TEST_DAEMON pointing at a freshly built wzyrmd.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -150,4 +152,203 @@ test('a long press and Select enable the touch checkboxes without opening the pr
   await photo.getByRole('button', { name: /^Deselect/ }).tap();
   assert.equal(await card.locator('[data-attachment-select]:visible').count(), 0);
   assert.equal(await page.locator(lightbox).count(), 0);
+});
+
+const rail = '[data-wzyrm-part="rail"]';
+const opened = rail + '[role="dialog"]';
+
+async function drag(cdp, x, y, dx, dy = 0, steps = 6) {
+  await touch(cdp, 'touchStart', { x, y });
+  for (let i = 1; i <= steps; i++) {
+    await touch(cdp, 'touchMove', { x: x + dx * i / steps, y: y + dy * i / steps });
+  }
+}
+
+async function swipe(cdp, ...path) {
+  await drag(cdp, ...path);
+  await touch(cdp, 'touchEnd');
+}
+
+test('channel drawer follows the finger, snaps both ways and supports cancellation', async t => {
+  const { page, cdp, card } = await phone(t);
+  const side = page.locator(rail);
+  const shade = page.locator('[data-sidebar-backdrop]');
+  const photo = await card.locator('.photo').first().boundingBox();
+  const x = photo.x + photo.width / 2;
+  const y = photo.y + photo.height / 2;
+  assert.ok(x > 24);
+  await drag(cdp, x, y, 120, 6);
+  await side.locator('button').first().waitFor();
+  const progress = await side.boundingBox();
+  assert.ok(Math.abs(progress.x + progress.width - 120) < 2, JSON.stringify(progress));
+  assert.ok(Math.abs(await shade.evaluate(el => +getComputedStyle(el).opacity) - 0.5) < 0.02);
+  await touch(cdp, 'touchEnd');
+  await page.locator(opened).waitFor();
+  await page.waitForFunction(rail => document.querySelector(rail).getBoundingClientRect().left === 0, rail);
+  assert.equal(await page.locator(lightbox).count(), 0);
+  assert.ok(await page.locator('.workspace').evaluate(el => el.inert));
+  await swipe(cdp, 205, 285, -154, 8);
+  await side.waitFor({ state: 'hidden' });
+  await drag(cdp, 135, 380, 140);
+  await touch(cdp, 'touchCancel');
+  await side.waitFor({ state: 'hidden' });
+  await drag(cdp, 135, 380, 40);
+  await delay(125);
+  await touch(cdp, 'touchEnd');
+  await side.waitFor({ state: 'hidden' });
+  const timestamp = Date.now() / 1000;
+  for (const [i, type] of ['touchStart', 'touchMove', 'touchMove', 'touchEnd'].entries()) {
+    await cdp.send('Input.dispatchTouchEvent', { type, timestamp: timestamp + i * 0.02,
+      touchPoints: i === 3 ? [] : [{ x: 135 + 34 * i, y: 380 }] });
+  }
+  await page.locator(opened).waitFor();
+  await swipe(cdp, 370, 320, -130);
+  await side.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.workspace').evaluate(el => el.inert), false);
+});
+
+test('vertical movement, code, controls, selections and dialogs retain their gestures', async t => {
+  const { page, cdp } = await phone(t, { native: true, reducedMotion: 'reduce' });
+  const closed = async () => assert.equal(await page.locator(opened).count(), 0);
+  const scroll = page.locator(feed);
+  const initial = await scroll.evaluate(el => el.scrollTop);
+  await scroll.evaluate(el => el.addEventListener('scrollend', () => el.dataset.scrolled = 'true', { once: true }));
+  await drag(cdp, 95, 240, 12, 84);
+  await touch(cdp, 'touchMove', { x: 285, y: 352 });
+  await touch(cdp, 'touchEnd');
+  await page.locator(feed + '[data-scrolled]').waitFor();
+  assert.ok(await scroll.evaluate(el => el.scrollTop) < initial);
+  await closed();
+  const code = page.locator('main pre').first();
+  await code.evaluate(node => { node.scrollIntoView({ block: 'center' }); node.scrollLeft = 250; });
+  const box = await code.boundingBox();
+  assert.equal(await code.evaluate(el => el.scrollLeft), 250);
+  await swipe(cdp, 95, box.y + box.height / 2, 155);
+  await closed();
+  assert.ok(await code.evaluate(el => el.scrollLeft < 250));
+  const input = await page.locator('main textarea').boundingBox();
+  await swipe(cdp, input.x + 5, input.y + 8, 155);
+  await closed();
+  const wave = page.locator('main canvas').first();
+  await wave.scrollIntoViewIfNeeded();
+  const rect = await wave.boundingBox();
+  await swipe(cdp, rect.x + 5, rect.y + rect.height / 2, 135);
+  await closed();
+  await page.evaluate(() => getSelection().selectAllChildren(document.querySelector('main pre')));
+  await swipe(cdp, 90, 242, 140);
+  await closed();
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await page.locator(header + ' [data-view-switch]').tap();
+  await swipe(cdp, 245, 115, 100);
+  await closed();
+  await page.keyboard.press('Escape');
+  await page.locator(header + ' [aria-label="Quick Find"]').tap();
+  await page.locator('[data-wzyrm-part="quick-find"]').waitFor();
+  await swipe(cdp, 75, 380, 180);
+  await closed();
+  await page.keyboard.press('Escape');
+  await page.locator('[data-wzyrm-part="quick-find"]').waitFor({ state: 'hidden' });
+  await code.evaluate(node => { node.scrollIntoView({ block: 'center' }); node.scrollLeft = 0; });
+  await swipe(cdp, 95, box.y + box.height / 2, 165);
+  await page.locator(opened).waitFor();
+  assert.equal(await page.locator(rail).evaluate(el => getComputedStyle(el).transitionDuration), '0s');
+  await swipe(cdp, 194, 265, -145);
+  await page.locator(rail).waitFor({ state: 'hidden' });
+});
+
+async function frame(page, i) {
+  const shot = page.locator(lightbox + ' [data-pane="A"] img[alt="frame-' + i + '.png"]');
+  await shot.waitFor();
+  assert.equal(await page.locator(lightbox).getAttribute('aria-label'), 'frame-' + i + '.png');
+  assert.equal(await page.locator(opened).count(), 0);
+  return shot;
+}
+
+test('Lightbox swipes track the touch, cross posts, resist the ends and never open the drawer', async t => {
+  const { page, cdp, card } = await phone(t, { native: true });
+  await card.locator('.photo').first().tap();
+  await frame(page, 1);
+  const slide = page.locator(lightbox + ' [data-lightbox-slide]');
+  await drag(cdp, 320, 415, -136);
+  assert.ok(Math.abs((await slide.boundingBox()).x + 136) < 2);
+  await touch(cdp, 'touchEnd');
+  await frame(page, 2);
+  await swipe(cdp, 70, 420, 160);
+  await frame(page, 1);
+  await swipe(cdp, 80, 420, 156);
+  await frame(page, 0);
+  await drag(cdp, 80, 420, 190);
+  const x = (await slide.boundingBox()).x;
+  assert.ok(x > 0 && x < 40);
+  await touch(cdp, 'touchEnd');
+  await frame(page, 0);
+  await page.waitForFunction(() => document.querySelector('[data-lightbox-slide]').getBoundingClientRect().x === 0);
+  await page.locator(lightbox).getByRole('button', { name: 'Preview frame-7.png' }).tap();
+  await frame(page, 7);
+  await swipe(cdp, 310, 432, -145);
+  await frame(page, 7);
+  await swipe(cdp, 70, 420, 12, 155);
+  await frame(page, 7);
+  await swipe(cdp, 85, 20, 135);
+  await frame(page, 7);
+  const strip = await page.locator(lightbox + ' .filmstrip').boundingBox();
+  await swipe(cdp, 100, strip.y + strip.height / 2, 140);
+  await frame(page, 7);
+  await page.locator(lightbox + ' .close').tap();
+  await page.locator(lightbox).waitFor({ state: 'hidden' });
+  assert.equal(await page.locator(opened).count(), 0);
+});
+
+test('pinch and zoomed panning retain the current image until Fit', async t => {
+  const { page, cdp, card } = await phone(t, { width: 360, height: 800, reducedMotion: 'reduce' });
+  await card.locator('.photo').first().tap();
+  const image = await frame(page, 1);
+  const origin = await image.boundingBox();
+  await touch(cdp, 'touchStart', { id: 0, x: 135, y: 355 }, { id: 1, x: 225, y: 355 });
+  for (let dx = 10; dx <= 90; dx += 10) {
+    await touch(cdp, 'touchMove', { id: 0, x: 135 - dx, y: 355 }, { id: 1, x: 225 + dx, y: 355 });
+  }
+  await touch(cdp, 'touchEnd');
+  await frame(page, 1);
+  const zoom = await image.boundingBox();
+  assert.ok(zoom.width > 2 * origin.width);
+  await swipe(cdp, 270, 382, -150);
+  await frame(page, 1);
+  assert.ok((await image.boundingBox()).x < zoom.x - 75);
+  await page.locator(lightbox + ' button.fit').tap();
+  await swipe(cdp, 270, 382, -150);
+  await frame(page, 2);
+  assert.equal(await page.locator(lightbox + ' [data-lightbox-slide]').evaluate(el => el.getAnimations().length), 0);
+  await page.locator(lightbox).getByRole('button', { name: 'Zoom in' }).tap();
+  await swipe(cdp, 82, 380, 150);
+  await frame(page, 2);
+});
+
+test('Lightbox video seeks independently of image and video swipes', async t => {
+  const path = join(hub.home, 'coast.webm');
+  try {
+    execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=240x160:r=12:d=5',
+      '-c:v', 'libvpx', path]);
+  } catch (err) {
+    if (err.code === 'ENOENT') return t.skip('Requires ffmpeg');
+    throw err;
+  }
+  await save('The bay', [['coast.webm', 'video/webm', await readFile(path)]]);
+  const { page, cdp } = await phone(t, { native: true });
+  await page.getByRole('button', { name: 'Preview coast.webm' }).tap();
+  const video = page.locator(lightbox + ' video');
+  await video.waitFor();
+  await page.waitForFunction(() => document.querySelector('dialog video')?.duration > 4);
+  await video.evaluate(el => { el.pause(); el.currentTime = 0; });
+  const seek = await page.locator(lightbox).getByRole('slider', { name: 'Seek video' }).boundingBox();
+  await swipe(cdp, seek.x + 12, seek.y + seek.height / 2, seek.width * 0.6);
+  assert.ok(await video.evaluate(el => el.currentTime > 2));
+  assert.equal(await page.locator(opened).count(), 0);
+  const box = await video.boundingBox();
+  await swipe(cdp, box.x + 45, box.y + box.height / 2, 142);
+  await frame(page, 7);
+  await swipe(cdp, 295, 420, -155);
+  await video.waitFor();
+  assert.equal(await page.locator(lightbox).getAttribute('aria-label'), 'coast.webm');
+  assert.equal(await page.locator(opened).count(), 0);
 });

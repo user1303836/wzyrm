@@ -1,7 +1,8 @@
 <script lang="ts">
   import { showDialog } from '../lib/focus';
   import { dismissLayer } from '../lib/layerStack';
-  import { onMount, untrack, type Snippet } from 'svelte';
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
+  import { horizontalSwipe, swipeCommits } from '../lib/swipe';
   import type { Attachment, Item, MatchContext } from '../lib/types';
   import { highlightPassage } from '../lib/quickFind';
   import { formatBytes } from '../lib/format';
@@ -96,6 +97,7 @@
   });
   let trimming = $state(untrack(() => initial?.derived_kind === 'video_clip'));
   let pressedBackdrop = false;
+  let slideMotion: Animation | undefined;
   let disposed = false;
   let viewer = $state<ReturnType<typeof LightboxCompare>>();
   let view = $state.raw<View>(null);
@@ -144,6 +146,7 @@
     window.addEventListener('copy', onCopy, true);
     return () => {
       disposed = true;
+      slideMotion?.cancel();
       clearTimeout(timer);
       clearTimeout(copyTimer);
       window.removeEventListener('keydown', keydown, true);
@@ -266,6 +269,44 @@
   function step(delta: number) {
     const next = sequence[position + delta];
     if (next && position >= 0) choose(next, false);
+  }
+
+  function swipeStage(stage: HTMLElement) {
+    const canSwipe = () => multiple && browsing && !view && !picking && !entry.peek && !secondary &&
+      !busy && !document.fullscreenElement && (isImage || att.kind === 'video');
+    return horizontalSwipe(stage, target => {
+      if (!canSwipe() || target.closest('button:not([data-lightbox-slide]), a, input, [role="slider"], audio, video[controls]')) return;
+      const slide = stage.querySelector<HTMLElement>('[data-lightbox-slide]');
+      if (!slide) return;
+      const id = att.id;
+      const width = stage.clientWidth;
+      let offset = 0;
+      return {
+        accepts: () => canSwipe() && att.id === id,
+        move(dx) {
+          slideMotion?.cancel();
+          const direction = -Math.sign(dx);
+          offset = sequence[position + direction] ? dx : Math.sign(dx) * Math.min(36, Math.abs(dx) * 0.18);
+          slide.style.transform = `translate3d(${offset}px, 0, 0)`;
+        },
+        async finish(dx, velocity) {
+          slide.style.removeProperty('transform');
+          if (disposed || !slide.isConnected || id !== att.id || !canSwipe()) return;
+          const direction = -Math.sign(dx);
+          const next = sequence[position + direction];
+          if (next && swipeCommits(dx, velocity, Math.min(width * 0.22, 110))) {
+            step(direction);
+            offset = direction * Math.min(width * 0.25, 88);
+            await tick();
+            if (disposed || att.id !== next.att.id) return;
+          }
+          if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+          slideMotion = dialog.querySelector('[data-lightbox-slide]')?.animate(
+            [{ transform: `translate3d(${offset}px, 0, 0)` }, { transform: 'translate3d(0, 0, 0)' }],
+            { duration: 140, easing: 'cubic-bezier(.2,.8,.2,1)' });
+        }
+      };
+    });
   }
 
   function toggleCrop() {
@@ -466,7 +507,7 @@
 {/snippet}
 
 {#snippet stage(content: Snippet)}
-  <div class="stage" class:movie={att.kind === 'video'} data-lightbox-backdrop={!isImage || undefined} role="presentation"
+  <div class="stage" {@attach swipeStage} class:movie={att.kind === 'video'} data-lightbox-backdrop={!isImage || undefined} role="presentation"
     onpointerdown={(e) => pressedBackdrop = e.isPrimary && e.target === e.currentTarget}
     onclick={(e) => {
       if (pressedBackdrop && e.target === e.currentTarget && browsing && !picking && !document.fullscreenElement) onClose();
@@ -740,7 +781,7 @@
   .drag:active { cursor: grabbing; }
   .flick { touch-action: none; }
   .body, .stage { flex: 1; min-height: 0; min-width: 0; display: flex; }
-  .stage { align-items: center; justify-content: center; position: relative; }
+  .stage { align-items: center; justify-content: center; position: relative; overflow: clip; }
   .movie { container-type: size; padding: 16px; }
   :global(:fullscreen) .movie .nav { display: none; }
   .nav, .offline, .notice, .document { color: var(--ink-primary); background: var(--bg-elevated); }
@@ -820,4 +861,10 @@
     .zoom .fit { width: 34px; }
   }
   @media (max-width: 360px) { .crop-tools .copy .tool-label { display: none; } }
+  @media (pointer: coarse) and (max-width: 680px) {
+    .nav { width: 44px; height: 44px; }
+    header button { min-height: 44px; min-width: min(44px, 12vw); }
+    header .drag { display: none; }
+  }
+  @media (pointer: coarse) and (max-width: 450px) { header strong { margin-right: 44px; } }
 </style>

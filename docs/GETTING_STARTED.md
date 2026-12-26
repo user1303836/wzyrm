@@ -129,6 +129,12 @@ Keep the library computer awake and online. **Keep running in background** lets 
 
 ---
 
+### Browse on a phone
+
+Swipe right across a channel to open the sidebar. Swipe left on the sidebar or its backdrop to close it. You can start in the middle of the feed, clear of the phone’s Back gesture. Use the view button beside Search to switch layouts.
+
+To pick photos, touch and hold one and choose **Select**. Tap the checkboxes to add or remove files. **More** → **Select files** picks a whole group.
+
 ### Send something between devices
 
 For later saves, use the arrival above the status strip to drag, copy, keep on the Shelf or **Show** the post. A dot on **Devices** in the sidebar signals a new save from another device. Choose **Devices** to open **From devices**, or open Quick Find with an empty search.
@@ -214,6 +220,7 @@ Desktop copy puts image pixels or a file on the clipboard. Linux uses `wl-copy` 
 - **Custom Shortcuts:** Press `?` or open **Settings -> Hotkeys** (`Cmd/Ctrl+,`) to rebind any shortcut.
 
 ### Lightbox shortcuts
+- On a phone, swipe left across a photo or video for the next file and right for the previous one. Pinch to zoom an image, then drag to pan. Tap **Fit** to resume browsing.
 - Use `←` and `→` to browse and `X` to pick files. Your selection is ready to tag, drag or keep on the Shelf when you close the preview. Toggle the filmstrip with `F`.
 - Double-click to switch between Fit and actual size (200% for small images). Pinch or use `+` and `-` to zoom. Drag or scroll to pan. Press `1` for 100% or `0` for Fit.
 - Choose **Compare** or Shift-click a thumbnail. Pick another thumbnail to change B, press `S` to swap, or hold `\` to see B over A. Zoom and pan follow either image. Opening one of two selected images starts in Compare.

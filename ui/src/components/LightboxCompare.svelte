@@ -87,6 +87,7 @@
   function gestures(node: HTMLElement, media: PreviewMedia) {
     const stop = media.start();
     let gesture: { scale: number; anchor: Point; view: View } | undefined;
+    let fingers: typeof gesture;
     let wheelZoomUntil = 0;
 
     function wheel(e: WheelEvent) {
@@ -106,6 +107,7 @@
 
     function pinch(event: Event) {
       const e = event as MouseEvent & { scale: number };
+      if (fingers) return;
       if (e.type === 'gesturestart') {
         if (!media.image || adjusting || drag) return;
         const point = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : cursor?.point;
@@ -123,9 +125,31 @@
       }
     }
 
-    const reset = () => gesture = undefined;
+    function touch(e: TouchEvent) {
+      if (e.touches.length !== 2 || !media.image || adjusting || cropping || picking) {
+        fingers = undefined;
+        return;
+      }
+      const [a, b] = e.touches;
+      if (e.cancelable) e.preventDefault();
+      const scale = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      const point = anchor(node, { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 });
+      if (e.type === 'touchstart') {
+        pressedBlank = false;
+        drag = animated = gesture = undefined;
+        fingers = { scale, anchor: point, view };
+      } else if (fingers) {
+        const frame = frameFor(media);
+        const zoom = pinchZoom(frame, fingers.view, scale / fingers.scale, fingers.anchor);
+        view = panBy(frame, zoom, { x: point.x - fingers.anchor.x, y: point.y - fingers.anchor.y });
+      }
+    }
+
+    const reset = () => gesture = fingers = undefined;
+    const touches = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const;
     const events = ['gesturestart', 'gesturechange', 'gestureend'];
     node.addEventListener('wheel', wheel, { passive: false });
+    for (const type of touches) node.addEventListener(type, touch, { passive: false });
     for (const type of events) window.addEventListener(type, pinch, { capture: true, passive: false });
     window.addEventListener('blur', reset);
     return { destroy() {
@@ -134,6 +158,7 @@
       if (cursor?.media === media) cursor = undefined;
       if (animated === media) animated = undefined;
       node.removeEventListener('wheel', wheel);
+      for (const type of touches) node.removeEventListener(type, touch);
       for (const type of events) window.removeEventListener(type, pinch, true);
       window.removeEventListener('blur', reset);
     } };
@@ -241,7 +266,7 @@
   {/each}
 {/snippet}
 
-<div class="panes" class:compare={secondary} class:smooth={animated === primary && !cropping && !inspecting} class:zoomed={view} class:dragging={drag}
+<div class="panes" data-lightbox-slide class:compare={secondary} class:smooth={animated === primary && !cropping && !inspecting} class:zoomed={view} class:dragging={drag}
   class:inspecting data-backdrop={backdrop}>
   {#each panes as media, i (media)}
     {@const transform = transformFor(frameFor(media), view)}
