@@ -49,21 +49,28 @@
   });
 
   function showPalette() {
-    if (!pointer || anchor) return;
+    if (modalOrNestedPanelActive() || !pointer || anchor) return;
     // Keep the dock still once opened so its rows can be reached.
     anchor = pointer;
     rowIds = paletteChannels(channels, libraryId).map(ch => ch.id);
   }
 
-  function nestedPanelActive(): boolean {
-    return typeof document !== 'undefined' && Boolean(document.querySelector('[data-qf-nested-panel]'));
+  function modalOrNestedPanelActive(): boolean {
+    return (
+      typeof document !== 'undefined' &&
+      Boolean(
+        document.querySelector('[data-qf-nested-panel]') ||
+          document.querySelector('[role="dialog"][aria-modal="true"], dialog[open], [data-wzyrm-kind="discord-import"]')
+      )
+    );
   }
 
   function over(e: DragEvent) {
     const data = e.dataTransfer;
     if (!data) return;
-    if (nestedPanelActive() || shouldIgnoreFileDrop(e)) {
-      if (!e.defaultPrevented) {
+    if (modalOrNestedPanelActive() || shouldIgnoreFileDrop(e)) {
+      const target = e.target instanceof Element ? e.target : null;
+      if (!e.defaultPrevented && !target?.closest('[data-wzyrm-dropzone]')) {
         e.preventDefault();
         data.dropEffect = 'none';
       }
@@ -91,8 +98,10 @@
     const target = e.target instanceof Element ? e.target : null;
     const id = anchor && e.altKey && target?.closest<HTMLElement>('[data-palette-id]')?.dataset.paletteId;
     reset();
-    if (nestedPanelActive()) {
-      e.preventDefault();
+    if (modalOrNestedPanelActive()) {
+      if (!e.defaultPrevented && !target?.closest('[data-wzyrm-dropzone]')) {
+        e.preventDefault();
+      }
       return;
     }
     if (e.defaultPrevented) return;

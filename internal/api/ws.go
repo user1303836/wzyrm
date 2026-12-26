@@ -191,8 +191,11 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	send := func(ev model.Event) (bool, error) {
-		if ev.Type == "backup.updated" && !db.TokenHasScope(auth.Scopes, "*") {
-			return false, nil
+		switch ev.Type {
+		case "backup.updated", "import.progress", "import.batch_committed", "import.rolled_back":
+			if !db.TokenHasScope(auth.Scopes, "*") {
+				return false, nil
+			}
 		}
 		expanded := expandMergedChannel(ev)
 		wctx, cancel := context.WithTimeout(ctx, 10*time.Second)

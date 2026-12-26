@@ -110,6 +110,8 @@ dispatch:
 		err = cmdTheme(ctx, client, rest, jsonOut)
 	case "export":
 		err = cmdExport(ctx, client, rest)
+	case "import":
+		err = cmdImport(ctx, client, rest, jsonOut)
 	case "mcp":
 		err = runMCPServer(ctx, client)
 	case "version", "--version", "-version", "-V":
@@ -162,6 +164,7 @@ Commands:
   token <ls|create|revoke>            Manage scoped API tokens (for agents/Hermes/plugins)
   theme <ls|get|validate|install|apply|reset|rm>  Manage and validate custom CSS themes
   export <out-dir> [--channel slug]   Export channels to Obsidian-friendly Markdown + files
+  import <discord|ls|status|pause|resume|cancel|rollback>  Import from Discord archives or API
   mcp                                 Run stdio MCP server for external agents
   version                             Print CLI version
 `)

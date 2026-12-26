@@ -99,7 +99,10 @@
     | 'qr-code'
     | 'shield'
     | 'laptop'
-    | 'merge';
+    | 'merge'
+    | 'user'
+    | 'users'
+    | 'rotate-ccw';
 
   const minusPath = 'M5 12h14';
 
@@ -503,5 +506,16 @@
     <path d="m8 6 4-4 4 4" />
     <path d="M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22" />
     <path d="m20 22-5-5" />
+  {:else if name === 'user'}
+    <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+    <circle cx="12" cy="7" r="4" />
+  {:else if name === 'users'}
+    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+    <circle cx="9" cy="7" r="4" />
+    <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+  {:else if name === 'rotate-ccw'}
+    <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+    <path d="M3 3v5h5" />
   {/if}
 </svg>

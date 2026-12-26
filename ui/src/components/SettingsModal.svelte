@@ -87,6 +87,8 @@
   import GlobalShortcutEditor from './GlobalShortcutEditor.svelte';
   import StoragePanel from './StoragePanel.svelte';
   import BackupsPanel from './BackupsPanel.svelte';
+  import ImportPanel from './import/ImportPanel.svelte';
+  import type { ImportBatch } from '../lib/discordImport';
   import UpdateDetails from './UpdateDetails.svelte';
   import ThemePreview from './ThemePreview.svelte';
   import type { UpdateController } from '../lib/updates';
@@ -98,6 +100,7 @@
     | 'devices'
     | 'storage'
     | 'backups'
+    | 'import'
     | 'connection'
     | 'hotkeys'
     | 'tokens';
@@ -139,10 +142,15 @@
     migration = null,
     liveBackupStatus = null,
     liveHandoff = null,
+    activeImport = null,
     offlineCachedBlobs = 0,
     offlineCachedBytes = 0,
     storageInitialAction = 'none',
     onClose,
+    onStartDiscordImport,
+    onOpenImportBatch,
+    onJumpChannel,
+    onImportBatchUpdated,
     onChangeTheme,
     onChangeUiZoom,
     onRefreshThemes,
@@ -200,10 +208,15 @@
     migration?: StorageMigrationState | null;
     liveBackupStatus?: BackupStatus | null;
     liveHandoff?: HandoffState | null;
+    activeImport?: ImportBatch | null;
     offlineCachedBlobs?: number;
     offlineCachedBytes?: number;
     storageInitialAction?: 'none' | 'restore';
     onClose: () => void;
+    onStartDiscordImport?: () => void;
+    onOpenImportBatch?: (batch: ImportBatch) => void;
+    onJumpChannel?: (slug: string) => void;
+    onImportBatchUpdated?: (batch: ImportBatch | null) => void;
     onChangeTheme: (
       mode: ThemeMode,
       opts?: { metaOverride?: CustomThemeMeta; cssOverride?: string }
@@ -362,6 +375,7 @@
     { id: 'devices', label: 'Devices', icon: 'smartphone' },
     { id: 'storage', label: 'Storage', icon: 'hard-drive' },
     { id: 'backups', label: 'Backups', icon: 'shield' },
+    { id: 'import', label: 'Import', icon: 'download' },
     { id: 'hotkeys', label: 'Hotkeys', icon: 'keyboard' },
     { id: 'tokens', label: 'Tokens & Shares', icon: 'key' }
   ];
@@ -1095,7 +1109,7 @@
       data-wzyrm-kind="settings"
       tabindex="-1"
       use:focusPanel
-      class="relative z-10 w-full max-w-[738px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[86vh] animate-item-in"
+      class="relative z-10 w-full max-w-[796px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[86vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
       <div data-tauri-drag-region class="h-12 px-4 pt-px border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
@@ -1122,7 +1136,7 @@
               recordingAction = null;
               pendingConflict = null;
             }}
-            class={`px-2.5 text-[12.5px] flex items-center gap-1.5 border-y-2 border-t-transparent transition whitespace-nowrap cursor-pointer shrink-0 ${
+            class={`px-2 text-[12.5px] flex items-center gap-1.5 border-y-2 border-t-transparent transition whitespace-nowrap cursor-pointer shrink-0 ${
               activeTab === tab.id
                 ? 'border-b-[var(--ink-primary)] text-[var(--ink-primary)] font-medium'
                 : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
@@ -2220,6 +2234,24 @@
             {onClose}
             initialAction={storageInitialAction}
             {onLibraryRestored}
+            {onToast}
+          />
+        {:else if activeTab === 'import'}
+          <ImportPanel
+            {activeImport}
+            onStartDiscordImport={() => {
+              onClose();
+              onStartDiscordImport?.();
+            }}
+            onOpenBatch={(batch) => {
+              onClose();
+              onOpenImportBatch?.(batch);
+            }}
+            onJumpChannel={(slug) => {
+              onClose();
+              onJumpChannel?.(slug);
+            }}
+            onBatchUpdated={onImportBatchUpdated}
             {onToast}
           />
         {:else if activeTab === 'hotkeys'}

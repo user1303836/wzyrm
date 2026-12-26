@@ -61,7 +61,7 @@ func TestShareMigrationV7ToV8(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if version, _, err := d.GetMeta(ctx, "schema_version"); err != nil || version != "8" {
+		if version, _, err := d.GetMeta(ctx, "schema_version"); err != nil || version != "9" {
 			t.Fatal(version, err)
 		}
 		for _, tc := range []struct {

@@ -160,6 +160,8 @@ Run these from a source checkout after `make build`, with your hub running. For 
 ./bin/wzyrm --json ls visual --thread Website-redesign --paths
 ./bin/wzyrm watch --channel general
 ./bin/wzyrm export ./obsidian-export
+./bin/wzyrm import discord --file ./discord-export.json --dry-run
+./bin/wzyrm import ls
 ./bin/wzyrm mcp
 ```
 
@@ -169,6 +171,7 @@ Run these from a source checkout after `make build`, with your hub running. For 
 - `watch` streams new events. Pass `--since 0` to replay all retained events or `--since N` to resume after sequence N.
 - `post --file` verifies chunk offsets and the final SHA-256 checksum. If the file changes during upload, save it and retry.
 - `get <item-id> --download <dir>` keeps existing files and adds a suffix to duplicate names. `export` lists unavailable attachments in the Markdown, continues, then exits with an error if any downloads failed. Use regular directories and files inside the export folder. The CLI refuses symbolic links there.
+- `import discord` imports from `--file` (uploaded in chunks), `--local-path` (zero-copy on the local hub, with optional `--media-dir`), a private Bot token (`--bot-token-env` or `--bot-token-stdin`), or a temporary user token (`--user-token-env` or `--user-token-stdin`), plus optional `--refresh-bot-token-env` / `--refresh-bot-token-stdin` for expired archive CDN links, `--dry-run`, and `--json`. Passing tokens directly as command-line arguments is rejected. Manage batches with `wzyrm import ls|status|pause|resume|cancel|rollback`.
 
 ---
 
@@ -241,7 +244,7 @@ Open **Settings -> General** to choose between 5 built-in WCAG-AA themes (`Light
 
 ---
 
-## 5. Tab Dump, Auto-Routing, Watched Folders & 24h Share Links
+## 5. Tab Dump, Discord Import, Auto-Routing, Watched Folders & 24h Share Links
 
 ### Tab Dump (Browser Extension & macOS Desktop)
 Clear a cluttered browser window in one move without losing tabs:
@@ -265,6 +268,17 @@ tags = ["screenshot"]
 mode = "cow"           # "cow" (zero-copy APFS/Linux clone) or "linked" (external drive)
 interval_seconds = 5
 ```
+
+### Import from Discord
+Bring existing channels, threads, links, and media from Discord into your library optionally under **Settings → Import**. All three modes are ready out of the box—no extra flags or environment variables needed:
+
+- **Connect Your Server** *(Recommended)*: connect your own private Discord bot using the official Discord API (zero account risk). wzyrm verifies **Message Content Intent**, generates a server invite link (plus an optional private-thread invite), and supports fast search filters or an exhaustive channel scan. Discord bots cannot read personal Direct Messages.
+- **Import Archive File** *(Offline)*: drop a `.json` or `.zip` export, pick an export folder with media, or point directly at a local file/folder on the hub computer without making an upload copy. Supports **DiscordChatExporter** JSON (with optional `--media` folders), **Discrub** JSON/ZIP, **Discord Official Data Package** ZIP, and **`second-skin`** JSON (`full-list`, `full-map`, `list`, `map`), including DMs. If an archive contains expired Discord attachment links (`?ex=`), you can optionally attach a Bot token to refresh server attachments.
+- **Direct Account Session** *(Caution)*: pull live DMs, group chats, or servers you don’t administer with a temporary account token. Discord does not officially support using a personal account token this way and automating your account carries a suspension risk; wzyrm paces requests conservatively and keeps the token in memory only.
+
+The five-step flow lets you pick **Source** → **Channels** (choose **Mirror structure**, **One channel**, or **Custom** destination, plus **What to include**—original timestamps, threads, local attachments, author names you can uncheck for clean solo-server cards, reply context, duplicate skipping, exhaustive scan, and opt-in link archiving, `yt-dlp`, routing rules, or a batch tag under **More options**) → **Filters** (date range, content types, authors, mentions, excluding bots, keywords, domains) → **Preview** (lazy-paginated matches with an inline inspector, `/` filter, and `Space` / `x` or `Shift`-range checkboxes to curate individual messages before importing) → **Import** (live progress with **Pause**, **Resume**, **Cancel**, and **Run in background**, tracked by a quiet pill in the bottom status strip).
+
+Live tokens stay strictly in hub memory—never saved to SQLite, `config.toml`, or encrypted backups—so resuming an API import after a hub restart or idle timeout simply asks you to reconnect the token. Every finished, partial, cancelled, failed, or paused batch with imported items has a one-click **Undo** in **Settings → Import** that removes its imported items, attachments, and any empty channels or threads it created while leaving channels that contain other posts intact.
 
 ### Expiring 24h Read-Only Share Links
 Choose **Share** on a post, selected files or the Shelf. Check who can open the link, when it expires and what the recipient will see. Keep the computer or server with your library online. If only this computer can open links, copy or export the selection, or choose **Add a device** to set up Wi-Fi or Tailscale.

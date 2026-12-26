@@ -46,6 +46,7 @@ No account, no telemetry. By default your files live in `~/.wzyrm/blobs/` and yo
 - Open **Saved around this time** on a photo to find the track you saved five minutes later, even if it’s in another channel.
 - **Shelf** holds files from different channels. Select a bunch in Grid, add them with `Shift+S`, then drag the whole set into a thread or another desktop app.
 - Built in image/video/audio editors. Akai S950/S1000 style timestretching is implemented in the audio editor for some reason
+- **Import from Discord** under **Settings → Import** brings in channels, threads, links, and media from offline exports (DiscordChatExporter, Discrub, Discord Data Package, `second-skin`), your own private Discord bot, or a temporary direct account session—with filters, preview curation, and one-click undo. [How Discord import works](./docs/GETTING_STARTED.md#import-from-discord)
 - the z is silent
 
 ## One library across devices

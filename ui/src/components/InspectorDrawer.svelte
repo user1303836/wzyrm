@@ -31,6 +31,8 @@
   import RenameAttachment from './RenameAttachment.svelte';
   import TagLabel from './TagLabel.svelte';
   import { postActionLabels } from '../lib/actionLabels';
+  import { getImportMeta } from '../lib/discordImport';
+  import { safeExternalLink } from '../lib/externalLink';
 
   let {
     item,
@@ -331,8 +333,25 @@
   const sampleRateVal = $derived(effectiveMeta.sample_rate || effectiveAtt?.sample_rate || 0);
   const bitDepthVal = $derived(effectiveMeta.bit_depth || effectiveAtt?.bit_depth || 0);
   const channelsVal = $derived(effectiveMeta.channels || effectiveAtt?.audio_channels || 0);
+  const importMeta = $derived(getImportMeta(item));
+  const importSourceLabel = $derived.by(() => {
+    if (!importMeta) return '';
+    const parts: string[] = [];
+    if (importMeta.guild_name) parts.push(importMeta.guild_name);
+    if (importMeta.channel_name) parts.push(`#${importMeta.channel_name}`);
+    if (importMeta.thread_name) parts.push(importMeta.thread_name);
+    if (parts.length) return `Discord · ${parts.join(' / ')}`;
+    return importMeta.provider === 'discord' ? 'Discord' : importMeta.provider || 'Import';
+  });
+  const importJumpUrl = $derived.by(() => {
+    const raw = (importMeta?.jump_url || importMeta?.original_url || '').trim();
+    return raw && safeExternalLink(raw) ? raw : '';
+  });
+  const importReactions = $derived(
+    (importMeta?.reactions ?? []).filter((r) => Boolean(r && (r.emoji || r.name) && r.count > 0))
+  );
   const hasSourceSection = $derived(
-    Boolean(credits.length || firstLink || item?.source_device || (item && item.author_kind !== 'user'))
+    Boolean(credits.length || firstLink || item?.source_device || importMeta || (item && item.author_kind !== 'user'))
   );
   const hubPin = $derived(effectiveAtt && item ? getHubPin(item, effectiveAtt) : null);
   const tauriActive = $derived(isTauri());
@@ -784,7 +803,7 @@
                   {firstLink.title || firstLink.site_name}
                 </span>
               </div>
-            {:else if item.author_kind !== 'user' && item.author_name}
+            {:else if !importMeta && item.author_kind !== 'user' && item.author_name}
               <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
                 <span class="text-[var(--ink-muted)] shrink-0">Author</span>
                 <span class="font-mono-meta text-[var(--ink-primary)] truncate">{item.author_name}</span>
@@ -809,6 +828,56 @@
                   {firstLink.domain}
                 </a>
               </div>
+            {/if}
+
+            {#if importMeta}
+              {#if item.author_name && !credits.length}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Author</span>
+                  <span class="min-w-0 text-right text-[var(--ink-primary)] truncate">
+                    {item.author_name}{#if importMeta.author_username && importMeta.author_username !== item.author_name}<span class="ml-1 font-mono-meta text-[10.5px] text-[var(--ink-muted)]">@{importMeta.author_username}</span>{/if}{#if item.author_kind !== 'user'}<span class="ml-1 px-1 py-px rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[9.5px] uppercase text-[var(--ink-muted)]">bot</span>{/if}
+                  </span>
+                </div>
+              {/if}
+              <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                <span class="text-[var(--ink-muted)] shrink-0">Imported from</span>
+                <span class="min-w-0 text-right text-[var(--ink-primary)] truncate" title={importSourceLabel}>
+                  {importSourceLabel}
+                </span>
+              </div>
+              {#if importJumpUrl}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Original</span>
+                  <a
+                    href={importJumpUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onclick={(e) => {
+                      if (isTauri()) {
+                        e.preventDefault();
+                        openExternalUrl(importJumpUrl).catch(() => {});
+                      }
+                    }}
+                    class="inline-flex items-center gap-1 font-mono-meta text-[11px] text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline shrink-0"
+                  >
+                    <span>Open in Discord</span>
+                    <Icon name="external-link" size={11} />
+                  </a>
+                </div>
+              {/if}
+              {#if importReactions.length > 0}
+                <div class="px-2.5 py-2 space-y-1">
+                  <span class="text-[var(--ink-muted)]">Reactions</span>
+                  <div class="flex flex-wrap gap-1">
+                    {#each importReactions as reaction, idx (`${reaction.emoji || reaction.name}-${idx}`)}
+                      <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11px] text-[var(--ink-primary)]">
+                        <span>{reaction.emoji || reaction.name}</span>
+                        <span class="font-mono-meta text-[10.5px] text-[var(--ink-secondary)] tabular-nums">{reaction.count}</span>
+                      </span>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
             {/if}
 
             {#if item.source_device}

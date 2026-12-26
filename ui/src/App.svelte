@@ -302,6 +302,7 @@
   import BackupReminder from './components/BackupReminder.svelte';
   import { setMediaPlatforms } from './lib/mediaPlatforms';
   import type { SettingsTab } from './components/SettingsModal.svelte';
+  import { applyImportWSEvent, collectRolledBackItemIds, fetchActiveImportBatch, mergeActiveImportBatch, type ImportBatch } from './lib/discordImport';
   import StatusStrip from './components/StatusStrip.svelte';
   import SelectionBar from './components/SelectionBar.svelte';
 
@@ -523,6 +524,8 @@
   let quickFindRef = $state<{ snapshot: () => QuickFindState }>();
   let settingsOpen = $state(false);
   let settingsTab = $state<SettingsTab>('general');
+  let activeImport = $state<ImportBatch | null>(null);
+  let importModal = $state<{ open: boolean; batch: ImportBatch | null }>({ open: false, batch: null });
   let updatesRequest = $state(0);
   const updates = createUpdates(inTauri ? nativeUpdater : undefined);
   const hubVersion = $derived(statusInfo?.hub?.version || serverInfo?.version);
@@ -3311,10 +3314,12 @@
     feedError = null;
     const boot = await refreshBootstrap(undefined, CONNECT_RETRY_DELAYS_MS);
     if (boot) {
+      const rev = connectionRevision;
       await Promise.all([
         refreshStatus(true),
         refreshOfflinePins(),
         refreshStorageMigration(),
+        fetchActiveImportBatch().then((b) => { if (rev === connectionRevision) activeImport = b; }),
         loadFeed(activeNav, { retryDelays: CONNECT_RETRY_DELAYS_MS })
       ]);
       reconnectSocket();
@@ -3546,12 +3551,14 @@
   }
 
   async function refreshMissingBootstrapData(boot: BootstrapResponse) {
+    const rev = connectionRevision;
     await Promise.all([
       boot.status ? null : refreshStatus(),
       boot.prefs ? null : refreshPrefs(),
       boot.custom_themes && !boot.custom_themes_error ? null : refreshCustomThemesList(),
       refreshOfflinePins(),
       refreshStorageMigration(),
+      fetchActiveImportBatch().then((b) => { if (rev === connectionRevision) activeImport = b; }),
       refreshLibraryHandoff()
     ]);
   }
@@ -5305,6 +5312,25 @@
       return;
     }
 
+    function handleImportRolledBack(batch: ImportBatch) {
+      const candidates = [
+        ...items, ...pinnedItems, ...threadReplies, ...selectedPosts,
+        activeReplyParent, inspectedItem, lightboxEntry?.item, firstDrop,
+        ...shelfSources($shelf).map((e) => e.item)
+      ];
+      for (const id of collectRolledBackItemIds(batch, candidates)) handleItemRemoved(id);
+      for (const thread_id of batch.rollback?.removed_thread_ids ?? []) handleContainerRemoved({ type: 'thread.deleted', thread_id });
+      for (const channel_id of batch.rollback?.removed_channel_ids ?? []) handleContainerRemoved({ type: 'channel.deleted', channel_id });
+      scheduleTrashRefresh();
+    }
+
+    if (applyImportWSEvent(ev, {
+      onBatch: (b) => { activeImport = mergeActiveImportBatch(activeImport, b); },
+      onRolledBack: handleImportRolledBack,
+      onRefresh: () => { invalidateFeeds(); scheduleSemanticRefresh(); void refreshBootstrap().then(() => loadFeed(activeNav)); },
+      onToast: showToast
+    })) return;
+
     if (ev.type === 'library.handoff') {
       const next = (ev.payload ?? null) as HandoffState | null;
       const prevPhase = liveHandoff?.phase;
@@ -5834,6 +5860,7 @@
       addDeviceOpen && (() => addDeviceOpen = false),
       onboardingOpen && (() => { onboardingOpen = autoOpenedOnboarding = false; }),
       settingsOpen && (() => { settingsOpen = false; storageInitialAction = 'none'; }),
+      importModal.open && (() => { importModal = { open: false, batch: null }; }),
       (quickFind || lightboxEntry || readerLink) && goBack,
       !quietMode && mobileSidebarOpen && (() => mobileSidebarOpen = false),
       !quietMode && threadForm && (() => { threadForm = undefined; }),
@@ -5891,7 +5918,7 @@
 
     const modalActive =
       quickFind ||
-      settingsOpen ||
+      settingsOpen || importModal.open ||
       addDeviceOpen ||
       onboardingOpen ||
       tabDumpModalOpen ||
@@ -6186,6 +6213,7 @@
     wsConnected = false;
     const attempt = ++connectionAttempt;
     connectionRevision++;
+    activeImport = null; importModal = { open: false, batch: null };
     themeController.onConnectionChanged();
     renameTarget = null;
     freshDeviceSaves = [];
@@ -6230,7 +6258,7 @@
     if (sidebarCoversWorkspace || auxiliaryWindow || isPairRoute || document.querySelector('dialog[open], [data-wzyrm-context-menu], [data-date-filter-popover], [data-outbox-popover]')) return;
     if (
       quickFind ||
-      settingsOpen ||
+      settingsOpen || importModal.open ||
       onboardingOpen ||
       addDeviceOpen ||
       pendingMergeChannels ||
@@ -7554,8 +7582,8 @@
             role="status"
             data-wzyrm-part="action-toast"
             bind:clientHeight={toastHeight}
-            style:bottom={`calc(${composeHeight + shelfHeight + (actionsHeight ? actionsHeight + 16 : 0) + 38}px + env(safe-area-inset-bottom))`}
-            class="fixed right-4 max-w-[calc(100vw-2rem)] z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in"
+            style:bottom={importModal.open ? 'calc(10px + env(safe-area-inset-bottom))' : `calc(${composeHeight + shelfHeight + (actionsHeight ? actionsHeight + 16 : 0) + 38}px + env(safe-area-inset-bottom))`}
+            class={`fixed right-4 max-w-[calc(100vw-2rem)] ${importModal.open ? 'z-[60]' : 'z-50'} px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in`}
             style="box-shadow: var(--shadow-popover);"
           >
             <span class={toast.wrap ? 'min-w-0 max-w-md [overflow-wrap:anywhere]' : 'truncate max-w-[min(55vw,28rem)]'}>{toast.msg}</span>
@@ -7731,38 +7759,17 @@
         bottomSpace={composeHeight + shelfHeight + (newItemCount && !latestAtTop ? 36 : 0) + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
     {/key}
     <StatusStrip
-      appVersion={desktopVersion}
-      {hubNotice}
-      updateVersion={$updates.reminder}
-      updating={!!$updates.progress}
-      onOpenUpdates={() => openUpdates()}
-      onOpenHubNotice={() => { openSettings('general'); updatesRequest++; }}
-      {wsConnected}
-      {isOffline}
-      {offlineDrops}
-      {channels}
-      retryingOutbox={flushingQueue || changingDrop || saving > 0}
-      {reconnectingStorage}
-      status={statusInfo}
-      {serverInfo}
-      migration={storageMigration}
-      onOpenSetup={() => {
-        refreshStatus(true);
-        autoOpenedOnboarding = false;
-        onboardingInitialMode = null;
-        onboardingOpen = true;
-      }}
-      onOpenSettings={() => openSettings('devices')}
-      onOpenStorage={() => {
-        storageInitialAction = 'none';
-        openSettings('storage');
-      }}
-      onOpenHotkeys={() => openSettings('hotkeys')}
-      onReconnectStorage={handleReconnectStorage}
+      appVersion={desktopVersion} {hubNotice} updateVersion={$updates.reminder} updating={!!$updates.progress}
+      onOpenUpdates={() => openUpdates()} onOpenHubNotice={() => { openSettings('general'); updatesRequest++; }}
+      {wsConnected} {isOffline} {offlineDrops} {channels} retryingOutbox={flushingQueue || changingDrop || saving > 0}
+      {reconnectingStorage} status={statusInfo} {serverInfo} migration={storageMigration} {activeImport}
+      onOpenImport={(batch) => { importModal = { open: true, batch }; }}
+      onOpenSetup={() => { refreshStatus(true); autoOpenedOnboarding = false; onboardingInitialMode = null; onboardingOpen = true; }}
+      onOpenSettings={() => openSettings('devices')} onOpenStorage={() => { storageInitialAction = 'none'; openSettings('storage'); }}
+      onOpenHotkeys={() => openSettings('hotkeys')} onReconnectStorage={handleReconnectStorage}
       onRetryAllOutbox={() => flushOfflineQueue({ includeFailed: true, reviewed: offlineDrops })}
       onRetryOutboxItem={(id) => flushOfflineQueue({ includeFailed: true, targetIds: [id], reviewed: offlineDrops })}
-      onDiscardOutboxItem={id => editTransfer(id, 'discard')}
-      onRestoreOutboxItem={id => editTransfer(id, 'restore')}
+      onDiscardOutboxItem={id => editTransfer(id, 'discard')} onRestoreOutboxItem={id => editTransfer(id, 'restore')}
       onChangeOutboxDestination={(id, target) => editTransfer(id, 'change', target)}
     />
   </div>
@@ -7803,6 +7810,15 @@
         onUpdated={upsertLocalItem} onClose={() => sampleEditor.set(null)} />
     {/await}
   {/if}
+  {#if importModal.open}
+    {#await import('./components/import/DiscordImportModal.svelte') then mod}
+      <mod.default initialBatch={importModal.batch} liveBatch={activeImport} {channels} {categories}
+        onClose={() => { importModal = { open: false, batch: null }; }}
+        onBatchChange={(batch) => { activeImport = mergeActiveImportBatch(activeImport, batch); }}
+        onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })} />
+    {/await}
+  {/if}
+
   {#if lightboxEntry}
     <Lightbox
       shelfCombo={hotkeys.add_to_shelf}
@@ -7839,77 +7855,29 @@
       onSaved={savedInPreview} onItemUpdated={upsertLocalItem} onClose={goBack} />
 
     <panels.SettingsModal
-      open={settingsOpen}
-      initialTab={settingsTab}
-      {updates}
-      {hubNotice}
-      {desktopVersion}
-      {updatesRequest}
-      {restartBlock}
-      {offlineCount}
-      {themeMode}
-      {customThemes}
-      {safeThemeActive}
-      autoDownloadMedia={mediaPrefsReady ? autoDownloadMedia : undefined}
-      {autoDownloadDirectFiles}
-      {mediaPlatforms}
-      {autoTagEnabled}
-      {autoTagMax}
-      {autoTagVocabularyOnly}
-      {hotkeys}
-      {hotkeyError}
-      {channels}
-      {routingRules}
-      {serverInfo}
-      status={settingsStatus}
-      {wsConnected}
-      {installingMediaTools}
-      {mediaToolsError}
-      {reconnectingStorage}
-      {devicesRefreshNonce}
-      deviceLabel={device.name}
-      {acceptHandoffs}
-      onSaveDevice={saveDeviceLabel}
-      onSetHandoffs={setHandoffs}
-      {uiZoom}
-      migration={storageMigration}
-      {liveBackupStatus}
-      {liveHandoff}
-      {offlineCachedBlobs}
-      {offlineCachedBytes}
-      {storageInitialAction}
-      onClose={() => {
-        settingsOpen = false;
-        storageInitialAction = 'none';
-      }}
-      onChangeTheme={handleChangeTheme}
-      onChangeUiZoom={(z) => applyUiZoom(z, false)}
-      onRefreshThemes={refreshCustomThemesList}
-      onReloadActiveCustomTheme={handleReloadActiveCustomTheme}
-      onToggleAutoDownloadMedia={handleToggleAutoDownloadMedia}
-      onToggleDirectFiles={handleToggleDirectFiles}
-      onToggleMediaPlatforms={handleToggleMediaPlatforms}
-      onChangeAutoTagPrefs={handleChangeAutoTagPrefs}
-      onInstallMediaTools={(opts) => handleInstallMediaTools(opts)}
-      onReconnectStorage={handleReconnectStorage}
-      onRefreshStatus={refreshStatus}
-      onMigrationChange={(next) => (storageMigration = next)}
-      onHandoffChange={(next) => (liveHandoff = next)}
-      onSwitchToHub={handleSwitchToHub}
-      onLibraryRestored={handleLibraryRestored}
-      onOpenAddDevice={() => {
-        refreshStatus(true);
-        addDeviceOpen = true;
-      }}
-      onToast={(msg) => showToast(msg)}
-      onUpdateHotkeys={handleUpdateHotkeys}
-      onRulesChanged={(r) => (routingRules = r)}
-      onOpenSetup={() => {
-        refreshStatus(true);
-        autoOpenedOnboarding = false;
-        onboardingInitialMode = null;
-        onboardingOpen = true;
-      }}
+      open={settingsOpen} initialTab={settingsTab} {updates} {hubNotice} {desktopVersion} {updatesRequest}
+      {restartBlock} {offlineCount} {themeMode} {customThemes} {safeThemeActive}
+      autoDownloadMedia={mediaPrefsReady ? autoDownloadMedia : undefined} {autoDownloadDirectFiles} {mediaPlatforms}
+      {autoTagEnabled} {autoTagMax} {autoTagVocabularyOnly} {hotkeys} {hotkeyError} {channels} {routingRules}
+      {serverInfo} status={settingsStatus} {wsConnected} {installingMediaTools} {mediaToolsError}
+      {reconnectingStorage} {devicesRefreshNonce} deviceLabel={device.name} {acceptHandoffs}
+      onSaveDevice={saveDeviceLabel} onSetHandoffs={setHandoffs} {uiZoom} migration={storageMigration}
+      {liveBackupStatus} {liveHandoff} {activeImport} {offlineCachedBlobs} {offlineCachedBytes} {storageInitialAction}
+      onClose={() => { settingsOpen = false; storageInitialAction = 'none'; }}
+      onStartDiscordImport={() => { importModal = { open: true, batch: null }; }}
+      onOpenImportBatch={(batch) => { importModal = { open: true, batch }; }}
+      onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+      onImportBatchUpdated={(batch) => { activeImport = mergeActiveImportBatch(activeImport, batch); }}
+      onChangeTheme={handleChangeTheme} onChangeUiZoom={(z) => applyUiZoom(z, false)}
+      onRefreshThemes={refreshCustomThemesList} onReloadActiveCustomTheme={handleReloadActiveCustomTheme}
+      onToggleAutoDownloadMedia={handleToggleAutoDownloadMedia} onToggleDirectFiles={handleToggleDirectFiles}
+      onToggleMediaPlatforms={handleToggleMediaPlatforms} onChangeAutoTagPrefs={handleChangeAutoTagPrefs}
+      onInstallMediaTools={(opts) => handleInstallMediaTools(opts)} onReconnectStorage={handleReconnectStorage}
+      onRefreshStatus={refreshStatus} onMigrationChange={(next) => (storageMigration = next)}
+      onHandoffChange={(next) => (liveHandoff = next)} onSwitchToHub={handleSwitchToHub}
+      onLibraryRestored={handleLibraryRestored} onOpenAddDevice={() => { refreshStatus(true); addDeviceOpen = true; }}
+      onToast={(msg) => showToast(msg)} onUpdateHotkeys={handleUpdateHotkeys} onRulesChanged={(r) => (routingRules = r)}
+      onOpenSetup={() => { refreshStatus(true); autoOpenedOnboarding = false; onboardingInitialMode = null; onboardingOpen = true; }}
     />
 
     <panels.AddDeviceModal

@@ -43,6 +43,7 @@
   import MediaToolsPrompt from './MediaToolsPrompt.svelte';
   import { useMediaTools } from '../lib/mediaTools.svelte';
   import { downloadStatusLabel, isDownloadInFlight, type DownloadState } from '../lib/downloads';
+  import { getImportMeta } from '../lib/discordImport';
 
   let {
     item,
@@ -137,6 +138,7 @@
   } = $props();
 
   const source = $derived(provenance(item));
+  const importMeta = $derived(getImportMeta(item));
   const references = $derived(item.refs?.filter(ref => ref.relation !== 'copy' && ref.target) ?? []);
   const savedRegion = $derived(savedRegionFile(item));
   const collection = $derived(collectionEntries(item));
@@ -504,9 +506,23 @@
   {#if !grouped}
     <div data-capture-meta class="@container/meta flex items-center min-w-0 whitespace-nowrap gap-1.5 text-[11px] mb-1">
       {#if item.author_kind !== 'user'}
-        <span title={item.author_name || item.author_kind} class="inline-flex items-center min-w-0 gap-1 px-1.5 py-0.5 rounded-sm bg-[var(--accent-soft)] text-[var(--accent)] font-medium font-mono-meta text-[10.5px]">
-          <Icon name="cpu" size={11} />
-          <span class="truncate">{item.author_name || item.author_kind}</span>
+        {#if importMeta}
+          <span title={item.author_name || item.author_kind} class="inline-flex items-center min-w-0 gap-1 text-[var(--ink-secondary)] font-medium text-[11.5px]">
+            <span class="truncate">{item.author_name || item.author_kind}</span>
+            <span class="px-1 py-px rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--ink-muted)] font-mono-meta text-[9.5px] uppercase tracking-[0.02em] shrink-0">bot</span>
+          </span>
+        {:else}
+          <span title={item.author_name || item.author_kind} class="inline-flex items-center min-w-0 gap-1 px-1.5 py-0.5 rounded-sm bg-[var(--accent-soft)] text-[var(--accent)] font-medium font-mono-meta text-[10.5px]">
+            <Icon name="cpu" size={11} />
+            <span class="truncate">{item.author_name || item.author_kind}</span>
+          </span>
+        {/if}
+      {:else if importMeta && item.author_name}
+        <span
+          class="truncate text-[11.5px] font-medium text-[var(--ink-secondary)]"
+          title={importMeta.author_username ? `${item.author_name} (@${importMeta.author_username})` : item.author_name}
+        >
+          {item.author_name}
         </span>
       {/if}
 
@@ -611,6 +627,18 @@
           class="inline-flex shrink-0 items-center gap-1 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-grab">
           <Icon name="grip" size={13} />{file.kind === 'video' ? 'Drag Clip' : 'Drag Slice'}
         </button>
+      {/if}
+    </div>
+  {/if}
+
+  {#if importMeta?.reply_to}
+    <div class="flex items-center gap-1.5 min-w-0 mb-1 text-[11.5px] text-[var(--ink-muted)]">
+      <Icon name="reply" size={12} class="shrink-0" />
+      <span class="shrink-0 font-medium text-[var(--ink-secondary)]">
+        Replying to {importMeta.reply_to.author_name || 'a message'}
+      </span>
+      {#if importMeta.reply_to.excerpt}
+        <span class="truncate">{importMeta.reply_to.excerpt}</span>
       {/if}
     </div>
   {/if}

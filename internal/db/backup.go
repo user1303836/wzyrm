@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 func privateSnapshot(ctx context.Context, conn *sql.DB, path string) error {
@@ -214,6 +215,20 @@ func PrepareBackup(ctx context.Context, path string, linked map[string]ManagedBl
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE key NOT IN ('seq','schema_version','library_id')`); err != nil {
 			return err
+		}
+		var hasImportBatches bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='import_batches')`).Scan(&hasImportBatches); err != nil {
+			return err
+		}
+		if hasImportBatches {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE import_batches
+				SET status = 'paused',
+				    error_message = CASE WHEN error_message = '' THEN 'Paused in backup — resume to continue' ELSE error_message END,
+				    updated_at = ?
+				WHERE status = 'running'`, formatSortableTime(time.Now().UTC())); err != nil {
+				return err
+			}
 		}
 		if err := removeMissingLinkImages(ctx, tx, unavailable); err != nil {
 			return err

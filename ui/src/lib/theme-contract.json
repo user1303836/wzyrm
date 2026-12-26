@@ -2719,6 +2719,7 @@
       "description": "Standard modal dialog container; disambiguate with [data-wzyrm-kind].",
       "kinds": [
         "add-device",
+        "discord-import",
         "merge",
         "onboarding",
         "rename",
@@ -2728,7 +2729,7 @@
       "states": [
         "[data-wzyrm-kind]"
       ],
-      "occurrences": 7,
+      "occurrences": 8,
       "sites": [
         "ui/src/App.svelte",
         "ui/src/components/AddDeviceModal.svelte",
@@ -2736,7 +2737,8 @@
         "ui/src/components/OnboardingModal.svelte",
         "ui/src/components/RenameAttachment.svelte",
         "ui/src/components/SettingsModal.svelte",
-        "ui/src/components/TabDumpModal.svelte"
+        "ui/src/components/TabDumpModal.svelte",
+        "ui/src/components/import/DiscordImportModal.svelte"
       ]
     },
     {
@@ -3027,6 +3029,6 @@
     "optionalOverrideCount": 5,
     "internalTokenCount": 21,
     "partCount": 69,
-    "partOccurrenceCount": 84
+    "partOccurrenceCount": 85
   }
 }

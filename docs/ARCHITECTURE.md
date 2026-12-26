@@ -81,6 +81,7 @@ flowchart LR
 ├── blobs/                  # Content-addressed raw originals: blobs/ab/cd/<sha256>
 ├── derived/                # Regenerable thumbnails, display previews, video posters and audio waveforms
 ├── views/                  # Auto-maintained symlink mirror: views/<channel-slug>/<date>_<name>
+├── tmp/imports/            # Ephemeral per-batch import staging DBs and uploaded archive copies (excluded from backups)
 ├── plugins/                # Out-of-process plugin manifests & configs
 └── config.toml             # Server, Tailscale, storage backend, TTL defaults
 ```
@@ -112,7 +113,7 @@ The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `St
 
 ### 3.4 Encrypted backups and recovery
 
-Backups start only after opt-in. The pure-Go hub writes to one destination at a time. A separate WAL reader takes a consistent SQLite snapshot with [`VACUUM INTO`](https://www.sqlite.org/lang_vacuum.html). A private staging directory under the hub’s `tmp/` holds plaintext. The snapshot excludes hub access, transfers and backup configuration. Managed originals are deduplicated by SHA-256. Opted-in linked files become managed attachments in the snapshot. The last complete point survives a missing original.
+Backups start only after opt-in. The pure-Go hub writes to one destination at a time. A separate WAL reader takes a consistent SQLite snapshot with [`VACUUM INTO`](https://www.sqlite.org/lang_vacuum.html). A private staging directory under the hub’s `tmp/` holds plaintext. The snapshot excludes hub access, transfers and backup configuration, and `PrepareBackup` normalizes any `running` `import_batches` row to `paused` so a restored hub can resume cleanly. Ephemeral staging databases and uploaded archive copies under `tmp/imports/` are excluded from backups, and live import tokens stay strictly in RAM. Managed originals are deduplicated by SHA-256. Opted-in linked files become managed attachments in the snapshot. The last complete point survives a missing original.
 
 * **Format v1.** The hub generates 256 random bits with a checksum. HKDF-SHA-256 separates encryption and object naming keys. [XChaCha20-Poly1305](https://pkg.go.dev/golang.org/x/crypto/chacha20poly1305) encrypts blocks up to 4 MiB with fresh random nonces. Associated data binds version, keyed library identity, type and object name. Original filenames and hashes stay inside encrypted records. HMAC-SHA-256 produces opaque object names. An observer can see sizes, object types, timing and reuse within a backup set.
 * **Linked originals.** The hub checks for file replacement during upload. The encrypted inventory records each included linked attachment's digest so a retry after a lost acknowledgement can detect edits made outside the hub. Older inventories remain readable.
@@ -165,8 +166,17 @@ The port is the hub listen port. For a remote or headless hub use the browser-re
   * A positive `total_size` is the expected byte count. Oversized chunks return 413 and incomplete finalization returns 409 with the current offset. Both leave the session open for retry. Streams of unknown length can send zero.
 * **`items_fts` (SQLite FTS5)**: Indexes body, attachment filenames, extracted text, link titles/descriptions/domains, and tag names, with structured filter tokens (`type:`, `in:`, `tag:`, `domain:`, `from:`, `has:`, `pinned:`, `before:`, `after:`).
 * **`file_index`** holds one row per live attachment, including a natural filename sort key, normalized extension and searchable audio metadata. Schema version 7 backfills it from SQLite. Mutations maintain it in the same transaction as the source records. Restoring a snapshot rebuilds it.
+* **`import_batches`** & **`import_records`** (Schema version 9): `import_batches` persists batch metadata, provider/mode, status, label, scope/mapping/filter/options/selection JSON, checkpoint cursor, stats, warnings and timestamps. `import_records` keys `(provider, entity_kind, external_key)` to `wzyrm_id` with `created_new` for idempotent duplicate skipping and clean batch rollback. Both tables are included in backup/restore snapshots.
 
 ---
+
+### Discord import
+
+The `discord` provider under `internal/importer` enables all three modes out of the box with no environment-variable gate: `api_bot` (Bring-Your-Own-Bot over the official Discord API, verifying Message Content Intent and generating server and optional private-thread invite URLs), `archive_json` (offline exports), and `api_user` (direct account session with conservative per-bucket pacing, an invalid-request brake and an upfront ToS/suspension warning). `SessionStore` holds live provider tokens strictly in RAM as `[]byte` with a 30-minute sliding TTL, active-job pinning and explicit `clear()` wiping on expiry, disconnect or shutdown—tokens are never written to SQLite, `config.toml`, logs or backups.
+
+Archive parsing supports DiscordChatExporter JSON (with optional `--media` local media directories confined via `os.OpenRoot` after rejecting path traversal, absolute/UNC paths, control bytes and non-regular files), Discrub JSON/ZIP, Discord Official Data Package ZIP and `second-skin` JSON (`full-list`, `full-map`, `list`, `map`), bounded by ZIP entry/total parse limits, a 10 GiB upload cap and a 512 MiB free-disk reserve. An optional RAM-only Bot session (`refresh_session_id`) refreshes expired `?ex=` CDN URLs via `POST /attachments/refresh-urls` with a single-message GET fallback. Remote CDN downloads require HTTPS on `cdn.discordapp.com`, `media.discordapp.net`, `images-ext-1.discordapp.net` or `images-ext-2.discordapp.net` and block private, CGNAT and Tailscale CIDRs.
+
+Per-batch staging SQLite databases (`0600`) and uploaded archive copies live under `$WZYRM_DATA_DIR/tmp/imports/` (swept on rollback, completion or idle, and excluded from encrypted backups). Hub startup marks interrupted `running` batches `paused`. All `/api/v1/imports/*` endpoints (`providers`, `sessions` + `sources`, `archives` multipart/chunked/local-owner `local_path`, `batches`, `preview`, `media/{att_ref}` 64 MiB preview proxy, `selection`, `start|pause|resume|cancel|rollback`) require owner/admin (`*`) scope and return `Cache-Control: no-store` (except the preview media proxy, which sets `private, max-age=300` and attachment security headers). Live progress publishes ephemeral `import.progress` WebSocket events (`seq: 0`); batch completion/partial finish and rollback append durable `import.batch_committed` and `import.rolled_back` events. Rollback deletes imported items, attachments, orphan blobs/previews/`views/` symlinks and empty batch-created channels/threads/categories while preserving channels that contain other posts. The UI lives optionally under **Settings → Import** (`ImportPanel`, five-step `DiscordImportModal` and a `StatusStrip` background pill).
 
 ### Are.na archives
 
@@ -266,7 +276,7 @@ A standalone block keeps its original post URL and stores the source in `canonic
 
 ## 7. Agent-Native & Plugin Architecture
 
-* **CLI (`wzyrm`):** Scriptable `--json` output on every command (`post`, `ls`, `search`, `get`, `tag`, `ref`, `watch`, `channel`, `thread`, `token`, `export`, `mcp`).
+* **CLI (`wzyrm`):** Scriptable `--json` output on every command (`post`, `ls`, `search`, `get`, `tag`, `ref`, `watch`, `channel`, `thread`, `token`, `theme`, `export`, `import`, `mcp`). `wzyrm import discord` and `wzyrm import ls|status|pause|resume|cancel|rollback` support `--dry-run`, `--json` and archive uploads or local-hub `--local-path`, and read Discord tokens strictly from environment variables (`--bot-token-env`, `--user-token-env`, `--refresh-bot-token-env`) or stdin (raw argv token flags are rejected).
 * **REST + WebSocket Event Bus (`/api/v1/*`, `/api/v1/events?since_seq=N`):** Versioned JSON API + cursor-replayable real-time events for Hermes Message Gateway adapters, coding agents, and reactive plugins.
   * WebSocket replay reads all pages through the sequence recorded at subscription. Without a cursor, live delivery starts at the handshake. The optional comma-separated `channels` filter accepts IDs or slugs and includes global events during replay and live delivery. The hub recovers durable events from the log when concurrent writers publish out of order or the live queue fills. Ephemeral status messages can still drop.
   * `GET /api/v1/search?q=…` returns `results`, `total_count`, `has_more`, `has_older` and `has_newer` with or without `page=1`. Quick Find uses relevance with an item ID tie-breaker. Saved views use `sort=newest` for descending item IDs. Apply `limit` and `offset` to the ordered matches.

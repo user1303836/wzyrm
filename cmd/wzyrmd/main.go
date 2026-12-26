@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -22,6 +23,8 @@ import (
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/discovery"
 	"github.com/user1303836/wzyrm/internal/events"
+	"github.com/user1303836/wzyrm/internal/importer"
+	"github.com/user1303836/wzyrm/internal/importer/discord"
 	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/plugins"
 	"github.com/user1303836/wzyrm/internal/storage"
@@ -155,6 +158,20 @@ func main() {
 	defer func() { _ = remoteMgr.StopTSNet() }()
 
 	apiSrv := api.NewServer(cfg, database, storeMgr, bus, mediaProc, unfurlWorker, pluginMgr, remoteMgr.Resolver())
+	impMgr := importer.NewManager(importer.ManagerConfig{
+		DataDir: cfg.DataDir,
+		DB:      database,
+		Store:   storeMgr,
+		Bus:     bus,
+		Media:   mediaProc,
+		Unfurl:  unfurlWorker,
+		XDL:     xdlWorker,
+	})
+	impMgr.RegisterProvider(discordProviderFromEnv())
+	if err := impMgr.Startup(ctx); err != nil {
+		log.Printf("importer: startup warning: %v", err)
+	}
+	apiSrv.SetImporter(impMgr)
 	apiSrv.SetRemoteAccessManager(remoteMgr)
 	apiSrv.SetTailscaleProbe(remoteMgr.Status)
 	apiSrv.SetToolsManager(toolsMgr)
@@ -242,6 +259,7 @@ func main() {
 		log.Println("wzyrmd shutting down...")
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		impMgr.Shutdown(shutCtx)
 		_ = httpSrv.Shutdown(shutCtx)
 		_ = remoteMgr.StopTSNet()
 	case err := <-errCh:
@@ -249,6 +267,36 @@ func main() {
 			log.Fatalf("http serve error: %v", err)
 		}
 	}
+}
+
+func discordProviderFromEnv() *discord.Provider {
+	apiBase := strings.TrimSpace(os.Getenv("WZYRM_DISCORD_API_BASE"))
+	rawHosts := strings.TrimSpace(os.Getenv("WZYRM_DISCORD_CDN_ALLOW_HOSTS"))
+	if apiBase == "" && rawHosts == "" {
+		return discord.NewProvider(nil)
+	}
+	var allowHosts []string
+	for _, h := range strings.Split(rawHosts, ",") {
+		if trimmed := strings.TrimSpace(h); trimmed != "" {
+			allowHosts = append(allowHosts, trimmed)
+		}
+	}
+	cfg := discord.ClientConfig{
+		APIBaseURL:        apiBase,
+		AllowTestCDNHosts: allowHosts,
+	}
+	if apiBase != "" {
+		apiHosts := append([]string(nil), allowHosts...)
+		if u, err := url.Parse(apiBase); err == nil && u.Hostname() != "" {
+			if u.Port() != "" {
+				apiHosts = append(apiHosts, u.Host)
+			} else {
+				apiHosts = append(apiHosts, u.Hostname())
+			}
+		}
+		cfg.HTTPClient = discord.NewSSRFHTTPClient(false, apiHosts)
+	}
+	return discord.NewProvider(discord.NewClient(cfg))
 }
 
 var runningUnderGoTest = false

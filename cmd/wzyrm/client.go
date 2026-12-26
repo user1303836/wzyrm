@@ -134,10 +134,23 @@ func (c *Client) sendJSONLimit(req *http.Request, out any, maxBytes int64) error
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.StatusCode == http.StatusPartialContent {
 		var apiErr struct {
-			Error string `json:"error"`
+			Error              string `json:"error"`
+			Message            string `json:"message"`
+			DeveloperPortalURL string `json:"developer_portal_url"`
 		}
-		if json.Unmarshal(raw, &apiErr) == nil && apiErr.Error != "" {
-			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateClientUTF8(apiErr.Error, maxErrorSnippetBytes))
+		if json.Unmarshal(raw, &apiErr) == nil && (apiErr.Error != "" || apiErr.Message != "") {
+			detail := apiErr.Error
+			if apiErr.Message != "" && apiErr.Message != apiErr.Error {
+				if detail != "" {
+					detail += ": " + apiErr.Message
+				} else {
+					detail = apiErr.Message
+				}
+			}
+			if apiErr.DeveloperPortalURL != "" {
+				detail += " (" + apiErr.DeveloperPortalURL + ")"
+			}
+			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateClientUTF8(detail, maxErrorSnippetBytes))
 		}
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateClientUTF8(strings.TrimSpace(string(raw)), maxErrorSnippetBytes))
 	}

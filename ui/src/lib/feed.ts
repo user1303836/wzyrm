@@ -5,13 +5,26 @@ function standalone(item: Item) {
     item.metadata?.kind !== 'tab_dump';
 }
 
+function importMetaOf(item: Item): Record<string, unknown> | null {
+  const raw = item.metadata?.import;
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+}
+
 export function continuesCapture(previous: Item | undefined, current: Item): boolean {
   if (!previous || !standalone(previous) || !standalone(current)) return false;
   if (previous.channel_id !== current.channel_id || (previous.thread_id ?? null) !== (current.thread_id ?? null) ||
       previous.author_kind !== current.author_kind || previous.author_name !== current.author_name ||
       previous.actor_id !== current.actor_id) return false;
-  const device = current.source_device?.trim().toLowerCase();
-  if (!device || device !== previous.source_device?.trim().toLowerCase()) return false;
+  const device = current.source_device?.trim().toLowerCase() ?? '';
+  const prevDevice = previous.source_device?.trim().toLowerCase() ?? '';
+  if (device || prevDevice) {
+    if (!device || device !== prevDevice) return false;
+  } else {
+    const prevImp = importMetaOf(previous);
+    const curImp = importMetaOf(current);
+    if (!prevImp || !curImp || curImp.reply_to) return false;
+    if ((prevImp.author_id ?? '') !== (curImp.author_id ?? '')) return false;
+  }
   const before = new Date(previous.created_at);
   const now = new Date(current.created_at);
   const gap = now.getTime() - before.getTime();

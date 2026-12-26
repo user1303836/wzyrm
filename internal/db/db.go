@@ -270,6 +270,40 @@ func (d *DB) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_link_embed_media_blob ON link_embed_media(blob_hash)`,
 		`CREATE TABLE IF NOT EXISTS channel_redirects (source_kind TEXT NOT NULL CHECK (source_kind IN ('id', 'slug')), source_key TEXT NOT NULL, target_channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE, created_at TEXT NOT NULL, PRIMARY KEY (source_kind, source_key))`,
 		`CREATE INDEX IF NOT EXISTS idx_channel_redirects_target ON channel_redirects(target_channel_id)`,
+		`CREATE TABLE IF NOT EXISTS import_batches (
+			id TEXT PRIMARY KEY,
+			provider TEXT NOT NULL,
+			mode TEXT NOT NULL,
+			status TEXT NOT NULL,
+			label TEXT NOT NULL,
+			source_summary_json TEXT NOT NULL DEFAULT '{}',
+			scope_json TEXT NOT NULL DEFAULT '{}',
+			mapping_json TEXT NOT NULL DEFAULT '{}',
+			filter_json TEXT NOT NULL DEFAULT '{}',
+			options_json TEXT NOT NULL DEFAULT '{}',
+			selection_json TEXT NOT NULL DEFAULT '{}',
+			checkpoint_json TEXT NOT NULL DEFAULT '{}',
+			stats_json TEXT NOT NULL DEFAULT '{}',
+			warnings_json TEXT NOT NULL DEFAULT '[]',
+			error_message TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			completed_at TEXT,
+			rolled_back_at TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_import_batches_status ON import_batches(status, updated_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS import_records (
+			batch_id TEXT NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE,
+			provider TEXT NOT NULL,
+			entity_kind TEXT NOT NULL,
+			external_key TEXT NOT NULL,
+			wzyrm_id TEXT NOT NULL,
+			created_new INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (provider, entity_kind, external_key)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_import_records_batch ON import_records(batch_id, entity_kind)`,
+		`CREATE INDEX IF NOT EXISTS idx_import_records_wzyrm ON import_records(entity_kind, wzyrm_id)`,
 	}
 	for _, ddl := range extraDDL {
 		if _, err := d.sql.ExecContext(ctx, ddl); err != nil {
@@ -341,7 +375,10 @@ func (d *DB) migrate(ctx context.Context) error {
 	if err := d.normalizeLegacyExpiresAt(ctx); err != nil {
 		return err
 	}
-	_, err = d.sql.ExecContext(ctx, `UPDATE meta SET value='8' WHERE key='schema_version' AND value='7'`)
+	if _, err := d.sql.ExecContext(ctx, `UPDATE meta SET value='8' WHERE key='schema_version' AND value='7'`); err != nil {
+		return err
+	}
+	_, err = d.sql.ExecContext(ctx, `UPDATE meta SET value='9' WHERE key='schema_version' AND value='8'`)
 	return err
 }
 
@@ -553,6 +590,8 @@ var restoreTables = []string{
 	"devices",
 	"pairing_sessions",
 	"offline_pins",
+	"import_batches",
+	"import_records",
 	"events",
 }
 
@@ -808,6 +847,48 @@ func (d *DB) Close() error {
 
 func (d *DB) NewID() string {
 	return ulid.MustNew(ulid.Timestamp(time.Now().UTC()), d.entropy).String()
+}
+
+func clampImportTime(ts, now time.Time) time.Time {
+	ts = ts.UTC()
+	epoch := time.Unix(0, 0).UTC()
+	if ts.IsZero() || ts.Before(epoch) {
+		return epoch
+	}
+	if ts.After(now) {
+		return now
+	}
+	return ts
+}
+
+// NewIDAt generates a ULID at ts without mutating the shared monotonic entropy
+// stream, embedding tieBits&0x3fffff in the top entropy bits for intra-ms order.
+func (d *DB) NewIDAt(ts time.Time, tieBits uint32) string {
+	clamped := clampImportTime(ts, time.Now().UTC())
+	var u ulid.ULID
+	_ = u.SetTime(ulid.Timestamp(clamped))
+	_, _ = rand.Read(u[6:])
+	tie := tieBits & 0x3fffff
+	u[6] = byte(tie >> 14)
+	u[7] = byte(tie >> 6)
+	u[8] = byte((tie&0x3f)<<2) | (u[8] & 0x03)
+	return u.String()
+}
+
+func (d *DB) withWriteLock(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type sqlExecer interface {

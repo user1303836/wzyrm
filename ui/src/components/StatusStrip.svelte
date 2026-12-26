@@ -6,6 +6,10 @@
   import { formatBytes } from '../lib/format';
   import { getHubBaseUrl } from '../lib/api';
   import { privateAccessUrl } from '../lib/pairing';
+  import {
+    computeBatchProgressPercent,
+    type ImportBatch
+  } from '../lib/discordImport';
   import Icon from './Icon.svelte';
 
   let {
@@ -23,6 +27,8 @@
     status,
     serverInfo,
     migration = null,
+    activeImport = null,
+    onOpenImport,
     onOpenSetup,
     onOpenSettings,
     onOpenStorage,
@@ -49,6 +55,8 @@
     status: StatusResponse | null;
     serverInfo: ServerInfo | null;
     migration?: StorageMigrationState | null;
+    activeImport?: ImportBatch | null;
+    onOpenImport?: (batch: ImportBatch) => void;
     onOpenSetup: () => void;
     onOpenSettings: () => void;
     onOpenStorage?: () => void;
@@ -182,6 +190,47 @@
     return parts.join(' · ');
   });
 
+  const activeImportPill = $derived.by(() => {
+    const b = activeImport;
+    if (!b) return null;
+    const st = b.status;
+    if (
+      st !== 'running' &&
+      st !== 'paused' &&
+      st !== 'rate_limited' &&
+      st !== 'rolling_back' &&
+      st !== 'completed' &&
+      st !== 'partial'
+    ) {
+      return null;
+    }
+    const pct = computeBatchProgressPercent(b);
+    const items = b.stats?.imported_items ?? 0;
+    if (st === 'running') {
+      return {
+        batch: b,
+        tone: 'accent' as const,
+        spinning: true,
+        label: b.stats?.total_estimated ? `Importing Discord · ${pct}%` : `Importing Discord · ${items.toLocaleString()}`
+      };
+    }
+    if (st === 'rolling_back') {
+      return { batch: b, tone: 'warn' as const, spinning: true, label: 'Undoing import…' };
+    }
+    if (st === 'rate_limited') {
+      return { batch: b, tone: 'warn' as const, spinning: false, label: `Import waiting · ${pct}%` };
+    }
+    if (st === 'paused') {
+      return { batch: b, tone: 'warn' as const, spinning: false, label: `Import paused · ${pct}%` };
+    }
+    return {
+      batch: b,
+      tone: 'ok' as const,
+      spinning: false,
+      label: `Imported ${items.toLocaleString()} ${items === 1 ? 'item' : 'items'}`
+    };
+  });
+
   const outboxBadge = $derived(offlineDrops.length ? transferSummary(offlineDrops) : null);
 
   const versionLabel = $derived.by(() => {
@@ -265,6 +314,37 @@
       >
         <Icon name="hard-drive" size={12} strokeWidth={1.6} />
         <span class="truncate">{storageLabel}</span>
+      </button>
+    {/if}
+
+    {#if activeImportPill}
+      <span class="w-px h-3 bg-[var(--border-subtle)] shrink-0"></span>
+      <button
+        type="button"
+        data-import-status-strip="true"
+        onclick={() => onOpenImport?.(activeImportPill.batch)}
+        class={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-sm transition-colors duration-100 cursor-pointer shrink-0 font-mono-meta text-[10.5px] ${
+          activeImportPill.tone === 'accent'
+            ? 'bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft-hover)] hover:text-[var(--accent-hover-ink)]'
+            : activeImportPill.tone === 'warn'
+              ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn-ink)] status-action'
+              : 'bg-[var(--status-ok-soft)] text-[var(--status-ok-ink)] status-action'
+        }`}
+        title={`Discord import: ${activeImportPill.batch.label || 'Open progress'}`}
+      >
+        {#if activeImportPill.spinning}
+          <svg class="w-2.5 h-2.5 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.25" stroke-width="1.6" />
+            <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+        {:else}
+          <span
+            class={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              activeImportPill.tone === 'ok' ? 'bg-[var(--status-ok)]' : 'bg-[var(--status-warn)]'
+            }`}
+          ></span>
+        {/if}
+        <span class="truncate max-w-[220px]">{activeImportPill.label}</span>
       </button>
     {/if}
 

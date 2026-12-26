@@ -18,6 +18,8 @@ import (
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/discovery"
 	"github.com/user1303836/wzyrm/internal/events"
+	"github.com/user1303836/wzyrm/internal/importer"
+	"github.com/user1303836/wzyrm/internal/importer/discord"
 	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/plugins"
@@ -63,6 +65,7 @@ type Server struct {
 	store      *storage.Manager
 	migrator   *storage.Migrator
 	backups    *backup.Manager
+	imports    *importer.Manager
 	bus        *events.Bus
 	media      *media.Processor
 	unfurl     *unfurl.Worker
@@ -178,6 +181,16 @@ func NewServer(
 		semanticCache: newSemanticGridCache(semanticCacheMaxSize),
 	}
 	s.themeWatcher = themes.NewWatcher(s.themes, s.onThemesWatchedChange, themes.WatcherOptions{})
+	impMgr := importer.NewManager(importer.ManagerConfig{
+		DataDir: cfg.DataDir,
+		DB:      database,
+		Store:   store,
+		Bus:     bus,
+		Media:   mediaProc,
+		Unfurl:  unfurlWorker,
+	})
+	impMgr.RegisterProvider(discord.NewProvider(nil))
+	s.imports = impMgr
 	s.initMigrator()
 	s.registerRoutes()
 	return s
@@ -254,6 +267,22 @@ func (s *Server) SetTailscaleCacheTTL(ttl time.Duration) {
 
 func (s *Server) SetXDownloader(w *xdl.Worker) {
 	s.xdl = w
+	if s.imports != nil {
+		s.imports.SetXDownloader(w)
+	}
+}
+
+func (s *Server) SetImporter(m *importer.Manager) {
+	if m != nil {
+		if s.imports != nil && s.imports != m {
+			s.imports.Shutdown(context.Background())
+		}
+		s.imports = m
+	}
+}
+
+func (s *Server) Importer() *importer.Manager {
+	return s.imports
 }
 
 func (s *Server) SetToolsManager(m *tools.Manager) {
@@ -338,6 +367,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/offline-pins", s.handleCreateOfflinePin)
 	s.mux.HandleFunc("DELETE /api/v1/offline-pins/{kind}/{id}", s.handleDeleteOfflinePin)
 	s.registerBackups()
+	s.registerImports()
 	s.mux.HandleFunc("GET /api/v1/prefs", s.handleGetPrefs)
 	s.mux.HandleFunc("PUT /api/v1/prefs", s.handleUpdatePrefs)
 	s.mux.HandleFunc("GET /api/v1/bootstrap", s.handleBootstrap)

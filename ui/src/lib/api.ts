@@ -111,6 +111,10 @@ export function setLibraryRelocatedHandler(
   libraryRelocatedHandler = fn;
 }
 
+export function notifyLibraryRelocated(targetUrl: string, libraryId?: string): void {
+  if (targetUrl) libraryRelocatedHandler?.(targetUrl, libraryId);
+}
+
 function isLocalHostSpec(hostPort: string): boolean {
   const host = hostPort.split('/')[0].toLowerCase();
   if (host.startsWith('[::1]') || host.startsWith('::1')) return true;

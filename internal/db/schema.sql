@@ -384,6 +384,44 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_channel ON events(channel_id, seq);
 CREATE INDEX IF NOT EXISTS idx_events_deleted ON events(seq, item_id) WHERE type = 'item.deleted';
 
+CREATE TABLE IF NOT EXISTS import_batches (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    status TEXT NOT NULL,
+    label TEXT NOT NULL,
+    source_summary_json TEXT NOT NULL DEFAULT '{}',
+    scope_json TEXT NOT NULL DEFAULT '{}',
+    mapping_json TEXT NOT NULL DEFAULT '{}',
+    filter_json TEXT NOT NULL DEFAULT '{}',
+    options_json TEXT NOT NULL DEFAULT '{}',
+    selection_json TEXT NOT NULL DEFAULT '{}',
+    checkpoint_json TEXT NOT NULL DEFAULT '{}',
+    stats_json TEXT NOT NULL DEFAULT '{}',
+    warnings_json TEXT NOT NULL DEFAULT '[]',
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    rolled_back_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_import_batches_status ON import_batches(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS import_records (
+    batch_id TEXT NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    entity_kind TEXT NOT NULL,
+    external_key TEXT NOT NULL,
+    wzyrm_id TEXT NOT NULL,
+    created_new INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (provider, entity_kind, external_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_import_records_batch ON import_records(batch_id, entity_kind);
+CREATE INDEX IF NOT EXISTS idx_import_records_wzyrm ON import_records(entity_kind, wzyrm_id);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
     item_id UNINDEXED,
     body,
