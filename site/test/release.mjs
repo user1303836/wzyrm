@@ -1,25 +1,25 @@
-// Public v0.4.31 test catalog, including an updater file the site must ignore.
+// Public v0.4.32 test catalog, including an updater file the site must ignore.
 const files = [
-  ['wzyrm_0.4.31_aarch64.dmg', 27604056, 'bc993ecf112728c6af5a04d1f59d7f48dfe59c658a36e7b17636f29bcc0c8a7b'],
-  ['wzyrm_0.4.31_x64.dmg', 29427498, '2733df23bd963bb85ffd7e7c872148b1142fe407778554b4fe56945a7af0f62d'],
-  ['wzyrm_0.4.31_x64-setup.exe', 19243257],
-  ['wzyrm_0.4.31_x64_en-US.msi', 25915392],
-  ['wzyrm_0.4.31_amd64.AppImage', 103238136],
-  ['wzyrm_0.4.31_amd64.deb', 27145466],
-  ['wzyrm-android-v0.4.31.apk', 2740828],
-  ['wzyrm-browser-extension-v0.4.31.zip', 71075],
+  ['wzyrm_0.4.32_aarch64.dmg', 27632813, 'f5d25658e03510af1eb4fca42a7f076f92ba4064ad3b390c72cb0f69a3ee421b'],
+  ['wzyrm_0.4.32_x64.dmg', 29448103, '21c7707f84f4c9533c1c7ad1669def476d267f1ddb6c75f7184e9ecd5f1e901a'],
+  ['wzyrm_0.4.32_x64-setup.exe', 19258282],
+  ['wzyrm_0.4.32_x64_en-US.msi', 25931776],
+  ['wzyrm_0.4.32_amd64.AppImage', 103258616],
+  ['wzyrm_0.4.32_amd64.deb', 27164798],
+  ['wzyrm-android-v0.4.32.apk', 2743800],
+  ['wzyrm-browser-extension-v0.4.32.zip', 71075],
   ['SHA256SUMS.txt', 2096],
-  ['wzyrm_0.4.31_aarch64.app.tar.gz', 27259356]
+  ['wzyrm_0.4.32_aarch64.app.tar.gz', 27276632]
 ];
 
-export function release(version = '0.4.31') {
+export function release(version = '0.4.32') {
   const tag = 'v' + version;
   return {
     tag_name: tag,
     draft: false,
     prerelease: false,
     assets: files.map(([filename, size, hash]) => {
-      const name = filename.replace('0.4.31', version);
+      const name = filename.replace('0.4.32', version);
       return {
         name, size, state: 'uploaded',
         digest: name === filename && hash ? 'sha256:' + hash : null,
