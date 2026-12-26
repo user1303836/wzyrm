@@ -156,6 +156,72 @@ test('a visual-only keyboard resize constrains the composer, but pinch zoom leav
   }
 });
 
+async function searchFrames(page) {
+  await page.locator(header + ' [aria-label="Quick Find"]').tap();
+  const dialog = page.locator('[data-wzyrm-part="quick-find"]');
+  await dialog.getByRole('combobox').fill('frame');
+  await dialog.locator('#qf-results[aria-busy="false"] .matches [role="option"]').first().waitFor();
+  return dialog;
+}
+
+test('Quick Find keeps a tappable matching row above the keyboard at 120% and in short landscape', async t => {
+  const { page } = await phone(t, { width: 360, height: 800, native: true });
+  await page.evaluate(() => document.documentElement.style.fontSize = '19.2px');
+  const dialog = await searchFrames(page);
+  async function check(visibleHeight) {
+    const metrics = await dialog.evaluate(async el => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const box = node => node.getBoundingClientRect();
+      const list = box(el.querySelector('#qf-results'));
+      const first = el.querySelector('.matches [role="option"]');
+      const row = box(first);
+      const count = box(el.querySelector('.result-page'));
+      const footer = box(el.querySelector('.footer'));
+      return { height: list.height, bottom: box(el).bottom, row: row.height,
+        visible: row.top >= list.top - 1 && row.bottom <= list.bottom + 1,
+        hit: first.contains(document.elementFromPoint(row.x + 35, row.y + 25)),
+        overlap: !!(count.height && footer.height && count.bottom > footer.top + 1) };
+    });
+    assert.ok(metrics.bottom <= visibleHeight + 1 && metrics.height >= 80 && metrics.row >= 44 &&
+      metrics.hit && metrics.visible && !metrics.overlap, JSON.stringify(metrics));
+  }
+  await page.setViewportSize({ width: 360, height: 362 });
+  await check(362);
+  await page.evaluate(() => document.documentElement.style.fontSize = '16px');
+  await page.setViewportSize({ width: 915, height: 412 });
+  await page.evaluate(() => {
+    Object.defineProperty(visualViewport, 'height', { configurable: true, value: 185 });
+    visualViewport.dispatchEvent(new Event('resize'));
+  });
+  await check(185);
+  await page.evaluate(() => { delete visualViewport.height; visualViewport.dispatchEvent(new Event('resize')); });
+  await page.setViewportSize({ width: 915, height: 208 });
+  await check(208);
+  const toggle = dialog.getByRole('button', { name: 'Search filters', exact: true });
+  await toggle.tap();
+  await check(208);
+  await toggle.tap();
+  await dialog.locator('.matches [role="option"]').first().tap();
+  await dialog.waitFor({ state: 'hidden' });
+});
+
+test('Quick Find input and Close stay inside browser safe areas after rotation', async t => {
+  const { page, cdp } = await phone(t, { width: 390, height: 844, insets: { top: 59, bottom: 34 } });
+  const dialog = await searchFrames(page);
+  for (const [width, height, top, right, bottom, left] of [
+    [390, 844, 59, 0, 34, 0], [430, 932, 59, 0, 34, 0], [915, 412, 0, 48, 0, 34], [915, 412, 0, 34, 0, 48]
+  ]) {
+    await page.setViewportSize({ width, height });
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top, right, bottom, left } });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    for (const control of [dialog, dialog.getByRole('combobox'), dialog.getByRole('button', { name: 'Close Quick Find' })]) {
+      const box = await control.boundingBox();
+      assert.ok(box.x >= left && box.y >= top && box.x + box.width <= width - right + 1 &&
+        box.y + box.height <= height - bottom + 1, JSON.stringify({ width, height, box }));
+    }
+  }
+});
+
 test('a landscape drawer clears the cutout and keeps channels and Settings reachable', async t => {
   const { page } = await phone(t, { width: 915, height: 412, reducedMotion: 'reduce', insets: { left: 34, right: 48 } });
   await page.getByRole('button', { name: 'Open channels' }).tap();

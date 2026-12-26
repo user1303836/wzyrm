@@ -2,6 +2,7 @@
   import { copyFeedback } from '../lib/copyFeedback';
   import { articleSource, copyableText } from '../lib/article';
   import { autofocus, focusPanel, gridNeighbor, overlayDrag } from '../lib/focus';
+  import { fitViewport } from '../lib/mobile';
   import { dismissLayer } from '../lib/layerStack';
   import { onMount, tick, untrack } from 'svelte';
   import type { Attachment, Channel, GridDensity, ImageSignature, Item, SavedViewState, SearchSort, StatusResponse, Tag } from '../lib/types';
@@ -117,7 +118,11 @@
   let recentError = $state(false);
   let searchError = $state('');
   let grid = $state(untrack(() => initialState?.grid ?? false));
-  let filters = $state(true);
+  let dialogHeight = $state(0);
+  const compact = $derived(dialogHeight > 0 && dialogHeight < 480);
+  const short = $derived(compact && dialogHeight < 280);
+  let showFilterBar = $state<boolean>();
+  const filters = $derived(showFilterBar ?? !compact);
   let pinning = $state(false);
   let pinName = $state('');
   let pinMode = $state<WorkspaceState['viewMode']>('stream');
@@ -1182,9 +1187,9 @@
   });
 </script>
 
-<div bind:this={overlay} class="overlay" class:floating role="dialog" aria-label="Quick Find" aria-modal="true" data-history-overlay>
+<div bind:this={overlay} use:fitViewport class="overlay" class:floating role="dialog" aria-label="Quick Find" aria-modal="true" data-history-overlay>
   {#if !floating}<button use:overlayDrag class="backdrop" aria-label="Dismiss Quick Find" onclick={dismissQuickFind}></button>{/if}
-  <div data-wzyrm-part="quick-find" bind:this={dialog} class="quick-find" tabindex="-1" use:focusPanel>
+  <div data-wzyrm-part="quick-find" bind:this={dialog} bind:clientHeight={dialogHeight} class="quick-find" class:compact class:short tabindex="-1" use:focusPanel>
     {#if takeOpen && !floating}
       <TakePanel
         {libraryId}
@@ -1249,13 +1254,20 @@
       {/if}
       <button class="tool" aria-label="Search filters" title="Search filters" aria-pressed={filters} onclick={() => {
         pinning = false;
-        filters = !filters;
+        showFilterBar = !filters;
         input.focus();
       }}><Icon name="filter" /></button>
       <button class="tool" aria-label={grid ? 'List view' : 'Grid view'} title={grid ? 'List view' : 'Grid view'} onclick={toggleGrid}>
         <Icon name={grid ? 'list' : 'grid'} />
       </button>
-      <button class="tool" aria-label="Close Quick Find" title="Close (Esc)" onclick={dismissQuickFind}><kbd>Esc</kbd></button>
+      {#if short && active}
+        <button class="tool" aria-label="Actions" aria-haspopup="menu" aria-expanded={menu} onclick={toggleActions}>
+          <Icon name="menu" />
+        </button>
+      {/if}
+      <button class="tool close" aria-label="Close Quick Find" title="Close (Esc)" onclick={dismissQuickFind}>
+        <Icon name="x" /><kbd>Esc</kbd>
+      </button>
     </div>
     {#if filters && !pinning}
       <div class="filterbar">
@@ -1505,7 +1517,7 @@
     {/if}
     <div class="footer" data-tauri-drag-region>
       <span class="message" role="status">{notice || (busy ? 'Working…' : indexing ? 'Indexing older images…' : '')}</span>
-      {#if !notice && !busy && keys.length}
+      {#if !short && !notice && !busy && keys.length}
         <button class="jump" onclick={() => perform(() => jump(active, currentChannel))}><kbd>Enter</kbd> Jump</button>
         {#if primaryCopy}
           <button onclick={(e) => primaryCopy && perform(primaryCopy.run, e)} title={primaryCopy.label}><kbd>{mod}C</kbd> {primaryCopy.label}</button>
@@ -1514,7 +1526,7 @@
           <button class="save" onclick={() => perform(() => save(exportFile!))}><kbd>{mod}D</kbd> Save</button>
         {/if}
       {/if}
-      {#if active}
+      {#if active && !short}
         <button title="Add to Shelf (Cmd/Ctrl+Shift+S)" aria-label="Add to Shelf" aria-keyshortcuts="Control+Shift+S Meta+Shift+S" onclick={() => active && perform(() => addToShelf(active!, target))}>
           <Icon name="layers" size={14} /> <span class="hidden sm:inline">Shelf</span>
         </button>
@@ -1560,14 +1572,17 @@
 
 <style>
   .overlay {
+    --gap: 16px;
     position: fixed;
     inset: 0;
     z-index: 70;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     place-items: center;
     background: var(--bg-overlay);
-    padding: 16px;
+    padding: max(var(--gap), var(--safe-top)) max(var(--gap), var(--safe-right))
+      max(var(--gap), var(--safe-bottom)) max(var(--gap), var(--safe-left));
     color: var(--ink-primary);
   }
   .backdrop { position: absolute; inset: 0; cursor: default; }
@@ -1577,6 +1592,7 @@
     flex-direction: column;
     width: min(920px, 100%);
     height: min(646px, 86vh);
+    max-height: 100%;
     overflow: hidden;
     border-radius: var(--radius-overlay);
     border: 1px solid var(--border-subtle);
@@ -1639,6 +1655,7 @@
   input { font-size: 14px; color: var(--ink-primary); flex: 1; min-width: 0; padding: 4px 6px; outline: none; }
   input::placeholder { color: var(--ink-muted); }
   .tool { height: 30px; padding: 0 7px; }
+  .tool.close :global(svg) { display: none; }
   .query { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; flex-wrap: wrap; max-height: 108px; overflow-y: auto; }
   .query input { flex: 1 1 100px; }
   .chip { display: inline-flex; min-width: 0; max-width: 100%; font-size: 12px; border-radius: var(--radius-control); color: var(--ink-primary); background: var(--bg-selected); }
@@ -1803,7 +1820,7 @@
   .menu button { width: 100%; text-align: left; padding: 7px 9px; font-size: 12.5px; }
   .menu kbd { color: var(--ink-secondary); margin-left: auto; }
   @media (max-width: 700px) {
-    .overlay { padding: 6px; }
+    .overlay { --gap: 6px; }
     .quick-find { height: 92dvh; }
     .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto minmax(0, 40%); }
     .workspace > .preview { grid-column: 1; grid-row: 3; }
@@ -1826,4 +1843,34 @@
     .footer kbd { display: none; }
     .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   }
+  @media (pointer: coarse) {
+    .overlay:not(.floating) { --gap: 6px; }
+    .overlay:not(.floating) .quick-find { height: min(646px, 100%); }
+    .tool { justify-content: center; min-width: 44px; height: 44px; }
+    .tool.close :global(svg) { display: block; }
+    .tool.close kbd, .reuse-hint { display: none; }
+    .tool.close { margin-left: auto; }
+    .filter-row { flex-wrap: nowrap; padding-inline: 0; }
+  }
+  .compact .searchbar { padding: 2px 6px; }
+  .compact .query { max-height: 44px; }
+  .compact .filterbar { display: flex; gap: 4px; padding: 0 6px; overflow-x: auto; scrollbar-width: none; }
+  .compact .filter-row, .compact .swatches { flex: none; flex-wrap: nowrap; overflow: visible; padding: 0; }
+  .compact .filter-row button { height: 36px; }
+  .compact .workspace { grid-template-rows: minmax(0, 1fr) auto; }
+  .compact .results { min-height: 0; padding-bottom: 0; }
+  .compact .results h3 { padding-block: 4px; line-height: 1.2; }
+  .compact .result-page { padding-block: 0; min-height: 26px; }
+  .compact .pin { max-height: 36%; overflow-y: auto; }
+  @media (max-width: 700px) {
+    .compact .preview { display: none; }
+  }
+  .short .workspace { grid-template-columns: minmax(0, 1fr); }
+  .short .preview, .short .history, .short .reuse-hint, .short .result-page:not(:has(button)),
+  .short .footer:has(.message:empty) { display: none; }
+  .short .menu { top: 48px; bottom: auto; }
+  .short .footer { min-height: 0; padding-block: 2px; }
+  .short .results > .matches:not(.tiles) .result-text { height: auto; }
+  .short .results .excerpt { -webkit-line-clamp: 1; line-clamp: 1; }
+  .short .results button.result { min-height: 44px; padding-block: 4px; }
 </style>
