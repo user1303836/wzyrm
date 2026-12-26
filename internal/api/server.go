@@ -602,12 +602,10 @@ func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 			return
 		}
 
-		auth, errMsg, ok := s.authenticate(r)
-		if !ok {
-			if errMsg == "" {
-				errMsg = "unauthorized"
-			}
-			writeError(w, http.StatusUnauthorized, errMsg)
+		auth, failure := s.authenticate(r)
+		if failure != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			writeError(w, failure.status, failure.code)
 			return
 		}
 		if relocatedTo := s.db.RelocatedTo(r.Context()); relocatedTo != "" && isRelocationBlockedWrite(r.Method, cleanPath) {
@@ -786,31 +784,51 @@ func (s *Server) wsOriginPatterns(r *http.Request) []string {
 	return patterns
 }
 
-func (s *Server) authenticate(r *http.Request) (AuthInfo, string, bool) {
-	// 1. Explicit Bearer token or ?token= (for WS/media tags)
+type authFailure struct {
+	status int
+	code   string
+}
+
+func credentialFailure(err error, rejected string) *authFailure {
+	if errors.Is(err, db.ErrNotFound) {
+		return &authFailure{http.StatusUnauthorized, rejected}
+	}
+	return &authFailure{http.StatusServiceUnavailable, "auth_unavailable"}
+}
+
+func (s *Server) authenticate(r *http.Request) (AuthInfo, *authFailure) {
+	// Explicit credentials take precedence. Never fall back to another identity on failure.
 	var rawTok string
 	if ah := r.Header.Get("Authorization"); strings.HasPrefix(ah, "Bearer ") {
 		rawTok = strings.TrimSpace(strings.TrimPrefix(ah, "Bearer "))
 	} else if qtok := r.URL.Query().Get("token"); qtok != "" {
 		rawTok = qtok
 	}
-	if rawTok != "" {
-		if strings.HasPrefix(rawTok, db.DeviceTokenPrefix) {
-			dev, err := s.db.AuthenticateDeviceSession(r.Context(), rawTok)
-			if err != nil {
-				return AuthInfo{}, "invalid_device_session", false
-			}
-			return AuthInfo{
-				ActorID:    "device:" + dev.ID,
-				Scopes:     []string{"*"},
-				IsDevice:   true,
-				DeviceID:   dev.ID,
-				DeviceName: dev.Name,
-			}, "", true
+	fromCookie := false
+	if rawTok == "" {
+		if c, err := r.Cookie("wzyrm_session"); err == nil {
+			rawTok = strings.TrimSpace(c.Value)
+			fromCookie = rawTok != ""
 		}
+	}
+	if fromCookie || strings.HasPrefix(rawTok, db.DeviceTokenPrefix) {
+		dev, err := s.db.AuthenticateDeviceSession(r.Context(), rawTok)
+		if err != nil {
+			return AuthInfo{}, credentialFailure(err, "invalid_device_session")
+		}
+		return AuthInfo{
+			ActorID:    "device:" + dev.ID,
+			Scopes:     []string{"*"},
+			IsDevice:   true,
+			DeviceID:   dev.ID,
+			DeviceName: dev.Name,
+			FromCookie: fromCookie,
+		}, nil
+	}
+	if rawTok != "" {
 		tok, err := s.db.AuthenticateToken(r.Context(), rawTok)
 		if err != nil {
-			return AuthInfo{}, "unauthorized", false
+			return AuthInfo{}, credentialFailure(err, "unauthorized")
 		}
 		tokID := tok.ID
 		return AuthInfo{
@@ -821,44 +839,28 @@ func (s *Server) authenticate(r *http.Request) (AuthInfo, string, bool) {
 			refreshScopes: func(ctx context.Context) ([]string, error) {
 				return s.db.TokenScopes(ctx, tokID)
 			},
-		}, "", true
-	}
-
-	// 2. Revocable device session cookie (never falls back to owner if invalid/revoked)
-	if c, err := r.Cookie("wzyrm_session"); err == nil && strings.TrimSpace(c.Value) != "" {
-		dev, err := s.db.AuthenticateDeviceSession(r.Context(), c.Value)
-		if err != nil {
-			return AuthInfo{}, "invalid_device_session", false
-		}
-		return AuthInfo{
-			ActorID:    "device:" + dev.ID,
-			Scopes:     []string{"*"},
-			IsDevice:   true,
-			DeviceID:   dev.ID,
-			DeviceName: dev.Name,
-			FromCookie: true,
-		}, "", true
+		}, nil
 	}
 
 	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
 	loopback := isLoopbackAddr(r.RemoteAddr) && (local == nil || isLoopbackAddr(local.String()))
 	if loopback && !forwardedRequest(r) {
-		return AuthInfo{ActorID: "local-owner", LocalOwner: true, Scopes: []string{"*"}}, "", true
+		return AuthInfo{ActorID: "local-owner", LocalOwner: true, Scopes: []string{"*"}}, nil
 	}
 
 	if !s.requireDevicePairing(r.Context()) {
 		if loopback && s.cfg.Tailscale.TrustServeHeaders {
 			if login := strings.TrimSpace(r.Header.Get("Tailscale-User-Login")); login != "" {
-				return AuthInfo{ActorID: login, Scopes: []string{"*"}}, "", true
+				return AuthInfo{ActorID: login, Scopes: []string{"*"}}, nil
 			}
 		}
 		if !loopback && s.resolver != nil {
 			if actor, ok := s.resolver(r); ok {
-				return AuthInfo{ActorID: actor, Scopes: []string{"*"}}, "", true
+				return AuthInfo{ActorID: actor, Scopes: []string{"*"}}, nil
 			}
 		}
 	}
-	return AuthInfo{}, "pairing_required", false
+	return AuthInfo{}, &authFailure{http.StatusUnauthorized, "pairing_required"}
 }
 
 func (s *Server) requireDevicePairing(ctx context.Context) bool {

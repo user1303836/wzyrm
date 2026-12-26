@@ -130,7 +130,7 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			s.streamMu.Unlock()
 		}()
 		// Revocation or scope downgrade may have finished between HTTP auth and registration.
-		if freshAuth, _, ok := s.authenticate(r); !ok || !db.TokenHasScope(freshAuth.Scopes, "channels:read") {
+		if freshAuth, failure := s.authenticate(r); failure != nil || !db.TokenHasScope(freshAuth.Scopes, "channels:read") {
 			return
 		}
 	}
