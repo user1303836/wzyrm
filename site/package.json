@@ -1,12 +1,13 @@
 {
   "name": "wzyrm-site",
-  "version": "0.4.29",
+  "version": "0.4.30",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=22.13"
   },
   "scripts": {
+    "layouts": "node prototype/serve.mjs",
     "dev": "node scripts/serve.mjs --dev",
     "build": "node scripts/build.mjs",
     "previews": "node pages/home/previews.mjs",

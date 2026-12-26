@@ -4,7 +4,15 @@ All notable changes to `wzyrm` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and `wzyrm` adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.30] - 2026-12-25
+
+Optional Discord-to-wzyrm migration (`Settings → Import` + `wzyrm import` CLI) supporting Bring-Your-Own-Bot live servers, offline archives (DiscordChatExporter, Discrub, Official Data Package, and `second-skin`), and RAM-only Direct Account Sessions for DMs, with native Discord filters, lazy-paginated preview & curation, resumable checkpoints, and 1-click Undo rollback.
+
+### Added
+
+- **Discord Import (`Settings → Import`, `/api/v1/imports/*`, `wzyrm import`):** Optional five-step importer (`Source` → `Channels` → `Filters` → `Preview` → `Import`) bringing Discord servers, channels, threads, DMs, links, and media into wzyrm with all three modes enabled out of the box: **Connect Your Server** (Bring-Your-Own-Bot via official Discord API with Message Content Intent verification and server/private-thread invite URLs), **Import Archive File** (DiscordChatExporter JSON with `os.OpenRoot`-confined `--media` folders, Discrub JSON/ZIP, Discord Official Data Package ZIP, and `second-skin` `full-list`/`full-map`/`list`/`map` JSON, plus optional Bot-token refresh for expired `?ex=` CDN URLs), and **Direct Account Session** (conservative pacing and upfront ToS/suspension risk warning for live DMs and non-administered servers).
+- **Destination Mapping, Selective Curation & Live Resumable Runs:** Supports Mirror / One channel / Custom channel mapping, a **What to include** metadata picker (timestamps, threads, local attachments, optional author names for clean solo-server cards, reply context, duplicate skipping, exhaustive scan, and opt-in link archiving / `yt-dlp` / auto-routing rules / batch tag), date/content/author/mention/bot/keyword/domain filters, keyboard-navigable lazy-paginated preview with an inline message inspector and preview media proxy, pause/resume/cancel, a quiet `StatusStrip` background progress pill, and 1-click **Undo** rollback (removing imported items, orphan blobs/previews, and empty batch-created channels while preserving channels containing other posts).
+- **Schema v9, RAM-Only Sessions, Backup Safety & CLI:** Adds `import_batches` and `import_records` (schema v9), holds live provider tokens strictly in RAM (`SessionStore`, 30-minute sliding TTL, zero disk or backup persistence), keeps ephemeral staging SQLite DBs and archive uploads under `$WZYRM_DATA_DIR/tmp/imports/` (excluded from encrypted backups; `PrepareBackup` and hub startup normalize interrupted `running` batches to `paused`), gates `/api/v1/imports/*` behind `*` owner/admin scope, emits `import.progress` (ephemeral), `import.batch_committed`, and `import.rolled_back` WebSocket events, and adds `wzyrm import discord` + `ls|status|pause|resume|cancel|rollback` with `--dry-run`, `--json`, and env/stdin-only token input.
 
 ## [0.4.29] - 2026-12-25
 
