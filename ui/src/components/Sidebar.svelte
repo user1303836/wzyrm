@@ -52,7 +52,7 @@
     activeNav,
     collapsed = false,
     mobile = false,
-    mobileOpen = false,
+    openedBy = null,
     tauriMac = false,
     quickFindCombo = 'Mod+K',
     settingsCombo = 'Mod+,',
@@ -92,7 +92,7 @@
     activeNav: NavTarget;
     collapsed?: boolean;
     mobile?: boolean;
-    mobileOpen?: boolean;
+    openedBy?: 'action' | 'swipe' | null;
     tauriMac?: boolean;
     quickFindCombo?: string;
     settingsCombo?: string;
@@ -128,6 +128,7 @@
     hoveredSlug: null,
     hoveredValid: false
   });
+  const mobileOpen = $derived(openedBy !== null);
   let rail: HTMLElement;
   let slide = $state(false);
   $effect(() => {
@@ -141,7 +142,7 @@
   $effect(() => {
     if (!mobileOpen) return;
     if (!mobile) return onCloseMobile();
-    return focusPanel(rail).destroy;
+    return focusPanel(rail, 'modal', openedBy === 'swipe' ? rail : undefined).destroy;
   });
 
   let channelForm = $state<ReturnType<typeof nameForm>>();

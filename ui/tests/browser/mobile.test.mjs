@@ -491,6 +491,11 @@ test('channel drawer follows the finger, snaps both ways and supports cancellati
   await page.waitForFunction(rail => document.querySelector(rail).getBoundingClientRect().left === 0, rail);
   assert.equal(await page.locator(lightbox).count(), 0);
   assert.ok(await page.locator('.workspace').evaluate(el => el.inert));
+  const configure = side.getByRole('button', { name: 'Configure lenses' });
+  assert.ok(await side.evaluate(el => document.activeElement === el && getComputedStyle(el).outlineStyle === 'none'));
+  assert.equal(await side.locator('button:focus-visible').count(), 0);
+  await page.keyboard.press('Tab');
+  await configure.and(page.locator(':focus-visible')).waitFor();
   await swipe(cdp, 205, 285, -154, 8);
   await side.waitFor({ state: 'hidden' });
   await drag(cdp, 135, 380, 140);
@@ -511,7 +516,8 @@ test('channel drawer follows the finger, snaps both ways and supports cancellati
   assert.equal(await page.locator('.workspace').evaluate(el => el.inert), false);
   const opener = page.getByRole('button', { name: 'Open channels' });
   await opener.press('Enter');
-  await side.locator('button:focus-visible').waitFor();
+  await configure.and(page.locator(':focus-visible')).waitFor();
+  assert.notEqual(await configure.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
   await page.keyboard.press('Escape');
   await opener.and(page.locator(':focus')).waitFor();
 });

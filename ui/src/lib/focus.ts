@@ -141,7 +141,7 @@ export function showDialog(node: HTMLDialogElement, onBackdrop?: () => void) {
   };
 }
 
-export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal') {
+export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal', initialFocus?: HTMLElement) {
   const coversWorkspace = () => mode === 'modal' || getComputedStyle(node).position === 'absolute';
   const drag = mode === 'modal' ? overlayDrag(node) : undefined;
   const restore = restoreFocus(node);
@@ -152,7 +152,7 @@ export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal'
   }
   function enter() {
     if (node.contains(document.activeElement)) return;
-    const target = node.tagName === 'ASIDE' || node.tagName === 'MAIN' ? tabStops()[0] ?? node : node;
+    const target = initialFocus ?? (node.tagName === 'ASIDE' || node.tagName === 'MAIN' ? tabStops()[0] ?? node : node);
     target.focus({ preventScroll: true });
   }
   let covered = coversWorkspace();

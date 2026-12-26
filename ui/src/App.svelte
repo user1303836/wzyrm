@@ -524,7 +524,8 @@
   });
 
   const narrowSidebar = new MediaQuery(phoneLayout);
-  let mobileSidebarOpen = $state(false);
+  let mobileSidebar = $state<'action' | 'swipe' | null>(null);
+  const mobileSidebarOpen = $derived(mobileSidebar !== null);
   let quickFind = $state.raw<QuickFindState>();
   let quickFindImage = $state.raw<Attachment | null>(null);
   let QuickFind = $state.raw<typeof import('./components/QuickFind.svelte').default>();
@@ -1799,7 +1800,7 @@
   function toggleSidebar() {
     if (quietMode) return toggleQuietMode();
     if (narrowSidebar.current) {
-      mobileSidebarOpen = !mobileSidebarOpen;
+      mobileSidebar = mobileSidebarOpen ? null : 'action';
       return;
     }
     sidebarCollapsed = !sidebarCollapsed;
@@ -4592,7 +4593,7 @@
 
   function showIncoming(item: Item) {
     addDeviceOpen = onboardingOpen = settingsOpen = false;
-    mobileSidebarOpen = false;
+    mobileSidebar = null;
     void jumpToResult(item);
   }
 
@@ -5877,7 +5878,7 @@
       settingsOpen && (() => { settingsOpen = false; storageInitialAction = 'none'; }),
       importModal.open && (() => { importModal = { open: false, batch: null }; }),
       (quickFind || lightboxEntry || readerLink) && goBack,
-      !quietMode && mobileSidebarOpen && (() => mobileSidebarOpen = false),
+      !quietMode && mobileSidebarOpen && (() => mobileSidebar = null),
       !quietMode && threadForm && (() => { threadForm = undefined; }),
       !hiddenDrawer && (aroundAnchor || inspectedTarget || activeReplyParent || pinnedDrawerOpen) && closeDrawers,
       (semanticView ? semanticRef?.escapeLayer() : browseRef?.escapeLayer()),
@@ -5907,7 +5908,7 @@
     if (sidebarCoversWorkspace) {
       if (matchesHotkey(e, hotkeys.toggle_sidebar) || matchesHotkey(e, hotkeys.escape)) {
         e.preventDefault();
-        if (!e.repeat) mobileSidebarOpen = false;
+        if (!e.repeat) mobileSidebar = null;
       }
       return;
     }
@@ -6796,7 +6797,7 @@
     {/if}
     <div class="flex-1 min-h-0 flex overflow-hidden"
       {@attach narrowSidebar.current && !quietMode && !modalActive && !menuAnchor
-        ? sidebarSwipe(mobileSidebarOpen, open => mobileSidebarOpen = open) : undefined}>
+        ? sidebarSwipe(mobileSidebarOpen, open => mobileSidebar = open ? 'swipe' : null) : undefined}>
       <Sidebar
         bind:this={sidebarRef}
         {categories}
@@ -6813,7 +6814,7 @@
         {activeNav}
         collapsed={sidebarCollapsed || quietMode}
         mobile={narrowSidebar.current}
-        mobileOpen={mobileSidebarOpen && !quietMode}
+        openedBy={quietMode ? null : mobileSidebar}
         {tauriMac}
         quickFindCombo={hotkeys.quick_find}
         settingsCombo={hotkeys.open_settings}
@@ -6863,7 +6864,7 @@
         onDropFilesOnChannel={dropOnChannel}
         onRenameChannel={handleRenameChannel}
         {channelActions}
-        onCloseMobile={() => (mobileSidebarOpen = false)}
+        onCloseMobile={() => (mobileSidebar = null)}
       />
 
       {#snippet selectionActions()}
@@ -6901,7 +6902,7 @@
               {sidebarCollapsed}
               {tauriMac}
               onToggleSidebar={toggleSidebar}
-              onOpenMobileSidebar={() => (mobileSidebarOpen = true)}
+              onOpenMobileSidebar={() => (mobileSidebar = 'action')}
               onBack={goBack}
               onOpenLightbox={openLightbox}
               onOpenReader={openReader}
@@ -6926,7 +6927,7 @@
             refreshNonce={tabDumpRefreshNonce}
             onBack={goBack}
             onToggleSidebar={toggleSidebar}
-            onOpenMobileSidebar={() => (mobileSidebarOpen = true)}
+            onOpenMobileSidebar={() => (mobileSidebar = 'action')}
             onOpenLightbox={openLightbox}
             onOpenReader={openReader}
             onItemContextMenu={openItemContextMenu}
