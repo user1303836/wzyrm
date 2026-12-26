@@ -421,6 +421,8 @@ test('Back restores literal Quick Find words without turning them into filters',
 
 test('Back restores a refined visual Quick Find from its signature without uploading the image again', async t => {
   const page = await workspace(t);
+  // Resolving the startup library also refreshes any already-open visual search.
+  await page.waitForURL('**/#channel/general');
   const requests = [];
   page.on('request', req => {
     if (req.url().includes('/api/v1/search/similar')) requests.push(req.headers()['content-type']);
