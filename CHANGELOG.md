@@ -4,6 +4,15 @@ All notable changes to `wzyrm` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and `wzyrm` adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.31] - 2026-12-26
+
+Fixes repeated re-pairing on Android after scanning a QR code, closing and reopening the app, or unlocking the phone.
+
+### Fixed
+
+- **Persistent Android App & WebView Pairing (`mobile/android/`, `ui/`, `internal/api/`):** Scanning a pairing QR code on Android now checks for an existing session first and offers **Pair in Android app** (handing off the unused invitation via `wzyrm://pair` before redeeming it in Chrome's separate cookie jar), saves the hub URL, device token, and library ID synchronously on an I/O thread before navigation, restores and flushes the `wzyrm_session` cookie prior to WebView loads, clears stale conflicting bearers, acknowledges in-app claims via same-origin top-frame `WzyrmSession` messaging so the Share Sheet stays in sync, ignores already-consumed Recents intents, and strips `/pair` from saved URLs and restored history.
+- **Phone Unlock & Reconnect Resilience:** Automatically repairs dropped WebView session cookies and retries failed main-frame loads on resume without discarding the active view; updates `internal/api/server.go` to return `503 auth_unavailable` instead of `401` on transient credential-lookup errors; and updates the web client so transient offline/proxy errors trigger reconnection rather than bouncing back to the pairing screen.
+
 ## [0.4.30] - 2026-12-25
 
 Optional Discord-to-wzyrm migration (`Settings → Import` + `wzyrm import` CLI) supporting Bring-Your-Own-Bot live servers, offline archives (DiscordChatExporter, Discrub, Official Data Package, and `second-skin`), and RAM-only Direct Account Sessions for DMs, with native Discord filters, lazy-paginated preview & curation, resumable checkpoints, and 1-click Undo rollback.

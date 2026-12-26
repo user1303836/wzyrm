@@ -5441,7 +5441,7 @@ dependencies = [
 
 [[package]]
 name = "wzyrm-desktop"
-version = "0.4.30"
+version = "0.4.31"
 dependencies = [
  "block2",
  "drag",
