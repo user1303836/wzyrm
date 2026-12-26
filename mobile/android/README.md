@@ -2,6 +2,8 @@
 
 Native Kotlin client targeting API 29–35, including Samsung Galaxy S25. Sideloadable directly as an APK with no Play Store account or keystore setup required.
 
+Scan the hub’s QR code with your phone camera and choose **Pair in Android app**. You can also paste a fresh link into **Hub Settings** or select **Nearby on this Wi-Fi**. Compare the code with the computer, approve it and wait for your library to open. The app and Android share sheet now use the same saved connection. **Continue in browser** pairs that browser separately.
+
 ## What's Included
 
 - **Edge-to-edge WebView hub client (`MainActivity`):** Connects to your Tailscale Serve (`https://<host>.ts.net`) or LAN `wzyrmd` hub with live light/dark status-bar sync, pull-to-refresh, `<input type="file">` picker, external off-hub links opening in Chrome/default browser, and native `DownloadManager` downloads.

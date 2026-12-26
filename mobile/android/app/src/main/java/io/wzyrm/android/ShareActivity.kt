@@ -237,12 +237,11 @@ class ShareActivity : AppCompatActivity() {
 
     private fun loadLiveChannels() {
         val app = application as WzyrmApp
-        val hubUrl = app.hubConfig.getHubUrl()
-        val token = app.hubConfig.getAuthToken()
+        val hub = app.hubConfig.connection()
         lifecycleScope.launch {
             try {
-                val live = app.apiClient.listChannels(hubUrl, token)
-                if (live.isNotEmpty() && app.hubConfig.getHubUrl() == hubUrl && !submitting) {
+                val live = app.apiClient.listChannels(hub.url, hub.token)
+                if (live.isNotEmpty() && app.hubConfig.connection() == hub && !submitting) {
                     val selected = channels.firstOrNull { it.slug == selectedSlug && userSelectedChannel }
                     app.hubConfig.saveCachedChannels(live)
                     channels = live

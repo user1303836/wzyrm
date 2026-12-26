@@ -53,20 +53,40 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
 
     fun isConfigured(): Boolean = HubUrl.isValid(getHubUrl())
 
+    @Synchronized
+    internal fun connection() = HubConnection(getHubUrl(), getAuthToken())
+
+    internal fun needsWebUpdate() = prefs.getBoolean(KEY_WEB_UPDATE, false)
+
+    @Synchronized
+    internal fun webUpdated(expected: HubConnection) {
+        if (connection() == expected && needsWebUpdate()) prefs.edit().remove(KEY_WEB_UPDATE).apply()
+    }
+
     fun tokenForHub(hubUrl: String, input: String?): String? {
         val token = input?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         if (token == getAuthToken() && !HubUrl.isSameOrigin(getHubUrl(), HubUrl.normalize(hubUrl))) return null
         return token
     }
 
-    fun save(hubUrl: String, authToken: String?, libraryId: String? = null) {
+    @Synchronized
+    internal fun saveWebSession(expected: HubConnection, token: String, libraryId: String?): Boolean {
+        val current = connection()
+        // A failed commit can still publish its value to in-process readers. Allow that same write to retry.
+        if (current != expected && !(needsWebUpdate() && current == expected.copy(token = token))) return false
+        return save(expected.url, token, libraryId)
+    }
+
+    @Synchronized
+    fun save(hubUrl: String, authToken: String?, libraryId: String? = null): Boolean {
         val previousUrl = getHubUrl()
         val previousLibraryId = getLibraryId()
         val normalized = HubUrl.normalize(hubUrl)
         val cleanedToken = tokenForHub(normalized, authToken).orEmpty()
         val cleanedLibraryId = libraryId?.trim().orEmpty()
-        prefs.edit()
+        return prefs.edit()
             .putString(KEY_HUB_URL, normalized)
+            .putBoolean(KEY_WEB_UPDATE, true)
             .apply {
                 val sameLibrary = cleanedLibraryId.isNotEmpty() && cleanedLibraryId == previousLibraryId
                 if (!sameLibrary && (normalized != previousUrl ||
@@ -80,7 +100,7 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
                     normalized != previousUrl -> remove(KEY_LIBRARY_ID)
                 }
             }
-            .apply()
+            .commit()
     }
 
     fun setLibraryId(libraryId: String?) {
@@ -149,6 +169,7 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
         private const val PREFS_NAME = "wzyrm_hub_config"
         private const val KEY_HUB_URL = "hub_url"
         private const val KEY_AUTH_TOKEN = "auth_token"
+        private const val KEY_WEB_UPDATE = "web_update"
         private const val KEY_LIBRARY_ID = "library_id"
         private const val RECENT_LIMIT = 4
         private const val KEY_RECENT_CHANNELS = "recent_share_channels"

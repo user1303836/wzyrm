@@ -27,8 +27,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 class SetupActivity : AppCompatActivity() {
@@ -113,7 +115,8 @@ class SetupActivity : AppCompatActivity() {
             renderNearbyHubs(hubs)
         }
 
-        handleIncomingPairingIntent(intent)
+        launchedViaDeepLink = savedInstanceState?.getBoolean(STATE_DEEP_LINK) == true
+        handleIncomingPairingIntent(intent, savedInstanceState != null)
     }
 
     override fun onStart() {
@@ -132,6 +135,11 @@ class SetupActivity : AppCompatActivity() {
         handleIncomingPairingIntent(intent)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(STATE_DEEP_LINK, launchedViaDeepLink)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onDestroy() {
         pairingGeneration++
         pairingJob?.cancel()
@@ -139,13 +147,21 @@ class SetupActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun handleIncomingPairingIntent(incoming: Intent?) {
-        val rawUri = incoming?.dataString?.trim().orEmpty()
-        if (rawUri.isEmpty()) return
-        val link = HubUrl.parsePairingLink(rawUri) ?: return
+    private fun handleIncomingPairingIntent(incoming: Intent, restored: Boolean = false) {
+        val data = incoming.dataString
+        incoming.data = null
+        val link = HubUrl.incomingPairing(data, incoming.flags, restored)
+        if (link == null) {
+            val history = incoming.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+            val pairingTask = launchedViaDeepLink || data != null
+            if ((restored || history) && pairingTask && pairingJob == null &&
+                (application as WzyrmApp).hubConfig.isConfigured()) {
+                openMain()
+                finish()
+            }
+            return
+        }
         launchedViaDeepLink = true
-        hubUrlInput.setText(rawUri)
-        tokenInput.setText("")
         startPairing(link)
     }
 
@@ -292,16 +308,26 @@ class SetupActivity : AppCompatActivity() {
         }
 
         val token = connectionToken(normalized)
-        val app = application as WzyrmApp
-        val hadToken = app.hubConfig.getAuthToken() != null
         val knownLibraryId = if (testedHubUrl == normalized) testedLibraryId else null
-        app.hubConfig.save(normalized, token, knownLibraryId)
+        setBusy(true)
+        lifecycleScope.launch { saveLogin(normalized, token, knownLibraryId) }
+    }
 
-        // Warm channels and persist library_id on appScope so it completes after SetupActivity finishes.
+    private suspend fun saveLogin(normalized: String, token: String?, knownLibraryId: String?) {
+        val app = application as WzyrmApp
+        if (!withContext(Dispatchers.IO) { app.hubConfig.save(normalized, token, knownLibraryId) }) {
+            pairingCard.visibility = View.GONE
+            tokenInput.setText(token.orEmpty())
+            showStatus(getString(R.string.setup_error_save), isError = true)
+            setBusy(false)
+            return
+        }
+
+        val saved = HubConnection(normalized, token)
         app.appScope.launch {
             try {
                 val channels = app.apiClient.listChannels(normalized, token)
-                if (channels.isNotEmpty() && app.hubConfig.getHubUrl() == normalized) {
+                if (channels.isNotEmpty() && app.hubConfig.connection() == saved) {
                     app.hubConfig.saveCachedChannels(channels)
                 }
             } catch (_: Exception) {
@@ -316,18 +342,21 @@ class SetupActivity : AppCompatActivity() {
                         null
                     }
                 }
-                if (!remoteLibraryId.isNullOrBlank() && app.hubConfig.getHubUrl() == normalized) {
+                if (!remoteLibraryId.isNullOrBlank() && app.hubConfig.connection() == saved) {
                     app.hubConfig.setLibraryId(remoteLibraryId)
                 }
             }
         }
 
-        val resultIntent = Intent().putExtra(EXTRA_TOKEN_CLEARED, hadToken && token == null)
-        setResult(RESULT_OK, resultIntent)
-        if (isTaskRoot) {
-            startActivity(Intent(this, MainActivity::class.java))
-        }
+        setResult(RESULT_OK)
+        if (isTaskRoot || launchedViaDeepLink) openMain()
         finish()
+    }
+
+    private fun openMain() {
+        startActivity(Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        })
     }
 
     private fun startPairing(link: PairingLink) {
@@ -336,6 +365,8 @@ class SetupActivity : AppCompatActivity() {
         val app = application as WzyrmApp
         val (deviceName, devicePlatform) = deviceIdentity()
 
+        hubUrlInput.setText(link.hubUrl)
+        tokenInput.setText("")
         setBusy(true)
         pairingCard.visibility = View.GONE
         showStatus(getString(R.string.setup_pairing_starting), isError = false, neutral = true)
@@ -354,7 +385,7 @@ class SetupActivity : AppCompatActivity() {
                     }
                 )
                 if (gen != pairingGeneration) return@launch
-                completePairedLogin(link.hubUrl, claimed, fallbackLibraryId = null)
+                saveLogin(link.hubUrl, claimed.sessionToken, claimed.libraryId)
             } catch (_: CancellationException) {
                 if (gen == pairingGeneration) {
                     pairingCard.visibility = View.GONE
@@ -400,7 +431,7 @@ class SetupActivity : AppCompatActivity() {
                     }
                 )
                 if (gen != pairingGeneration) return@launch
-                completePairedLogin(hub.url, claimed, fallbackLibraryId = hub.libraryId)
+                saveLogin(hub.url, claimed.sessionToken, claimed.libraryId ?: hub.libraryId)
             } catch (_: CancellationException) {
                 if (gen == pairingGeneration) {
                     pairingCard.visibility = View.GONE
@@ -444,31 +475,6 @@ class SetupActivity : AppCompatActivity() {
         }
         pairingSubtitle.text = getString(R.string.setup_pairing_waiting)
         pairingCard.visibility = View.VISIBLE
-    }
-
-    private fun completePairedLogin(hubUrl: String, claimed: PairingClaimResult, fallbackLibraryId: String?) {
-        val app = application as WzyrmApp
-        val resolvedLibraryId = claimed.libraryId ?: fallbackLibraryId
-        app.hubConfig.save(hubUrl, claimed.sessionToken, resolvedLibraryId)
-        app.appScope.launch {
-            try {
-                val channels = app.apiClient.listChannels(hubUrl, claimed.sessionToken)
-                if (channels.isNotEmpty() && app.hubConfig.getHubUrl() == hubUrl) {
-                    app.hubConfig.saveCachedChannels(channels)
-                }
-            } catch (_: Exception) {
-            }
-        }
-
-        val resultIntent = Intent().putExtra(EXTRA_TOKEN_CLEARED, false)
-        setResult(RESULT_OK, resultIntent)
-        if (isTaskRoot || launchedViaDeepLink) {
-            val mainIntent = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            startActivity(mainIntent)
-        }
-        finish()
     }
 
     private fun deviceIdentity(): Pair<String, String> {
@@ -517,6 +523,6 @@ class SetupActivity : AppCompatActivity() {
     }
 
     companion object {
-        const val EXTRA_TOKEN_CLEARED = "token_cleared"
+        private const val STATE_DEEP_LINK = "deep_link"
     }
 }

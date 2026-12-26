@@ -130,10 +130,12 @@ class WzyrmApiClient(
         pairToken: String,
         deviceName: String,
         deviceKind: String = "android",
-        devicePlatform: String = "Android"
+        devicePlatform: String = "Android",
+        pairingId: String? = null
     ): PairingRequestResult = withContext(Dispatchers.IO) {
         val base = HubUrl.normalize(hubUrl)
         val payload = JSONObject()
+            .put("id", pairingId)
             .put("pair_token", pairToken)
             .put("device_name", deviceName.trim().ifEmpty { "Android" })
             .put("device_kind", deviceKind)
@@ -151,6 +153,7 @@ class WzyrmApiClient(
             val obj = JSONObject(raw)
             val id = obj.optNonNullString("id", "").trim()
             if (id.isEmpty()) throw IOException("Pairing response missing id")
+            if (pairingId != null && id != pairingId) throw IOException("Pairing link does not match this code")
             PairingRequestResult(
                 id = id,
                 verifyCode = obj.optNonNullString("verify_code", "").trim(),
@@ -273,6 +276,7 @@ class WzyrmApiClient(
         val requested = requestPairing(
             hubUrl = link.hubUrl,
             pairToken = link.pairToken,
+            pairingId = link.id,
             deviceName = deviceName,
             deviceKind = deviceKind,
             devicePlatform = devicePlatform

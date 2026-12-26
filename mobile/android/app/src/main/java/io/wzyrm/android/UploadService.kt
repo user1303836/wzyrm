@@ -44,9 +44,9 @@ class UploadService : Service() {
                 if (queue.cancel(id)) UploadNotifications.postCancelled(this)
             }
             ACTION_ENQUEUE -> {
-                val config = (application as WzyrmApp).hubConfig
+                val hub = (application as WzyrmApp).hubConfig.connection()
                 val channel = intent.getStringExtra(EXTRA_CHANNEL_SLUG).orEmpty()
-                queue.enqueue(UploadTask(noBackupFilesDir, config.getHubUrl(), config.getAuthToken(), id, channel))
+                queue.enqueue(UploadTask(noBackupFilesDir, hub.url, hub.token, id, channel))
             }
         }
         drainQueue()

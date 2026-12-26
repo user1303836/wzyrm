@@ -23,6 +23,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -40,13 +41,15 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.security.MessageDigest
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -58,8 +61,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var offlineUrlText: TextView
     private lateinit var offlineErrorDetail: TextView
 
-    private var loadedHubUrl: String = ""
-    private var clearWebTokenOnNextLoad: Boolean = false
+    private lateinit var session: WebViewSession
+    private var loaded: HubConnection? = null
+    private var loadJob: Job? = null
+    private var retryJob: Job? = null
+    private var retryDelay = 1000L
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingMicrophone: PermissionRequest? = null
 
@@ -69,13 +75,10 @@ class MainActivity : AppCompatActivity() {
     private val setupLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.data?.getBooleanExtra(SetupActivity.EXTRA_TOKEN_CLEARED, false) == true) {
-            clearWebTokenOnNextLoad = true
-        }
         val config = (application as WzyrmApp).hubConfig
         if (config.isConfigured()) {
-            loadHub(force = true)
-        } else if (loadedHubUrl.isEmpty()) {
+            loadHub(force = result.resultCode == RESULT_OK && config.needsWebUpdate())
+        } else if (loaded == null) {
             finish()
         }
     }
@@ -157,6 +160,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         configurePullToRefresh()
+        session = WebViewSession(application as WzyrmApp, webView) { loaded = it }
         configureWebView()
         configureBackNavigation()
         requestNotificationPermissionIfNeeded()
@@ -169,13 +173,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if ((application as WzyrmApp).hubConfig.isConfigured()) loadHub(force = false)
+    }
+
     override fun onResume() {
         super.onResume()
         val config = (application as WzyrmApp).hubConfig
         val currentConfigured = config.getHubUrl()
-        if (currentConfigured.isNotEmpty() && currentConfigured != loadedHubUrl) {
-            loadHub(force = true)
-        }
+        if (config.isConfigured()) loadHub(force = false)
         lifecycleScope.launch {
             val ids = withContext(Dispatchers.IO) {
                 PendingShare.pendingIds(noBackupFilesDir, currentConfigured, config.getLibraryId())
@@ -196,6 +204,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        retryJob?.cancel()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        session.flush()
+        super.onStop()
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applySystemBarAppearance(isSystemDarkMode())
@@ -205,6 +223,8 @@ class MainActivity : AppCompatActivity() {
         cancelPendingMicrophone()
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
+        loadJob?.cancel()
+        session.detach()
         webView.removeJavascriptInterface(JS_BRIDGE_NAME)
         webView.destroy()
         super.onDestroy()
@@ -217,7 +237,7 @@ class MainActivity : AppCompatActivity() {
             offlineContainer.visibility == View.VISIBLE || !isPageAtTop || webView.scrollY > 0
         }
         swipeRefresh.setOnRefreshListener {
-            if (loadedHubUrl.isNotEmpty()) {
+            if (loaded != null) {
                 webView.reload()
             } else {
                 swipeRefresh.isRefreshing = false
@@ -277,7 +297,15 @@ class MainActivity : AppCompatActivity() {
                 loadingBar.visibility = View.GONE
                 val hub = (application as WzyrmApp).hubConfig.getHubUrl()
                 if (view != null && url != null && hub.isNotEmpty() && HubUrl.isSameOrigin(hub, url)) {
-                    syncTokenAndHooks(view)
+                    if (offlineContainer.visibility != View.VISIBLE) retryDelay = 1000L
+                    session.pageFinished()
+                    installPageHooks(view)
+                }
+            }
+
+            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, response: WebResourceResponse?) {
+                if (request?.isForMainFrame == true && response != null && response.statusCode in 500..599) {
+                    showOfflineState(response.reasonPhrase)
                 }
             }
 
@@ -287,8 +315,6 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame != true) return
-                swipeRefresh.isRefreshing = false
-                loadingBar.visibility = View.GONE
                 showOfflineState(error?.description?.toString())
             }
         }
@@ -360,19 +386,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadHub(force: Boolean) {
-        val hubUrl = (application as WzyrmApp).hubConfig.getHubUrl()
-        if (!HubUrl.isValid(hubUrl)) {
+        val config = (application as WzyrmApp).hubConfig
+        val hub = config.connection()
+        if (hub.origin == null) {
             openSetup()
             return
         }
-        if (!force && hubUrl == loadedHubUrl) return
-        loadedHubUrl = hubUrl
+        val previous = if (force || offlineContainer.visibility == View.VISIBLE) null else loaded
+        if (previous == hub && (hub.deviceToken == null || loadJob?.isActive == true)) return
+        retryJob?.cancel()
+        loadJob?.cancel()
+        loaded = hub
         offlineContainer.visibility = View.GONE
-        webView.loadUrl(hubUrl)
+        loadJob = lifecycleScope.launch {
+            try {
+                val ready = session.prepare(hub, previous) ?: return@launch
+                if (config.connection() != ready) return@launch
+                loaded = ready
+                session.attach(ready)
+                webView.loadUrl(ready.url)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showOfflineState(e.message)
+            }
+        }
     }
 
     private fun showOfflineState(detail: String?) {
-        offlineUrlText.text = loadedHubUrl
+        swipeRefresh.isRefreshing = false
+        loadingBar.visibility = View.GONE
+        offlineUrlText.text = loaded?.url
         if (!detail.isNullOrBlank()) {
             offlineErrorDetail.text = detail
             offlineErrorDetail.visibility = View.VISIBLE
@@ -380,6 +424,14 @@ class MainActivity : AppCompatActivity() {
             offlineErrorDetail.visibility = View.GONE
         }
         offlineContainer.visibility = View.VISIBLE
+        retryJob?.cancel()
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            retryJob = lifecycleScope.launch {
+                delay(retryDelay)
+                retryDelay = (retryDelay * 2).coerceAtMost(30000L)
+                if (offlineContainer.visibility == View.VISIBLE) loadHub(force = true)
+            }
+        }
     }
 
     private fun openSetup() {
@@ -421,10 +473,9 @@ class MainActivity : AppCompatActivity() {
                 if (!userAgent.isNullOrBlank()) {
                     addRequestHeader("User-Agent", userAgent)
                 }
-                val config = (application as WzyrmApp).hubConfig
-                val token = config.getAuthToken()
-                if (!token.isNullOrEmpty() && HubUrl.isSameOrigin(config.getHubUrl(), url)) {
-                    addRequestHeader("Authorization", "Bearer $token")
+                val hub = (application as WzyrmApp).hubConfig.connection()
+                if (hub.token != null && HubUrl.isSameOrigin(hub.url, url)) {
+                    addRequestHeader("Authorization", "Bearer ${hub.token}")
                 }
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
@@ -437,35 +488,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun syncTokenAndHooks(view: WebView) {
-        val token = (application as WzyrmApp).hubConfig.getAuthToken()
-        val clearToken = clearWebTokenOnNextLoad && token == null
-        clearWebTokenOnNextLoad = false
-        val tokenExpr = if (token != null) JSONObject.quote(token) else "null"
-        val tokenFpExpr = if (token != null) JSONObject.quote(tokenFingerprint(token)) else "null"
+    private fun installPageHooks(view: WebView) {
         val script = """
             (function() {
               try {
-                var desired = $tokenExpr;
-                var desiredFp = $tokenFpExpr;
-                var shouldClear = $clearToken;
-                var current = localStorage.getItem('wzyrm_token');
-                if (shouldClear && current !== null) {
-                  localStorage.removeItem('wzyrm_token');
-                  sessionStorage.removeItem('wzyrm_android_tok_fp');
-                  location.reload();
-                  return;
-                }
-                if (desired && current !== desired) {
-                  localStorage.setItem('wzyrm_token', desired);
-                  if (sessionStorage.getItem('wzyrm_android_tok_fp') !== desiredFp) {
-                    sessionStorage.setItem('wzyrm_android_tok_fp', desiredFp);
-                    location.reload();
-                    return;
-                  }
-                } else if (desired && sessionStorage.getItem('wzyrm_android_tok_fp') !== desiredFp) {
-                  sessionStorage.setItem('wzyrm_android_tok_fp', desiredFp);
-                }
                 var reportTheme = function() {
                   var meta = document.querySelector('meta[name="theme-color"]');
                   var bg = (meta && meta.getAttribute('content')) || '';
@@ -493,11 +519,6 @@ class MainActivity : AppCompatActivity() {
             })();
         """.trimIndent()
         view.evaluateJavascript(script, null)
-    }
-
-    private fun tokenFingerprint(token: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
-        return digest.take(8).joinToString("") { String.format(Locale.US, "%02x", it) }
     }
 
     private fun pickerMimeType(value: String): String? {

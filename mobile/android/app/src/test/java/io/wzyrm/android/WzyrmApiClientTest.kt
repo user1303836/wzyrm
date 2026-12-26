@@ -218,7 +218,7 @@ class WzyrmApiClientTest {
         )
 
         var shownCode = ""
-        val link = PairingLink(hubUrl = server.url("/").toString(), pairToken = "ptok_secret")
+        val link = requireNotNull(HubUrl.parsePairingLink(server.url("/#pair=pair_1&token=ptok_secret").toString()))
         val claimed = client.pairDevice(
             link = link,
             deviceName = "Galaxy S25",
@@ -238,6 +238,7 @@ class WzyrmApiClientTest {
         assertEquals("/api/v1/pairing/request", req1.path)
         assertNull(req1.getHeader("Authorization"))
         val req1Body = JSONObject(req1.body.readUtf8())
+        assertEquals("pair_1", req1Body.getString("id"))
         assertEquals("ptok_secret", req1Body.getString("pair_token"))
         assertEquals("Galaxy S25", req1Body.getString("device_name"))
         assertEquals("android", req1Body.getString("device_kind"))

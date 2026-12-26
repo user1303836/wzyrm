@@ -1,12 +1,14 @@
 package io.wzyrm.android
 
+import android.content.Intent
 import java.net.URI
 import java.net.URLDecoder
 import java.util.Locale
 
 data class PairingLink(
     val hubUrl: String,
-    val pairToken: String
+    val pairToken: String,
+    val id: String? = null
 )
 
 object HubUrl {
@@ -15,7 +17,18 @@ object HubUrl {
     private val IPV4_172_REGEX = Regex("^172\\.(\\d+)\\.")
     private val IPV4_100_REGEX = Regex("^100\\.(\\d+)\\.")
 
-    fun normalize(raw: String): String = withScheme(raw.substringBefore('#').substringBefore('?'))
+    fun normalize(raw: String): String {
+        val base = withScheme(raw.substringBefore('#').substringBefore('?'))
+        val uri = runCatching { URI(base) }.getOrNull() ?: return base
+        return if (uri.path.equals("/pair", ignoreCase = true)) extractOrigin(uri) ?: base else base
+    }
+
+    fun origin(url: String): String? = runCatching { extractOrigin(URI(url)) }.getOrNull()
+
+    fun incomingPairing(data: String?, flags: Int, restored: Boolean): PairingLink? {
+        if (restored || flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
+        return parsePairingLink(data.orEmpty())
+    }
 
     private fun withScheme(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
@@ -27,31 +40,11 @@ object HubUrl {
         return "$scheme://$trimmed"
     }
 
-    fun isValid(raw: String): Boolean {
-        val normalized = normalize(raw)
-        if (normalized.isEmpty()) return false
-        return try {
-            val uri = URI(normalized)
-            val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
-            if (scheme != "http" && scheme != "https") return false
-            !uri.host.isNullOrBlank() && uri.rawUserInfo == null && (uri.port == -1 || uri.port in 1..65535)
-        } catch (_: Exception) {
-            false
-        }
-    }
+    fun isValid(raw: String): Boolean = origin(normalize(raw)) != null
 
     fun isSameOrigin(hubUrl: String, targetUrl: String): Boolean {
-        return try {
-            val a = URI(normalize(hubUrl))
-            val b = URI(targetUrl.trim())
-            val schemeA = a.scheme?.lowercase(Locale.US) ?: return false
-            val schemeB = b.scheme?.lowercase(Locale.US) ?: return false
-            val hostA = a.host?.lowercase(Locale.US) ?: return false
-            val hostB = b.host?.lowercase(Locale.US) ?: return false
-            schemeA == schemeB && hostA == hostB && effectivePort(schemeA, a.port) == effectivePort(schemeB, b.port)
-        } catch (_: Exception) {
-            false
-        }
+        val hub = origin(normalize(hubUrl)) ?: return false
+        return hub == origin(targetUrl.trim())
     }
 
     fun parsePairingLink(raw: String): PairingLink? {
@@ -61,7 +54,7 @@ object HubUrl {
         return try {
             val normalizedInput = if (EXPLICIT_SCHEME_REGEX.containsMatchIn(trimmed) || NON_PORT_SCHEME_REGEX.containsMatchIn(trimmed)) {
                 trimmed
-            } else if (trimmed.contains("/pair", ignoreCase = true) && trimmed.contains("?")) {
+            } else if (trimmed.contains("/pair", ignoreCase = true) || trimmed.contains("#pair")) {
                 withScheme(trimmed)
             } else {
                 return null
@@ -69,29 +62,40 @@ object HubUrl {
 
             val uri = URI(normalizedInput)
             val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
+            val fragment = uri.rawFragment.orEmpty().removePrefix("/")
+            val pairHash = Regex("^pair[?&=/]").containsMatchIn(fragment)
+            val path = uri.path.orEmpty().trimEnd('/')
             val params = parseQueryParams(uri.rawQuery)
-            val pairToken = (params["p"] ?: params["pair_token"])?.trim().orEmpty()
-            if (pairToken.isEmpty() || pairToken.any(Char::isWhitespace)) return null
-
-            if (scheme == "wzyrm") {
-                val host = uri.host?.lowercase(Locale.US).orEmpty()
-                val path = uri.path?.trim('/').orEmpty().lowercase(Locale.US)
-                if (host != "pair" && path != "pair") return null
-                val targetRaw = (params["url"] ?: params["hub"])?.trim().orEmpty()
-                if (targetRaw.isEmpty()) return null
-                val targetHub = normalize(targetRaw)
-                if (!isValid(targetHub)) return null
-                return PairingLink(hubUrl = extractOrigin(URI(targetHub)) ?: return null, pairToken = pairToken)
+            val hub = when (scheme) {
+                "wzyrm" -> {
+                    if (!uri.host.equals("pair", ignoreCase = true) || path.isNotEmpty() ||
+                        uri.port != -1 || uri.rawUserInfo != null || fragment.isNotEmpty()) return null
+                    val target = listOfNotNull(params["url"], params["hub"]).singleOrNull() ?: return null
+                    origin(normalize(target)) ?: return null
+                }
+                "http", "https" -> {
+                    if (!path.equals("/pair", ignoreCase = true) && !(path.isEmpty() && pairHash)) return null
+                    if (fragment.startsWith("pair/")) {
+                        val parts = fragment.drop(5).split('/')
+                        if (parts.size > 2) return null
+                        if (parts.size == 2) require(params.put("id", parts.first()) == null)
+                        require(params.put("p", parts.last()) == null)
+                    } else {
+                        val fields = parseQueryParams(if (pairHash && !fragment.startsWith("pair=")) fragment.drop(5) else fragment)
+                        val pairKey = if (fields.keys.any { it in TOKEN_KEYS }) "id" else "p"
+                        for ((key, value) in fields) {
+                            require(params.put(if (key == "pair") pairKey else key, value) == null)
+                        }
+                    }
+                    extractOrigin(uri) ?: return null
+                }
+                else -> return null
             }
-
-            if (scheme == "http" || scheme == "https") {
-                val path = uri.path?.trimEnd('/')?.lowercase(Locale.US).orEmpty()
-                if (path != "/pair") return null
-                val origin = extractOrigin(uri) ?: return null
-                return PairingLink(hubUrl = origin, pairToken = pairToken)
-            }
-
-            null
+            val pairToken = TOKEN_KEYS.mapNotNull { params[it] }.singleOrNull() ?: return null
+            if (!Regex("[A-Za-z0-9._~+/-]{1,512}={0,2}").matches(pairToken)) return null
+            val id = params["id"]
+            if (id != null && !Regex("[A-Za-z0-9_-]{1,128}").matches(id)) return null
+            PairingLink(hub, pairToken, id)
         } catch (_: Exception) {
             null
         }
@@ -100,8 +104,9 @@ object HubUrl {
     private fun extractOrigin(uri: URI): String? {
         val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
         if (scheme != "http" && scheme != "https") return null
-        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+        val host = uri.host?.takeIf { it.isNotBlank() }?.lowercase(Locale.US) ?: return null
         val port = uri.port
+        if (uri.rawUserInfo != null || (port != -1 && port !in 1..65535)) return null
         val defaultPort = if (scheme == "https") 443 else 80
         return if (port > 0 && port != defaultPort) {
             "$scheme://$host:$port"
@@ -110,17 +115,16 @@ object HubUrl {
         }
     }
 
-    private fun parseQueryParams(rawQuery: String?): Map<String, String> {
-        if (rawQuery.isNullOrBlank()) return emptyMap()
+    private val TOKEN_KEYS = listOf("p", "pair_token", "token")
+
+    private fun parseQueryParams(rawQuery: String?): MutableMap<String, String> {
         val out = LinkedHashMap<String, String>()
-        rawQuery.split('&').forEach { pair ->
+        rawQuery.orEmpty().split('&').forEach { pair ->
             if (pair.isEmpty()) return@forEach
             val idx = pair.indexOf('=')
             val key = decodeQueryComponent(if (idx >= 0) pair.substring(0, idx) else pair)
             val value = if (idx >= 0) decodeQueryComponent(pair.substring(idx + 1)) else ""
-            if (key.isNotEmpty() && !out.containsKey(key)) {
-                out[key] = value
-            }
+            if (key.isNotEmpty()) require(out.put(key, value) == null)
         }
         return out
     }
@@ -154,11 +158,6 @@ object HubUrl {
         if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
         val gb = mb / 1024.0
         return String.format(Locale.US, "%.2f GB", gb)
-    }
-
-    private fun effectivePort(scheme: String, port: Int): Int {
-        if (port > 0) return port
-        return if (scheme == "https") 443 else 80
     }
 
     private fun isLocalOrTailnetIpHost(hostSpec: String): Boolean {

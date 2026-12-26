@@ -1,5 +1,6 @@
 package io.wzyrm.android
 
+import android.content.Intent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +8,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HubUrlTest {
+    @Test
+    fun savedPairingAddressesAlwaysReopenAtTheHub() {
+        for (origin in listOf("http://192.168.1.5:8111", "https://desk.tail1234.ts.net")) {
+            for (path in listOf("/pair", "/pair/", "/pair?p=old", "/pair#token=old", "/#pair=old")) {
+                assertEquals(origin, HubUrl.normalize(origin + path))
+            }
+            for (path in listOf("/pair/?p=abc", "/pair#token=abc", "/#pair=abc", "/#/pair?pair_token=abc")) {
+                assertEquals(PairingLink(origin, "abc"), HubUrl.parsePairingLink(origin + path))
+            }
+            assertEquals("$origin/base/pair", HubUrl.normalize("$origin/base/pair"))
+            assertNull(HubUrl.parsePairingLink("$origin/pair?p=abc&p=def"))
+            assertNull(HubUrl.parsePairingLink("$origin/pair?p=abc#token=def"))
+            assertNull(HubUrl.parsePairingLink("$origin/#channel?p=abc"))
+        }
+        assertNull(HubUrl.parsePairingLink("https://a@hub.test/pair?p=abc"))
+        assertNull(HubUrl.parsePairingLink("https://hub.test:99999/pair?p=abc"))
+        assertNull(HubUrl.parsePairingLink("wzyrm://pair?url=desk.ts.net&hub=other.ts.net&p=abc"))
+        assertNull(HubUrl.parsePairingLink("wzyrm://pair?url=desk.ts.net&p=abc&token=def"))
+        assertEquals(PairingLink("https://desk.ts.net", "one+two", "qr_1"),
+            HubUrl.parsePairingLink("wzyrm://pair?url=https%3A%2F%2Fdesk.ts.net&p=one%2Btwo&id=qr_1"))
+    }
+
+    @Test
+    fun aHistoryLaunchOrRestoredActivityNeverReplaysAnInvite() {
+        val uri = "wzyrm://pair?url=https%3A%2F%2Fdesk.ts.net&p=one"
+        assertEquals(PairingLink("https://desk.ts.net", "one"), HubUrl.incomingPairing(uri, 0, false))
+        assertNull(HubUrl.incomingPairing(uri, Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY or Intent.FLAG_ACTIVITY_NEW_TASK, false))
+        assertNull(HubUrl.incomingPairing(uri, 0, true))
+        assertNull(HubUrl.incomingPairing(null, 0, false))
+    }
+
     @Test
     fun normalizeDefaultsTailscaleDomainToHttps() {
         assertEquals("https://mac-mini.tail1234.ts.net", HubUrl.normalize("mac-mini.tail1234.ts.net/"))

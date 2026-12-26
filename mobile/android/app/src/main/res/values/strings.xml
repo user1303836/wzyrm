@@ -15,6 +15,7 @@
     <string name="setup_testing">Checking hub…</string>
     <string name="setup_connected">Connected · v%1$s (%2$d channels)</string>
     <string name="setup_error_empty_url">Enter a hub URL or pairing link first.</string>
+    <string name="setup_error_save">Couldn’t save this connection. Check free space and try saving again.</string>
     <string name="setup_error_invalid_url">Enter a valid http://, https://, or wzyrm://pair link.</string>
     <string name="setup_pairing_starting">Requesting access…</string>
     <string name="setup_pairing_confirm">Confirm %1$s on your hub</string>
