@@ -377,6 +377,15 @@ test('Files List offers long-press selection, hides idle checks and keeps offset
   const list = page.locator('[data-wzyrm-part="files-list"]');
   const rows = list.locator('[data-file-row]');
   await rows.nth(1).waitFor();
+  await page.locator('html').evaluate(el => el.style.fontSize = '120%');
+  await page.locator(rail).waitFor({ state: 'hidden' });
+  const search = list.getByRole('searchbox', { name: 'Search filenames' });
+  assert.ok(await search.evaluate(input => {
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.font = getComputedStyle(input, '::placeholder').font;
+    return input.clientWidth >= ctx.measureText(input.placeholder).width;
+  }));
+  await assertTouchTargets(list.locator('input[type="search"], .extensions button:first-child, th button:visible'));
   const checks = list.getByRole('checkbox');
   assert.equal(await checks.count(), 0);
   await longPressSelect(page, cdp, rows.first().locator('.filename'));

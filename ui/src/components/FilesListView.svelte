@@ -533,6 +533,11 @@
     th.name button { padding-left: 22px; }
   }
   @media (hover: none), (pointer: coarse) {
+    .filtered { --filters: 54px; }
+    .search { flex-basis: clamp(184px, 35cqi, 220px); }
+    .search, .search input, .extensions button, th button { height: 44px; }
+    .extensions button { min-width: 44px; padding-inline: 4px; justify-content: center; }
+    .file { scroll-margin-block-start: calc(var(--filters) + 46px); }
     table:not(.selecting) .check { display: none; }
     .check { position: relative; width: 44px; padding: 0; }
     .check input { appearance: none; display: block; width: 44px; height: 44px; cursor: pointer; }
