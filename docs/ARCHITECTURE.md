@@ -263,7 +263,7 @@ A standalone block keeps its original post URL and stores the source in `canonic
 
 ## 6. Tailscale & Headscale Networking
 
-* The desktop starts `wzyrmd` on loopback (default `127.0.0.1:7433`). Direct loopback requests have owner access. Forwarded requests never inherit it.
+* The desktop starts `wzyrmd` on loopback (default `127.0.0.1:7433`). Direct loopback requests have owner access. Forwarded requests never inherit it. To block DNS rebinding, access without a token or paired session also requires `Host` to be `localhost`, an IP address, the hub’s Tailscale name or the `base_url` host. Other hosts get `pairing_required`.
 * `GET /api/v1/discovery/config` reads the saved Local Wi-Fi setting. Posting `{"enabled":true}` adds an HTTP listener on a private IPv4 address at the same port and advertises that address via mDNS. The daemon restores the setting on restart and follows address changes. Disabling closes the extra socket and its WebSockets. An explicit network `--listen` remains bound.
 * Local Wi-Fi or an explicit network bind requires a paired session or scoped token for remote library access, even in `none` mode. The app shell, health check, public pairing handshake and expiring share links retain their own access rules. Without enforced pairing, a trusted loopback Serve proxy or embedded `tsnet` identity can authenticate a Tailscale peer.
 * `POST /api/v1/pairing` accepts `{"method":"lan"}` or `{"method":"tailscale"}`. The latter requires active HTTPS through Serve or embedded `tsnet`. Both require a successful health check for this library before issuing a five-minute link. Unavailable routes return HTTP 409 with `method`, `error`, `message` and `action`. Older callers can omit the method.

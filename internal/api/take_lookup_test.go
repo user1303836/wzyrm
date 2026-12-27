@@ -574,6 +574,7 @@ func TestTakeRound1StrictContentTypeDupKeysAndEarlyNoStore(t *testing.T) {
 
 		reqRemote := httptest.NewRequest(http.MethodPost, endpoint.path, strings.NewReader(endpoint.body))
 		reqRemote.RemoteAddr = "198.51.100.10:44444"
+		reqRemote.Host = "127.0.0.1:7433"
 		reqRemote.Header.Set("Content-Type", "application/json")
 		recRemote := httptest.NewRecorder()
 		h.ServeHTTP(recRemote, reqRemote)

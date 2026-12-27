@@ -181,6 +181,85 @@ func TestShareTargetAndScopedTokenAuthorization(t *testing.T) {
 	}
 }
 
+func TestDNSRebindingHostCheck(t *testing.T) {
+	srv, database := newTestServer(t)
+	srv.cfg.Server.BaseURL = "https://stash.example.com"
+	srv.SetTailscaleProbe(func(context.Context) model.TailscaleStatus {
+		return model.TailscaleStatus{Connected: true, DNSName: "studio.tail99.ts.net"}
+	})
+	srv.resolver = func(*http.Request) (string, bool) { return "peer@example.com", true }
+	h := srv.Handler()
+	token, _, err := database.CreateAPIToken(t.Context(), "proxy", []string{"*"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const loopback, tailnet = "127.0.0.1:55555", "100.64.1.9:55555"
+	do := func(method, host, remote string, headers map[string]string) int {
+		t.Helper()
+		req := httptest.NewRequest(method, "/api/v1/items", strings.NewReader(`{"channel_slug":"general","body":"x"}`))
+		req.Host, req.RemoteAddr = host, remote
+		if method == http.MethodPost {
+			req.Header.Set("Origin", "http://"+host)
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	for _, host := range []string{
+		"rebind.example:7433", "rebind.example.:7433", "localhost.rebind.example:7433", "127.0.0.1.rebind.example:7433",
+		"studio.tail99.ts.net.rebind.example", "",
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			for name, headers := range map[string]map[string]string{
+				"direct":       nil,
+				"forged login": {"Tailscale-User-Login": "forged"},
+				"forged proxy": {"X-Forwarded-Host": "127.0.0.1:7433", "X-Forwarded-For": "127.0.0.1", "Tailscale-User-Login": "forged"},
+			} {
+				if code := do(method, host, loopback, headers); code != http.StatusUnauthorized && code != http.StatusForbidden {
+					t.Errorf("%s %s with Host %q = %d, want 401 or 403", name, method, host, code)
+				}
+			}
+			if code := do(method, host, tailnet, nil); code != http.StatusUnauthorized && code != http.StatusForbidden {
+				t.Errorf("tailnet %s with Host %q = %d, want 401 or 403", method, host, code)
+			}
+		}
+		if code := do(http.MethodGet, host, loopback, map[string]string{"Authorization": "Bearer " + token}); code != http.StatusOK {
+			t.Errorf("token with Host %q = %d, want 200", host, code)
+		}
+	}
+
+	for _, host := range []string{
+		"127.0.0.1:7433", "localhost:7433", "LOCALHOST:7433", "[::1]:7433", "stash.example.com", "studio.tail99.ts.net", "studio.tail99.ts.net.", "studio",
+	} {
+		if code := do(http.MethodGet, host, loopback, nil); code != http.StatusOK {
+			t.Errorf("local GET with Host %q = %d, want 200", host, code)
+		}
+		if code := do(http.MethodGet, host, loopback, map[string]string{"Tailscale-User-Login": "peer@example.com"}); code != http.StatusOK {
+			t.Errorf("Serve GET with Host %q = %d, want 200", host, code)
+		}
+	}
+	for _, host := range []string{"100.64.1.1", "studio.tail99.ts.net", "studio"} {
+		if code := do(http.MethodGet, host, tailnet, nil); code != http.StatusOK {
+			t.Errorf("tailnet GET with Host %q = %d, want 200", host, code)
+		}
+	}
+
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+	_, resp, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/v1/events", &websocket.DialOptions{
+		Host:       "rebind.example:7433",
+		HTTPHeader: http.Header{"Origin": []string{"http://rebind.example:7433"}},
+	})
+	if err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("rebound WebSocket: resp=%v err=%v, want 401", resp, err)
+	}
+}
+
 func TestCORSAllowlistAndWebSocketOriginCheck(t *testing.T) {
 	srv, _ := newTestServer(t)
 	h := srv.Handler()

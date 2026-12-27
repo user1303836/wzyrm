@@ -187,6 +187,7 @@ func TestNetworkBindsNeverTrustAnonymousPeers(t *testing.T) {
 		}
 		req := httptest.NewRequest("GET", "/api/v1/status", nil)
 		req.RemoteAddr = "127.0.0.1:5001"
+		req.Host = "127.0.0.1:7433"
 		lanAddr := &net.TCPAddr{IP: net.IPv4(192, 168, 0, 2), Port: 7433}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, lanAddr)))

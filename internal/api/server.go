@@ -745,6 +745,30 @@ func (s *Server) isTrustedTailscaleHost(hostname string) bool {
 	return false
 }
 
+// isTrustedHost blocks DNS rebinding. Browsers keep sending the page's domain as Host
+// after it resolves to this hub, and an IP literal can't be rebound.
+func (s *Server) isTrustedHost(r *http.Request) bool {
+	u, err := url.Parse("http://" + r.Host)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "localhost" || net.ParseIP(host) != nil {
+		return true
+	}
+	if base, err := url.Parse(strings.TrimSpace(s.cfg.Server.BaseURL)); err == nil && strings.EqualFold(base.Hostname(), host) {
+		return true
+	}
+	if s.isTrustedTailscaleHost(host) {
+		return true
+	}
+	// The cached name may be missing or stale just after startup or a rename.
+	// An aborted request must not cache a failed probe.
+	st := s.probeTailscale(context.WithoutCancel(r.Context()), false)
+	short, _, _ := strings.Cut(strings.ToLower(st.DNSName), ".")
+	return host == short || s.isTrustedTailscaleHost(host)
+}
+
 func (s *Server) wsOriginPatterns(r *http.Request) []string {
 	patterns := []string{
 		"tauri://localhost",
@@ -842,6 +866,11 @@ func (s *Server) authenticate(r *http.Request) (AuthInfo, *authFailure) {
 				return s.db.TokenScopes(ctx, tokID)
 			},
 		}, nil
+	}
+
+	// Everything below trusts the connection or proxy headers, which a rebound page controls.
+	if !s.isTrustedHost(r) {
+		return AuthInfo{}, &authFailure{http.StatusUnauthorized, "pairing_required"}
 	}
 
 	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)

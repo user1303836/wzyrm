@@ -413,6 +413,7 @@ func TestWave2ExpiringSharesAndIsolation(t *testing.T) {
 	doPublic := func(target string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, target, nil)
 		req.RemoteAddr = "203.0.113.55:44444"
+		req.Host = "127.0.0.1:7433"
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec
