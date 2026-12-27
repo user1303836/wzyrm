@@ -11,8 +11,12 @@ export interface FeedAnchor {
 
 export type HistoryDirection = 'older' | 'newer';
 type RevealRow = (id: string, rowKey?: string) => void | (() => void);
+interface ScrollController {
+  syncTop: (syncedTop: number) => void;
+  realignBottom: () => void;
+}
 const windows = new WeakMap<HTMLElement, RevealRow>();
-const scrollSyncs = new WeakMap<HTMLElement, (syncedTop: number) => void>();
+const scrollControllers = new WeakMap<HTMLElement, ScrollController>();
 
 export function hasFeedWindow(viewport: HTMLElement) {
   return windows.has(viewport);
@@ -28,14 +32,18 @@ export function registerFeedWindow(viewport: HTMLElement, reveal: RevealRow) {
 export function adjustFeedScroll(viewport: HTMLElement, delta: number) {
   if (!delta) return viewport.scrollTop;
   viewport.scrollTop = Math.max(0, viewport.scrollTop + delta);
-  scrollSyncs.get(viewport)?.(viewport.scrollTop);
+  scrollControllers.get(viewport)?.syncTop(viewport.scrollTop);
   return viewport.scrollTop;
 }
 
 export function setFeedScrollTop(viewport: HTMLElement, top: number) {
   viewport.scrollTop = Math.max(0, top);
-  scrollSyncs.get(viewport)?.(viewport.scrollTop);
+  scrollControllers.get(viewport)?.syncTop(viewport.scrollTop);
   return viewport.scrollTop;
+}
+
+export function realignPinnedBottom(viewport: HTMLElement) {
+  scrollControllers.get(viewport)?.realignBottom();
 }
 
 function rowKey({ dataset }: HTMLElement) {
@@ -73,7 +81,7 @@ export function restoreFeedAnchor(viewport: HTMLElement, anchor: FeedAnchor, swi
     : anchor.offset <= -rect.height ? 0 : anchor.offset;
   if (!switching || top < 0 || top + rect.height > viewport.clientHeight) {
     viewport.scrollTop += top - offset;
-    scrollSyncs.get(viewport)?.(viewport.scrollTop);
+    scrollControllers.get(viewport)?.syncTop(viewport.scrollTop);
   }
   sync?.();
   return row;
@@ -119,22 +127,32 @@ export function createFeedScroll(jumpId?: string) {
 
     const nativeAnchor = viewport.style.overflowAnchor;
     let lastTop = viewport.scrollTop;
-    const syncTop = (syncedTop: number) => { lastTop = syncedTop; };
-    scrollSyncs.set(viewport, syncTop);
-    function align() {
+    function align(explicit = false) {
       // A live post can mount the stream before the requested page arrives.
       if (typeof anchor === 'function') {
         const target = anchor();
         if (!target) return;
         anchor = target;
       }
+      // If the user already scrolled upward before the async scroll event arrived, release the
+      // bottom pin instead of yanking them back down on a concurrent ResizeObserver callback.
+      if (!explicit && anchor === 'bottom' && viewport.scrollTop < lastTop &&
+          viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop > 2) {
+        lastTop = viewport.scrollTop;
+        return setAnchor?.(null);
+      }
       if (anchor === 'bottom') viewport.scrollTop = viewport.scrollHeight;
       else if (anchor?.isConnected) anchor.scrollIntoView({ behavior: 'instant', block: 'center' });
       else return setAnchor?.(null);
       lastTop = viewport.scrollTop;
     }
+    const controller: ScrollController = {
+      syncTop: (syncedTop) => { lastTop = syncedTop; },
+      realignBottom: () => { if (anchor === 'bottom') align(false); }
+    };
+    scrollControllers.set(viewport, controller);
 
-    const observer = new ResizeObserver(align);
+    const observer = new ResizeObserver(() => align(false));
     setAnchor = (next) => {
       if (next && !anchor) {
         // Native anchoring can otherwise issue a scroll event before our resize callback.
@@ -146,7 +164,7 @@ export function createFeedScroll(jumpId?: string) {
         viewport.style.overflowAnchor = nativeAnchor;
       }
       anchor = next;
-      if (anchor) align();
+      if (anchor) align(true);
     };
 
     function onScroll() {
@@ -177,7 +195,7 @@ export function createFeedScroll(jumpId?: string) {
     viewport.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       viewport.removeEventListener('scroll', onScroll);
-      if (scrollSyncs.get(viewport) === syncTop) scrollSyncs.delete(viewport);
+      if (scrollControllers.get(viewport) === controller) scrollControllers.delete(viewport);
       setAnchor?.(null);
       setAnchor = undefined;
     };

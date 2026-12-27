@@ -1,6 +1,6 @@
 <script lang="ts">
   import { flushSync, untrack, type Snippet } from 'svelte';
-  import { adjustFeedScroll, registerFeedWindow, setFeedScrollTop, type FeedAnchor } from '../lib/feedScroll';
+  import { adjustFeedScroll, realignPinnedBottom, registerFeedWindow, setFeedScrollTop, type FeedAnchor } from '../lib/feedScroll';
   import {
     computeResizeScrollDelta,
     computeWindowBounds,
@@ -56,6 +56,7 @@
     }
     return offsets;
   });
+  const totalHeight = $derived(Math.floor(positions[items.length] ?? 0));
 
   const focusedIndex = $derived(focused ? indexById.get(focused) ?? -1 : -1);
   const jumpIndex = $derived(jump ? indexById.get(jump) ?? -1 : -1);
@@ -211,6 +212,13 @@
           });
         }
       }
+      if (!reading()) {
+        realignPinnedBottom(el);
+        const alignedTop = readContentTop(el);
+        if (Math.abs(alignedTop - (top ?? 0)) >= 0.5) {
+          flushSync(() => { top = alignedTop; });
+        }
+      }
     } finally {
       syncing = false;
     }
@@ -274,6 +282,15 @@
           revision++;
           if (top !== undefined) top = readContentTop(viewport);
         });
+      }
+      if (!reading()) {
+        realignPinnedBottom(viewport);
+        if (top !== undefined) {
+          const alignedTop = readContentTop(viewport);
+          if (Math.abs(alignedTop - top) >= 0.5) {
+            flushSync(() => { top = alignedTop; });
+          }
+        }
       }
     } finally {
       syncing = false;
@@ -423,14 +440,18 @@
   });
 </script>
 
-{#each range.rows as { entry: row, gap } (row.item.id)}
-  {#if gap}<div style:height={gap + 'px'} style:overflow-anchor="none"></div>{/if}
-  <div class={['space-y-0.5', row.index < items.length - 1 && 'pb-0.5']} data-stream-index={row.index} use:measure={row.item.id}
-    style:overflow-anchor={virtual ? 'none' : undefined}>
-    {@render children(row.item, row.index)}
-  </div>
-{/each}
-{#if range.tail}<div style:height={range.tail + 'px'} style:overflow-anchor="none"></div>{/if}
+<!-- Hold the container height floor while keyed rows unmount so Chromium never clamps scrollTop mid-update. -->
+<div style:min-height={virtual && totalHeight > 0 ? `${totalHeight}px` : undefined}
+  style:overflow-anchor={virtual ? 'none' : undefined}>
+  {#each range.rows as { entry: row, gap } (row.item.id)}
+    {#if gap}<div style:height={gap + 'px'} style:overflow-anchor="none"></div>{/if}
+    <div class={['space-y-0.5', row.index < items.length - 1 && 'pb-0.5']} data-stream-index={row.index} use:measure={row.item.id}
+      style:overflow-anchor={virtual ? 'none' : undefined}>
+      {@render children(row.item, row.index)}
+    </div>
+  {/each}
+  {#if range.tail}<div style:height={range.tail + 'px'} style:overflow-anchor="none"></div>{/if}
+</div>
 
 <style>
   :global([data-wzyrm-part="feed"][data-stream-virtual="true"]) {

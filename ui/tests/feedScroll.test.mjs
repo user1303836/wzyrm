@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   adjustFeedScroll, createFeedScroll, drawerCursors, feedEdges, historyCursor, historyPosition, mergeHistory,
-  nearBottom, registerFeedWindow, restoreAnchor, setFeedScrollTop, visibleAnchor
+  nearBottom, realignPinnedBottom, registerFeedWindow, restoreAnchor, setFeedScrollTop, visibleAnchor
 } from '../src/lib/feedScroll.ts';
 
 class Viewport extends EventTarget {
@@ -292,6 +292,16 @@ test('small upward scroll immediately releases bottom pin while bounce-back stay
   viewport.scrollHeight += 300;
   Observer.latest.notify(content);
   assert.equal(viewport.scrollTop, 588);
+  // Even if ResizeObserver fires after an upward scrollTop move BEFORE the async scroll event,
+  // align() must release bottom rather than yanking the reader back down.
+  scroll.pin();
+  assert.equal(scroll.reading, false);
+  assert.equal(viewport.scrollTop, 900);
+  viewport.scrollTop = 200; // no scroll event dispatched yet
+  viewport.scrollHeight -= 10;
+  Observer.latest.notify(content);
+  assert.equal(scroll.reading, true);
+  assert.equal(viewport.scrollTop, 200);
   detach();
 });
 
@@ -311,5 +321,14 @@ test('adjustFeedScroll and setFeedScrollTop sync lastTop and never re-pin bottom
   viewport.dispatchEvent(new Event('scroll'));
   assert.equal(scroll.reading, true);
   assert.equal(viewport.scrollTop, 590);
+  // realignPinnedBottom snaps only when pinned to bottom, never while reading or centered.
+  viewport.scrollHeight += 200;
+  realignPinnedBottom(viewport);
+  assert.equal(viewport.scrollTop, 590);
+  scroll.pin();
+  assert.equal(viewport.scrollTop, 820);
+  viewport.scrollHeight += 150;
+  realignPinnedBottom(viewport);
+  assert.equal(viewport.scrollTop, 970);
   detach();
 });

@@ -669,3 +669,66 @@ test('350-post tall-media virtualized Stream pages across boundaries without bla
   assert.equal(latest.visible.at(-1)?.id, ids.at(-1));
   assert.ok(latest.gap <= 1);
 });
+
+test('Jump to latest reaches the bottom cleanly from top after focusing a mid-feed virtualized card', { timeout: 45000 }, async t => {
+  const hub = await workspace(t);
+  const { page, feed } = hub;
+  const total = 300;
+  const ids = await tallMediaChannel(hub, total);
+  await page.goto('/#channel/general');
+  await feed.locator(`article[data-item-id="${ids.at(-1)}"]`).waitFor();
+
+  // Load all 300 items so the stream is virtualized.
+  for (const nextLoaded of [200, 300]) {
+    await feed.evaluate(el => { el.scrollTop = 200; });
+    await feed.locator(`[data-stream-index="${nextLoaded - 1}"]`).waitFor({ state: 'attached' });
+    await delay(100);
+  }
+  const mountedCount = await feed.locator('[data-stream-index]').count();
+  assert.ok(mountedCount > 0 && mountedCount < 80, `expected virtual window, got ${mountedCount}`);
+
+  // 1. Scroll to ~50% and focus a mid-feed card so StreamWindow retains a non-contiguous slice.
+  await feed.evaluate(el => { el.scrollTop = Math.round(el.scrollHeight * 0.5); });
+  await delay(120);
+  const midCard = (await layout(feed)).visible[0];
+  assert.ok(midCard);
+  await feed.locator(`article[data-item-id="${midCard.id}"]`).click({ position: { x: 12, y: 12 } });
+  await delay(60);
+
+  // 2. Scroll to top (retaining the focused mid-feed card between two large spacer gaps).
+  await feed.evaluate(el => { el.scrollTop = 0; });
+  await feed.locator(`article[data-item-id="${ids[0]}"]`).waitFor();
+  await delay(100);
+  assert.equal(await feed.locator(`article[data-item-id="${midCard.id}"]`).count(), 1);
+
+  // 3. Click Jump to latest and verify it lands flush at the bottom with Jump to latest hidden.
+  const jumpBtn = page.getByRole('button', { name: 'Jump to latest' });
+  await jumpBtn.waitFor({ state: 'visible' });
+  await jumpBtn.click();
+  await jumpBtn.waitFor({ state: 'hidden' });
+  await feed.locator(`article[data-item-id="${ids.at(-1)}"]`).waitFor();
+  const latest = await layout(feed);
+  assert.equal(latest.visible.at(-1)?.id, ids.at(-1));
+  assert.ok(latest.gap <= 1, `expected gap <= 1 after Jump to latest, got ${JSON.stringify(latest)}`);
+
+  // 4. Repeat after a Stream -> Grid -> Stream round trip with a focused mid-feed card.
+  await feed.evaluate(el => { el.scrollTop = Math.round(el.scrollHeight * 0.5); });
+  await delay(120);
+  const midCard2 = (await layout(feed)).visible[0];
+  assert.ok(midCard2);
+  await feed.locator(`article[data-item-id="${midCard2.id}"]`).click({ position: { x: 12, y: 12 } });
+  await page.getByRole('button', { name: 'Grid', exact: true }).click();
+  await delay(100);
+  await page.getByRole('button', { name: 'Stream', exact: true }).click();
+  await delay(120);
+  await feed.evaluate(el => { el.scrollTop = 0; });
+  await feed.locator(`article[data-item-id="${ids[0]}"]`).waitFor();
+  await delay(100);
+  await jumpBtn.waitFor({ state: 'visible' });
+  await jumpBtn.click();
+  await jumpBtn.waitFor({ state: 'hidden' });
+  await feed.locator(`article[data-item-id="${ids.at(-1)}"]`).waitFor();
+  const latest2 = await layout(feed);
+  assert.equal(latest2.visible.at(-1)?.id, ids.at(-1));
+  assert.ok(latest2.gap <= 1, `expected gap <= 1 after Grid round trip Jump to latest, got ${JSON.stringify(latest2)}`);
+});
