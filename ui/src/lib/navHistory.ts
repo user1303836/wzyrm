@@ -80,6 +80,11 @@ export function workspaceState(
     } catch {}
   }
   const rememberedMode = readSavedViewMode(savedModes, nav);
+  const savedFilesSort = saved?.files_sort ?? (
+    saved?.view_mode === 'list' && saved.sort === 'oldest' ? { key: 'saved' as const, dir: 'asc' as const } :
+    saved?.view_mode === 'list' && saved.sort === 'newest' ? { key: 'saved' as const, dir: 'desc' as const } :
+    undefined
+  );
   return {
     viewMode: saved?.view_mode ?? rememberedMode ?? (lens === 'media' ? 'grid' : lens === 'file' ? 'list' : defaultMode),
     typeFilter: saved?.type_filter ?? 'all',
@@ -88,8 +93,64 @@ export function workspaceState(
     gridDensity,
     sheet: sheetPreferences(sheet, gridDensity, saved),
     ...(saved?.files_filter && { library: { rows: 0, ...saved.files_filter } }),
-    filesSort: readFileSort(files, saved?.files_sort)
+    filesSort: readFileSort(files, savedFilesSort)
   };
+}
+
+export type PinSortChoice = SearchSort | 'column';
+
+export function listColumnSortLabel(sort: FileSort): string {
+  return `${sort.column} (${sort.direction === 'asc' ? 'ascending' : 'descending'})`;
+}
+
+export function pinViewDefaults(
+  workspace: WorkspaceState | undefined,
+  search: string,
+  grid: boolean
+): { mode: ViewMode; sort: PinSortChoice; density: GridDensity; includeFilters: boolean } {
+  const mode: ViewMode = search ? (grid ? 'grid' : 'stream') : workspace?.viewMode ?? 'stream';
+  let sort: PinSortChoice;
+  if (search) {
+    sort = 'relevance';
+  } else if (workspace?.viewMode === 'list') {
+    sort = workspace.filesSort.column === 'Saved'
+      ? (workspace.filesSort.direction === 'asc' ? 'oldest' : 'newest')
+      : 'column';
+  } else {
+    sort = workspace?.sort ?? 'newest';
+  }
+  return {
+    mode,
+    sort,
+    density: workspace?.gridDensity ?? 'standard',
+    includeFilters: !search
+  };
+}
+
+export function pinnedViewState(
+  base: WorkspaceState,
+  opts: { viewMode: ViewMode; sort: PinSortChoice; gridDensity: GridDensity; includeFilters: boolean }
+): SavedViewState {
+  const sheet = opts.gridDensity === base.gridDensity
+    ? base.sheet
+    : { ...base.sheet, size: sheetPreferences(null, opts.gridDensity).size };
+  const sort: SearchSort = opts.sort === 'column' ? base.sort : opts.sort;
+  let filesSort: FileSort = base.filesSort;
+  if (opts.viewMode === 'list') {
+    if (opts.sort === 'column') filesSort = base.filesSort;
+    else if (opts.sort === 'oldest') filesSort = { column: 'Saved', direction: 'asc' };
+    else filesSort = { column: 'Saved', direction: 'desc' };
+  }
+  return savedViewState({
+    library: opts.includeFilters ? base.library : undefined,
+    sheet,
+    filesSort,
+    viewMode: opts.viewMode,
+    sort,
+    gridDensity: opts.gridDensity,
+    typeFilter: opts.includeFilters ? base.typeFilter : 'all',
+    dateFilter: opts.includeFilters ? base.dateFilter : null
+  });
 }
 
 export function savedViewState({ viewMode, typeFilter, dateFilter, sort, gridDensity, sheet, filesSort, library }: WorkspaceState): SavedViewState {

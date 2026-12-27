@@ -12,7 +12,7 @@
   import ProgressFill from './ProgressFill.svelte';
   import { onDestroy, tick } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
-  import { phoneLayout } from '../lib/mobile';
+  import { composerHeights, phoneLayout, visualViewportBounds } from '../lib/mobile';
   import type { UploadProgress } from '../lib/api';
   import { escape } from '../lib/focus';
   import type { Draft } from '../lib/drafts';
@@ -68,9 +68,16 @@
   const stagedFiles = $derived($draft.files);
   const placeholder = $derived(reply ? 'Write a reply...' : 'Drop anything...');
   const action = $derived(reply ? 'Reply' : 'Save');
+  let composerEl: HTMLDivElement | undefined = $state();
+  let progressEl: HTMLDivElement | undefined = $state();
+  let stagedEl: HTMLDivElement | undefined = $state();
+  let warningEl: HTMLDivElement | undefined = $state();
   let fileInput: HTMLInputElement | undefined = $state();
   let textareaEl: HTMLTextAreaElement | undefined = $state();
   let textareaWidth = $state(0);
+  let compactMobile = $state(false);
+  let stagedMaxHeight = $state<number | null>(null);
+  let textareaMaxHeight = $state<number | null>(null);
   let previewMap = $state<Map<File, PreviewMeta>>(new Map());
   const mobile = new MediaQuery(phoneLayout);
   const hasDraft = $derived(!!body.trim() || stagedFiles.length > 0);
@@ -354,6 +361,94 @@
     if (textareaWidth) autoResize();
   });
 
+  function updateMobileBudget() {
+    if (!mobile.current || !composerEl) {
+      compactMobile = false;
+      stagedMaxHeight = null;
+      textareaMaxHeight = null;
+      return;
+    }
+    const { viewportHeight } = visualViewportBounds(composerEl);
+    const composeContainer = composerEl.parentElement?.classList.contains('compose-area')
+      ? composerEl.parentElement : composerEl;
+    const host = composeContainer.parentElement;
+    if (!host) return;
+    let fixedChrome = 0;
+    for (const child of Array.from(host.children)) {
+      if (child === composeContainer || child.classList.contains('flex-1')) continue;
+      const pos = getComputedStyle(child).position;
+      if (pos === 'absolute' || pos === 'fixed') continue;
+      fixedChrome += (child as HTMLElement).offsetHeight;
+    }
+    if (composeContainer !== composerEl) {
+      for (const child of Array.from(composeContainer.children)) {
+        if (child === composerEl) continue;
+        const pos = getComputedStyle(child).position;
+        if (pos === 'absolute' || pos === 'fixed') continue;
+        fixedChrome += (child as HTMLElement).offsetHeight;
+      }
+    }
+    const available = Math.max(0, host.clientHeight - fixedChrome);
+    const compact = viewportHeight < 420;
+    const outerPad = compact ? 8 : 18;
+    const progressChrome = progressEl ? progressEl.offsetHeight + 8 : 0;
+    const warningChrome = warningEl ? warningEl.offsetHeight : 0;
+    const stagedChild = stagedEl?.firstElementChild as HTMLElement | null;
+    const stagedHeight = stagedChild ? stagedChild.offsetHeight : stagedEl?.scrollHeight ?? 0;
+    const prevMax = textareaMaxHeight;
+    const next = composerHeights({
+      available,
+      viewportHeight,
+      outerChrome: outerPad + 2 + progressChrome + warningChrome,
+      stagedHeight,
+      hasStaged: stagedFiles.length > 0
+    });
+    compactMobile = next.compact;
+    stagedMaxHeight = next.stagedMax;
+    textareaMaxHeight = next.textareaMax;
+    if (textareaEl && prevMax !== null && next.textareaMax < prevMax &&
+        document.activeElement === textareaEl && textareaEl.selectionStart === textareaEl.value.length) {
+      void tick().then(() => {
+        if (textareaEl) textareaEl.scrollTop = textareaEl.scrollHeight;
+      });
+    }
+  }
+
+  $effect(() => {
+    const isMobile = mobile.current;
+    void stagedFiles.length;
+    void progress;
+    void $draftWarning;
+    void body;
+    if (!isMobile || !composerEl) {
+      compactMobile = false;
+      stagedMaxHeight = null;
+      textareaMaxHeight = null;
+      return;
+    }
+    updateMobileBudget();
+    const frame = composerEl.closest<HTMLElement>('.app-viewport');
+    const composeContainer = composerEl.parentElement?.classList.contains('compose-area')
+      ? composerEl.parentElement : composerEl;
+    const host = composeContainer.parentElement;
+    const viewport = window.visualViewport;
+    const observer = new ResizeObserver(updateMobileBudget);
+    if (frame) observer.observe(frame);
+    if (host) observer.observe(host);
+    if (stagedEl?.firstElementChild) observer.observe(stagedEl.firstElementChild);
+    viewport?.addEventListener('resize', updateMobileBudget);
+    viewport?.addEventListener('scroll', updateMobileBudget);
+    window.addEventListener('resize', updateMobileBudget);
+    window.addEventListener('orientationchange', updateMobileBudget);
+    return () => {
+      observer.disconnect();
+      viewport?.removeEventListener('resize', updateMobileBudget);
+      viewport?.removeEventListener('scroll', updateMobileBudget);
+      window.removeEventListener('resize', updateMobileBudget);
+      window.removeEventListener('orientationchange', updateMobileBudget);
+    };
+  });
+
   function addFiles(list: FileList | File[]) {
     const incoming = Array.from(list);
     if (incoming.length > 0) {
@@ -415,15 +510,17 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
+  bind:this={composerEl}
   data-wzyrm-part="composer"
   class:mobile={mobile.current}
+  class:compact={compactMobile}
   ondragover={handleComposerDragOver}
   ondrop={handleComposerDrop}
-  class="bg-[var(--bg-canvas)] px-3 sm:px-5 pb-3 pt-1.5 shrink-0"
+  class="bg-[var(--bg-canvas)] px-3 sm:px-5 pb-3 pt-1.5 flex flex-col min-h-0"
 >
   {#if progress}
     {@const percent = progress.total > 0 ? Math.round((progress.loaded / progress.total) * 100) : 0}
-    <div class="mb-2 px-3 py-1.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-between gap-3 text-xs">
+    <div bind:this={progressEl} class="mb-2 px-3 py-1.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-between gap-3 text-xs shrink-0">
       <span class="truncate text-[var(--ink-primary)]">Uploading {progress.filename}</span>
       <div class="flex items-center gap-2 shrink-0">
         <div class="w-28 h-1.5 rounded-full bg-[var(--bg-selected)] overflow-hidden">
@@ -437,13 +534,14 @@
   {/if}
 
   <div
-    class={`composer-face border transition ${
+    class={`composer-face border transition flex flex-col min-h-0 ${
       offline
         ? 'bg-[var(--status-warn-soft)] border-[var(--status-warn)]/40'
         : 'bg-[var(--bg-canvas)] border-[var(--border-subtle)] focus-within:border-[var(--accent-border)]'
     }`}
   >
     {#if stagedFiles.length > 0}
+      <div bind:this={stagedEl} class="staged-scroll" style:max-height={stagedMaxHeight !== null ? `${stagedMaxHeight}px` : undefined}>
       <StagedAttachments bind:files={$draft.files} bind:split={$draft.split}>
         {#snippet children(f, idx)}
           {@const meta = previewMap.get(f)}
@@ -522,10 +620,11 @@
           {/if}
         {/snippet}
       </StagedAttachments>
+      </div>
     {/if}
 
     {#if $draftWarning && body}
-      <div class="draft-warning" role="alert">
+      <div bind:this={warningEl} class="draft-warning" role="alert">
         <span>
           {#if $draftWarning === 'conflict'}Another window saved a different draft. Copy this text before leaving.
           {:else if $draftWarning === 'limit'}This draft is too long to recover in full. Copy it before leaving.
@@ -602,6 +701,7 @@
           aria-label={reply ? 'Write a reply' : 'Drop anything'}
           onkeydown={handleKeydown}
           onpaste={handlePaste}
+          style:max-height={mobile.current && textareaMaxHeight !== null ? `${textareaMaxHeight}px` : undefined}
           class="flex-1 min-w-0 bg-transparent resize-none outline-none text-[13.5px] leading-6 text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] placeholder-shown:whitespace-nowrap placeholder-shown:overflow-hidden placeholder-shown:text-ellipsis max-h-44 py-1"
         ></textarea>
 
@@ -624,8 +724,15 @@
 </div>
 
 <style>
+  .staged-scroll {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
   .draft-warning {
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -704,6 +811,9 @@
   @media (prefers-reduced-motion: no-preference) {
     .mobile .composer-row .send { animation: fadeSlideUp 120ms ease-out; }
   }
+  .mobile.compact { padding-block: 3px 5px; }
+  .mobile.compact :global([data-wzyrm-part="staged-attachments"] .modes) { margin: 5px 10px 0; }
+  .mobile.compact :global([data-wzyrm-part="staged-attachments"] .strip) { padding: 5px 10px; }
   @media (height < 420px) {
     .mobile { padding-block: 3px 5px; }
   }

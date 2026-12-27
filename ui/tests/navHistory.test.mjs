@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createNavHistory, navFromHash, navHash, sameWorkspace, savedViewState, workspaceQuery, workspaceState } from '../src/lib/navHistory.ts';
+import { createNavHistory, listColumnSortLabel, navFromHash, navHash, pinnedViewState, pinViewDefaults, sameWorkspace, savedViewState, workspaceQuery, workspaceState } from '../src/lib/navHistory.ts';
 import { comboFromKeyboardEvent, defaultHotkeyMap, historyDirection, matchesHotkey, mergeHotkeys } from '../src/lib/hotkeys.ts';
 import { quietPosition } from '../src/lib/feedScroll.ts';
 import { dismissLayer } from '../src/lib/layerStack.ts';
@@ -370,4 +370,73 @@ test('Files views round trip filename, specific or missing extensions, and never
   assert.equal(savedViewState({ ...files, library: { rows: 10, filename: '', extension: null } }).files_filter, undefined);
   assert.equal(savedViewState({ ...files, viewMode: 'grid', library: { rows: 10, extension: 'txt' } }).files_filter, undefined);
   assert.equal(savedViewState({ ...files, library: { rows: 10, extension: '' } }).files_filter.extension, '');
+});
+
+test('Quick Find Pin view preserves Semantic layout and restores it on open', () => {
+  const base = { ...workspaceState(channel('notes')), viewMode: 'semantic', sort: 'newest' };
+  const defaults = pinViewDefaults(base, '', false);
+  assert.equal(defaults.mode, 'semantic');
+  assert.equal(defaults.sort, 'newest');
+  const saved = pinnedViewState(base, {
+    viewMode: 'semantic', sort: defaults.sort, gridDensity: defaults.density, includeFilters: defaults.includeFilters
+  });
+  assert.equal(saved.view_mode, 'semantic');
+  const restored = workspaceState({ kind: 'view', view: { id: 'sem', name: 'Topic Map', query: 'in:#notes', view_state: saved } });
+  assert.equal(restored.viewMode, 'semantic');
+});
+
+test('Quick Find Pin view applies explicit List sort over previous workspace filesSort while preserving active column sort by default', () => {
+  const sortedByName = {
+    ...workspaceState({ kind: 'lens', lens: 'file' }),
+    viewMode: 'list',
+    sort: 'newest',
+    filesSort: { column: 'Name', direction: 'asc' }
+  };
+  assert.equal(listColumnSortLabel(sortedByName.filesSort), 'Name (ascending)');
+
+  // Unchanged default when pinning the active Files List preserves the Name column sort.
+  const activeDefaults = pinViewDefaults(sortedByName, '', false);
+  assert.equal(activeDefaults.mode, 'list');
+  assert.equal(activeDefaults.sort, 'column');
+  const keepColumn = pinnedViewState(sortedByName, {
+    viewMode: 'list', sort: activeDefaults.sort, gridDensity: activeDefaults.density, includeFilters: true
+  });
+  assert.deepEqual(keepColumn.files_sort, { key: 'name', dir: 'asc' });
+
+  // Explicitly picking Newest or Oldest overrides the previous Name column sort.
+  const pickNewest = pinnedViewState(sortedByName, {
+    viewMode: 'list', sort: 'newest', gridDensity: activeDefaults.density, includeFilters: true
+  });
+  assert.equal(pickNewest.sort, 'newest');
+  assert.deepEqual(pickNewest.files_sort, { key: 'saved', dir: 'desc' });
+
+  const pickOldest = pinnedViewState(sortedByName, {
+    viewMode: 'list', sort: 'oldest', gridDensity: activeDefaults.density, includeFilters: true
+  });
+  assert.equal(pickOldest.sort, 'oldest');
+  assert.deepEqual(pickOldest.files_sort, { key: 'saved', dir: 'asc' });
+
+  // Pinning a search or non-List workspace as List never leaks stale Name sort from Files.
+  const fromStreamWithStaleName = { ...sortedByName, viewMode: 'stream' };
+  const streamDefaults = pinViewDefaults(fromStreamWithStaleName, '', false);
+  assert.equal(streamDefaults.sort, 'newest');
+  const streamAsListNewest = pinnedViewState(fromStreamWithStaleName, {
+    viewMode: 'list', sort: 'newest', gridDensity: 'standard', includeFilters: false
+  });
+  assert.deepEqual(streamAsListNewest.files_sort, { key: 'saved', dir: 'desc' });
+  const searchAsListRelevance = pinnedViewState(sortedByName, {
+    viewMode: 'list', sort: 'relevance', gridDensity: 'standard', includeFilters: false
+  });
+  assert.deepEqual(searchAsListRelevance.files_sort, { key: 'saved', dir: 'desc' });
+
+  // Active Saved ascending/descending maps directly to oldest/newest.
+  assert.equal(pinViewDefaults({ ...sortedByName, filesSort: { column: 'Saved', direction: 'asc' } }, '', false).sort, 'oldest');
+  assert.equal(pinViewDefaults({ ...sortedByName, filesSort: { column: 'Saved', direction: 'desc' } }, '', false).sort, 'newest');
+
+  // Reopening a saved List view honors saved sort even if legacy view_state omitted files_sort.
+  const legacyOldest = workspaceState({
+    kind: 'view',
+    view: { id: 'old', name: 'ListOld', query: 'in:#general', view_state: { view_mode: 'list', sort: 'oldest' } }
+  });
+  assert.deepEqual(legacyOldest.filesSort, { column: 'Saved', direction: 'asc' });
 });

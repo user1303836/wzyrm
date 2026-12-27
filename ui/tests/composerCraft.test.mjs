@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { createDrafts, draftLimit, draftTextLimit } from '../src/lib/drafts.ts';
 import { filterChannels, paletteChannels, palettePosition, rememberChannel } from '../src/lib/destinations.ts';
 import { clipboardFiles, insertFile, isStagedImage, keyboardMove, nameClipboardImages, planPosts } from '../src/lib/stagedFiles.ts';
+import { composerHeights } from '../src/lib/mobile.ts';
 
 function storage(t) {
   const values = new Map();
@@ -423,4 +424,33 @@ test('palette fits at every edge and opens left of the cursor when there is no r
   assert.deepEqual(palettePosition({ x: 512, y: 350 }, size, viewport), { left: 524, top: 183 });
   assert.deepEqual(palettePosition({ x: 1018, y: 752 }, size, viewport), { left: 774, top: 426 });
   assert.deepEqual(palettePosition({ x: 1, y: 1 }, size, { width: 248, height: 350 }), { left: 8, top: 8 });
+});
+
+test('mobile composer height budget keeps editable text and Save row within shrunk visual viewports', () => {
+  // Portrait 360x640 shrunk to 310px (284px main - 48px header = 236px available) with 2 staged files
+  const portrait = composerHeights({ available: 236, viewportHeight: 310, outerChrome: 10, stagedHeight: 116, hasStaged: true });
+  assert.equal(portrait.compact, true);
+  assert.ok(portrait.textareaMax >= 32);
+  const portraitTotal = 10 + (portrait.stagedMax ?? 116) + Math.max(52, portrait.textareaMax + 14);
+  assert.ok(portraitTotal <= 236, JSON.stringify({ portrait, portraitTotal }));
+
+  // Portrait 390x844 shrunk to 320px (294px main - 48px header = 246px available)
+  const tall = composerHeights({ available: 246, viewportHeight: 320, outerChrome: 10, stagedHeight: 116, hasStaged: true });
+  assert.equal(tall.compact, true);
+  const tallTotal = 10 + (tall.stagedMax ?? 116) + Math.max(52, tall.textareaMax + 14);
+  assert.ok(tallTotal <= 246, JSON.stringify({ tall, tallTotal }));
+
+  // Landscape 844x390 shrunk to 205px (179px main - 48px header = 131px available)
+  const landscape = composerHeights({ available: 131, viewportHeight: 205, outerChrome: 10, stagedHeight: 116, hasStaged: true });
+  assert.equal(landscape.compact, true);
+  assert.ok(landscape.stagedMax !== null && landscape.stagedMax < 116, JSON.stringify(landscape));
+  assert.ok(landscape.textareaMax >= 32, JSON.stringify(landscape));
+  const landscapeTotal = 10 + landscape.stagedMax + Math.max(52, landscape.textareaMax + 14);
+  assert.ok(landscapeTotal <= 131, JSON.stringify({ landscape, landscapeTotal }));
+
+  // Unshrunk portrait 360x640 leaves full textarea cap and staged tray untouched
+  const open = composerHeights({ available: 566, viewportHeight: 640, outerChrome: 20, stagedHeight: 116, hasStaged: true });
+  assert.equal(open.compact, false);
+  assert.equal(open.stagedMax, null);
+  assert.equal(open.textareaMax, 176);
 });

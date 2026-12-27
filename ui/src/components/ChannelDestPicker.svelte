@@ -1,5 +1,6 @@
 <script lang="ts">
   import { isPlainKey } from '../lib/hotkeys';
+  import { visualViewportBounds } from '../lib/mobile';
   import { tick } from 'svelte';
   import { channelLabel } from '../lib/channels';
   import { filterChannels } from '../lib/destinations';
@@ -20,19 +21,46 @@
   let open = $state(false);
   let query = $state('');
   let index = $state(0);
+  let maxHeight = $state<number>();
   const matches = $derived(filterChannels(channels, query));
   const label = $derived(channel ? channelLabel(channel) : 'Choose channel');
 
+  function updateBounds() {
+    if (!root) return;
+    const { top } = visualViewportBounds(root);
+    maxHeight = Math.max(0, Math.floor(root.getBoundingClientRect().top - 8 - (top + 8)));
+  }
+
   $effect(() => {
-    if (!open) return;
+    if (!open) {
+      maxHeight = undefined;
+      return;
+    }
+    updateBounds();
+    const viewport = window.visualViewport;
+    const frame = root?.closest<HTMLElement>('.app-viewport');
+    const composer = root?.closest<HTMLElement>('[data-wzyrm-part="composer"]');
+    const observer = new ResizeObserver(updateBounds);
+    if (root) observer.observe(root);
+    if (frame) observer.observe(frame);
+    if (composer) observer.observe(composer);
     function outside(e: Event) {
       if (e.target instanceof Node && !root.contains(e.target)) open = false;
     }
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('focusin', outside);
+    viewport?.addEventListener('resize', updateBounds);
+    viewport?.addEventListener('scroll', updateBounds);
+    window.addEventListener('resize', updateBounds);
+    window.addEventListener('orientationchange', updateBounds);
     return () => {
+      observer.disconnect();
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('focusin', outside);
+      viewport?.removeEventListener('resize', updateBounds);
+      viewport?.removeEventListener('scroll', updateBounds);
+      window.removeEventListener('resize', updateBounds);
+      window.removeEventListener('orientationchange', updateBounds);
     };
   });
 
@@ -45,7 +73,10 @@
   function toggle() {
     open = !open;
     query = '';
-    if (open) void highlight(Math.max(0, channels.findIndex(ch => ch.id === channel?.id)));
+    if (open) {
+      updateBounds();
+      void highlight(Math.max(0, channels.findIndex(ch => ch.id === channel?.id)));
+    }
   }
 
   function close() {
@@ -75,7 +106,8 @@
     <Icon name="chevron-down" size={12} />
   </button>
   {#if open}
-    <div class="picker" data-wzyrm-part="channel-picker" use:escape={close}>
+    <div class="picker" data-wzyrm-part="channel-picker" use:escape={close}
+      style:max-height={maxHeight !== undefined ? `${maxHeight}px` : undefined}>
       <div class="filter">
         <Icon name="search" size={14} />
         <input use:autofocus aria-label="Find a channel" placeholder="Find a channel..." role="combobox"
@@ -128,6 +160,8 @@
     bottom: calc(100% + 8px);
     right: 0;
     z-index: 45;
+    display: flex;
+    flex-direction: column;
     width: min(252px, 100vw - 108px);
     background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
@@ -138,11 +172,11 @@
     font-size: 13px;
   }
   .filter, .options button { align-items: center; gap: 8px; }
-  .filter { display: flex; padding: 0 12px; height: 38px; color: var(--ink-secondary); border-bottom: 1px solid var(--border-hairline); }
+  .filter { flex: none; display: flex; padding: 0 12px; height: 38px; color: var(--ink-secondary); border-bottom: 1px solid var(--border-hairline); }
   input { flex: 1; min-width: 0; color: var(--ink-primary); outline: none; }
   input::placeholder, p { color: var(--ink-secondary); }
   p { padding: 8px; }
-  .options { max-height: min(244px, 46vh, 100dvh - 142px); overflow-y: auto; padding: 5px; }
+  .options { flex: 1 1 auto; min-height: 0; max-height: 244px; overflow-y: auto; padding: 5px; }
   .options button {
     display: grid;
     grid-template-columns: 15px minmax(0, 1fr) 14px;

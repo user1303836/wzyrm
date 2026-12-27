@@ -164,6 +164,151 @@ test('a visual-only keyboard resize constrains the composer, but pinch zoom leav
   }
 });
 
+test('mobile composer keeps editable text, Save and destination above the keyboard with 2 files and 9 lines', async t => {
+  const lines = Array.from({ length: 9 }, (_, i) => String(i + 1)).join('\n');
+  for (const [width, height, visualHeight] of [[360, 640, 310], [390, 844, 320], [844, 390, 205]]) {
+    const { page } = await phone(t, { width, height });
+    const composer = page.locator('[data-wzyrm-part="composer"]');
+    await composer.locator('input[type="file"]').setInputFiles([
+      { name: 'alpha.txt', mimeType: 'text/plain', buffer: Buffer.from('alpha') },
+      { name: 'beta.txt', mimeType: 'text/plain', buffer: Buffer.from('beta') }
+    ]);
+    await composer.locator('[data-wzyrm-part="staged-attachments"]').waitFor();
+    const field = page.locator('main textarea');
+    await field.tap();
+    await page.evaluate(vh => {
+      Object.defineProperties(visualViewport, {
+        height: { configurable: true, value: vh },
+        scale: { configurable: true, value: 1 }
+      });
+      visualViewport.dispatchEvent(new Event('resize'));
+    }, visualHeight);
+    await field.fill(lines);
+    const metrics = await page.evaluate(async () => {
+      const save = document.querySelector('[data-wzyrm-part="composer"] button.send');
+      await Promise.all(save.getAnimations().map(a => a.finished));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const box = el => el.getBoundingClientRect().toJSON();
+      const head = box(document.querySelector('main header'));
+      const status = box(document.querySelector('[data-wzyrm-part="status-strip"]'));
+      const textarea = document.querySelector('main textarea');
+      const dest = document.querySelector('[data-wzyrm-part="composer"] .destination button.pill');
+      const staged = document.querySelector('[data-wzyrm-part="staged-attachments"]');
+      const hit = el => {
+        const r = el.getBoundingClientRect();
+        const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return Boolean(at && (el === at || el.contains(at)));
+      };
+      return {
+        innerHeight,
+        head,
+        status,
+        textarea: { ...box(textarea), value: textarea.value, scrollHeight: textarea.scrollHeight, clientHeight: textarea.clientHeight },
+        save: { ...box(save), hit: hit(save) },
+        dest: { ...box(dest), hit: hit(dest) },
+        staged: box(staged)
+      };
+    });
+    const info = JSON.stringify({ width, height, visualHeight, metrics });
+    assert.equal(metrics.innerHeight, height, info);
+    assert.ok(metrics.status.bottom <= visualHeight + 1, info);
+    assert.equal(metrics.textarea.value, lines, info);
+    assert.ok(metrics.textarea.height >= 30 && metrics.textarea.top >= metrics.head.bottom - 1 &&
+      metrics.textarea.bottom <= metrics.status.top + 1, info);
+    assert.ok(metrics.textarea.scrollHeight > metrics.textarea.clientHeight, info);
+    assert.ok(metrics.save.height >= 44 && metrics.save.top >= metrics.head.bottom - 1 &&
+      metrics.save.bottom <= metrics.status.top + 1 && metrics.save.hit, info);
+    assert.ok(metrics.dest.height >= 30 && metrics.dest.top >= metrics.head.bottom - 1 &&
+      metrics.dest.bottom <= metrics.status.top + 1 && metrics.dest.hit, info);
+    assert.ok(metrics.staged.height > 0 && metrics.staged.top >= metrics.head.bottom - 1 &&
+      metrics.staged.bottom <= metrics.save.bottom + 1, info);
+  }
+});
+
+test('mobile destination picker keeps search combobox and selectable channels visible when visualViewport shrinks', async t => {
+  const extras = [];
+  for (let i = 1; i <= 9; i++) {
+    const res = await fetch(hub.baseURL + '/api/v1/channels', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: `dest-ch-${i}` })
+    });
+    assert.ok(res.ok);
+    extras.push(await res.json());
+  }
+  t.after(async () => {
+    for (const ch of extras) {
+      await fetch(hub.baseURL + '/api/v1/channels/' + ch.id, { method: 'DELETE' });
+    }
+  });
+
+  const verifyPicker = async (page, visualHeight, label) => {
+    const metrics = await page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const picker = document.querySelector('[data-wzyrm-part="channel-picker"]');
+      const combo = picker.querySelector('input[role="combobox"]');
+      const options = picker.querySelector('[role="listbox"]');
+      const trigger = document.querySelector('[data-wzyrm-part="composer"] .destination button.pill');
+      const items = [...options.querySelectorAll('[role="option"]')];
+      const box = el => el.getBoundingClientRect().toJSON();
+      const optBox = box(options);
+      const hit = el => {
+        const r = el.getBoundingClientRect();
+        const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return Boolean(at && (el === at || el.contains(at)));
+      };
+      const visibleOptions = items.filter(el => {
+        const r = el.getBoundingClientRect();
+        return r.height >= 28 && r.top >= optBox.top - 1 && r.bottom <= optBox.bottom + 1 && hit(el);
+      });
+      return {
+        picker: box(picker),
+        combo: { ...box(combo), focused: document.activeElement === combo, hit: hit(combo) },
+        trigger: box(trigger),
+        options: { ...optBox, scrollHeight: options.scrollHeight, clientHeight: options.clientHeight },
+        visibleCount: visibleOptions.length
+      };
+    });
+    const info = JSON.stringify({ label, visualHeight, metrics });
+    assert.ok(metrics.picker.top >= 0 && metrics.picker.bottom <= metrics.trigger.top + 1 &&
+      metrics.picker.bottom <= visualHeight + 1, info);
+    assert.ok(metrics.combo.top >= 0 && metrics.combo.bottom <= metrics.picker.bottom + 1 &&
+      metrics.combo.height >= 24 && metrics.combo.focused && metrics.combo.hit, info);
+    assert.ok(metrics.options.scrollHeight > metrics.options.clientHeight, info);
+    assert.ok(metrics.visibleCount >= 1, info);
+  };
+
+  for (const [width, height, visualHeight] of [[360, 640, 310], [844, 390, 210]]) {
+    const { page } = await phone(t, { width, height });
+    const pill = page.locator('[data-wzyrm-part="composer"] .destination button.pill');
+    // Case 1: open picker first, then shrink visualViewport as the keyboard appears.
+    await pill.tap();
+    await page.locator('[data-wzyrm-part="channel-picker"] input[role="combobox"]').waitFor();
+    await page.evaluate(vh => {
+      Object.defineProperties(visualViewport, {
+        height: { configurable: true, value: vh },
+        scale: { configurable: true, value: 1 }
+      });
+      visualViewport.dispatchEvent(new Event('resize'));
+    }, visualHeight);
+    await verifyPicker(page, visualHeight, `shrink-after-open ${width}x${height}->${visualHeight}`);
+
+    // Case 2: close and reopen while visualViewport is already shrunk.
+    await page.keyboard.press('Escape');
+    await page.locator('[data-wzyrm-part="channel-picker"]').waitFor({ state: 'hidden' });
+    await pill.tap();
+    const combo = page.locator('[data-wzyrm-part="channel-picker"] input[role="combobox"]');
+    await combo.waitFor();
+    await verifyPicker(page, visualHeight, `open-while-shrunk ${width}x${height}->${visualHeight}`);
+
+    // Filter and select a channel while shrunk.
+    await combo.fill('dest-ch-8');
+    const option = page.locator('[data-wzyrm-part="channel-picker"] [role="option"]', { hasText: 'dest-ch-8' });
+    await option.waitFor();
+    await option.tap();
+    await page.locator('[data-wzyrm-part="channel-picker"]').waitFor({ state: 'hidden' });
+    await pill.getByText('#dest-ch-8').waitFor();
+  }
+});
+
 async function searchFrames(page) {
   await page.locator(header + ' [aria-label="Quick Find"]').tap();
   const dialog = page.locator('[data-wzyrm-part="quick-find"]');
@@ -561,14 +706,15 @@ for (const pinned of [true, false]) {
       const thread = await res.json();
       t.after(async () => assert.ok((await fetch(hub.baseURL + '/api/v1/threads/' + thread.id, { method: 'DELETE' })).ok));
     }
-    const { page, card, cdp } = await phone(t, { width: 915, height: 412, reducedMotion: 'reduce' });
+    const width = pinned ? 915 : 740;
+    const { page, card, cdp } = await phone(t, { width, height: 412, reducedMotion: 'reduce' });
     const { bar, calls, open, input } = batchTags(page);
     const photo = pinned ? (await openPins(page)).locator('[data-pinned-file] img').first() : card.locator('.photo').first();
     await longPressSelect(page, cdp, photo);
     if (!pinned) await bar.getByRole('button', { name: 'Add to Thread' }).waitFor();
     await open.tap();
     await input.fill('proof');
-    await page.setViewportSize({ width: 915, height: 208 });
+    await page.setViewportSize({ width, height: 208 });
     assert.ok((await bar.boundingBox()).height >= 96);
     await page.route('/api/v1/items/batch', route => route.fulfill({ status: 503, json: { error: 'Offline' } }), { times: 1 });
     await bar.getByRole('button', { name: 'Apply' }).tap();
@@ -586,7 +732,7 @@ for (const pinned of [true, false]) {
       for (const control of [toast, message, retry]) {
         const box = await control.boundingBox();
         assert.ok(box.y >= top + 8 && box.y + box.height <= 208 - bottom &&
-          box.x >= left && box.x + box.width <= 915 - right, JSON.stringify(box));
+          box.x >= left && box.x + box.width <= width - right, JSON.stringify(box));
         assert.ok(box.x >= field.x + field.width || box.x + box.width <= field.x ||
           box.y >= field.y + field.height || box.y + box.height <= field.y, JSON.stringify({ box, field }));
       }
@@ -600,7 +746,7 @@ for (const pinned of [true, false]) {
     const insets = { top: 8, right: 48, bottom: 21, left: 32 };
     await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets });
     await check(insets);
-    await page.setViewportSize({ width: 915, height: 412 });
+    await page.setViewportSize({ width, height: 412 });
     await page.evaluate(() => {
       Object.defineProperty(visualViewport, 'height', { configurable: true, value: 208 });
       visualViewport.dispatchEvent(new Event('resize'));
@@ -647,6 +793,7 @@ const opened = rail + '[role="dialog"]';
 async function drag(cdp, x, y, dx, dy = 0, steps = 6) {
   await touch(cdp, 'touchStart', { x, y });
   for (let i = 1; i <= steps; i++) {
+    await delay(35);
     await touch(cdp, 'touchMove', { x: x + dx * i / steps, y: y + dy * i / steps });
   }
 }
@@ -656,13 +803,26 @@ async function swipe(cdp, ...path) {
   await touch(cdp, 'touchEnd');
 }
 
+function kotlinMethodBody(source, signature) {
+  const start = source.indexOf(signature);
+  assert.notEqual(start, -1, `missing ${signature}`);
+  const open = source.indexOf('{', start + signature.length);
+  assert.notEqual(open, -1, `missing opening brace for ${signature}`);
+  let depth = 0;
+  for (let i = open; i < source.length; i++) {
+    if (source[i] === '{') depth++;
+    else if (source[i] === '}' && --depth === 0) return source.slice(open + 1, i);
+  }
+  assert.fail(`unterminated ${signature}`);
+}
+
 test('Android hosts the WebView directly and only observes page theme changes', async t => {
   const android = path => readFile(new URL('../../../mobile/android/app/' + path, import.meta.url), 'utf8');
   const activity = await android('src/main/java/io/wzyrm/android/MainActivity.kt');
   const layout = await android('src/main/res/layout/activity_main.xml');
   assert.match(layout, /<FrameLayout\b[^>]*@\+id\/mainRoot[^>]*>\s*<WebView\b[^>]*@\+id\/webView/);
-  assert.match(activity, /override fun onPause\(\)\s*\{[^}]*webView\.onPause\(\)/);
-  assert.match(activity, /override fun onResume\(\)\s*\{[^}]*webView\.onResume\(\)/);
+  assert.match(kotlinMethodBody(activity, 'override fun onPause()'), /\bwebView\.onPause\(\)/);
+  assert.match(kotlinMethodBody(activity, 'override fun onResume()'), /\bwebView\.onResume\(\)/);
   assert.doesNotMatch(activity + layout + await android('build.gradle.kts'),
     /WebRefreshLayout|swipeRefresh|pullToRefresh|isPageAtTop|syncRefresh|setAtTop|webView\.reload/i);
   const script = activity.match(/private fun installPageHooks[\s\S]*?val script = """([\s\S]*?)"""/)[1];

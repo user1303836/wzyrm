@@ -7566,7 +7566,7 @@
 
         {/if}
 
-        <div class="compose-area relative flex flex-col shrink-0" bind:clientHeight={composeHeight}>
+        <div class="compose-area relative flex flex-col min-h-0" bind:clientHeight={composeHeight}>
         {#if recallId && (viewMode !== 'stream' || recentView || audioLens || !filteredItems.some(item => item.id === recallId))}
           {@render recallHint()}
         {/if}

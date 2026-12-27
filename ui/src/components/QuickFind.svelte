@@ -5,10 +5,9 @@
   import { fitViewport } from '../lib/mobile';
   import { dismissLayer } from '../lib/layerStack';
   import { onMount, tick, untrack } from 'svelte';
-  import type { Attachment, Channel, GridDensity, ImageSignature, Item, SavedViewState, SearchSort, StatusResponse, Tag } from '../lib/types';
+  import type { Attachment, Channel, GridDensity, ImageSignature, Item, SavedViewState, StatusResponse, Tag } from '../lib/types';
   import { unchangedForm } from '../lib/nameForm';
-  import { savedViewState, workspaceState, type QuickFindState, type WorkspaceState } from '../lib/navHistory';
-  import { sheetPreferences } from '../lib/contactSheet';
+  import { listColumnSortLabel, pinnedViewState, pinViewDefaults, workspaceState, type PinSortChoice, type QuickFindState, type WorkspaceState } from '../lib/navHistory';
   import {
     clearRecentSearches, formatUsage, recallItems, recentSearches, rememberOpened, rememberSearch, selectedResult, withoutChannelScope,
     type FindSelection, type RecallHit as Hit
@@ -126,7 +125,7 @@
   let pinning = $state(false);
   let pinName = $state('');
   let pinMode = $state<WorkspaceState['viewMode']>('stream');
-  let pinSort = $state<SearchSort>('newest');
+  let pinSort = $state<PinSortChoice>('newest');
   let pinDensity = $state<GridDensity>('standard');
   let includeFilters = $state(false);
   let menu = $state(false);
@@ -181,6 +180,15 @@
     visual ? '' : scope && query.trim() && !chips.some((chip) => chip.kind === 'in') ? `in:#${scope} ${query.trim()}` : query.trim()
   );
   const pinQuery = $derived(visual ? '' : search || workspace?.query || '');
+  const pinColumnSort = $derived(
+    !search && pinMode === 'list' && workspace?.viewMode === 'list' && workspace.filesSort.column !== 'Saved'
+      ? listColumnSortLabel(workspace.filesSort) : null
+  );
+  $effect(() => {
+    if (pinSort === 'column' && !pinColumnSort) {
+      pinSort = search ? 'relevance' : workspace?.sort ?? 'newest';
+    }
+  });
   const workspaceFilters = $derived([
     workspace && workspace.typeFilter !== 'all' ? workspace.typeFilter : '',
     resolveDateFilterParams(workspace?.dateFilter ?? null)?.label,
@@ -557,10 +565,11 @@
     if (!pinning) return input.focus();
     const defaultLabel = [...chips.map(f => f.label), parsed.text.trim()].filter(Boolean).join(' ');
     pinName = (defaultLabel || term).slice(0, 28) || workspace?.title || '';
-    pinMode = search ? (grid ? 'grid' : 'stream') : workspace?.viewMode ?? 'stream';
-    pinSort = search ? 'relevance' : workspace?.sort ?? 'newest';
-    pinDensity = workspace?.gridDensity ?? 'standard';
-    includeFilters = !search;
+    const defaults = pinViewDefaults(workspace, search, grid);
+    pinMode = defaults.mode;
+    pinSort = defaults.sort;
+    pinDensity = defaults.density;
+    includeFilters = defaults.includeFilters;
   }
 
   async function submitView(event: SubmitEvent) {
@@ -572,13 +581,8 @@
     busy = true;
     try {
       const base = workspace ?? workspaceState({ kind: 'lens', lens: 'everything' }, 'stream', libraryId);
-      const sheet = pinDensity === base.gridDensity ? base.sheet
-        : { ...base.sheet, size: sheetPreferences(null, pinDensity).size };
-      const message = await onPinView(name, pinQuery, savedViewState({
-        library: includeFilters ? base.library : undefined,
-        sheet, filesSort: base.filesSort, viewMode: pinMode, sort: pinSort, gridDensity: pinDensity,
-        typeFilter: includeFilters ? base.typeFilter : 'all',
-        dateFilter: includeFilters ? base.dateFilter : null
+      const message = await onPinView(name, pinQuery, pinnedViewState(base, {
+        viewMode: pinMode, sort: pinSort, gridDensity: pinDensity, includeFilters
       }));
       rememberSearch(libraryId, executed);
       if (disposed) return;
@@ -1323,8 +1327,12 @@
           <option value="stream">Stream</option>
           <option value="grid">Grid</option>
           <option value="list">List</option>
+          <option value="semantic">Semantic</option>
         </select>
         <select aria-label="Sort view" bind:value={pinSort}>
+          {#if pinColumnSort}
+            <option value="column">{pinColumnSort}</option>
+          {/if}
           <option value="newest">Newest</option>
           <option value="oldest">Oldest</option>
           <option value="relevance">Relevance</option>
