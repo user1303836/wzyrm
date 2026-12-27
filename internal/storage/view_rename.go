@@ -19,10 +19,11 @@ type ViewAttachmentInfo struct {
 }
 
 func (m *Manager) viewTarget(dir, mode, hash, linkedPath string) string {
-	target := linkedPath
-	if mode != "linked" {
-		target, _ = m.OriginalLocalPath(hash)
+	if mode == "linked" {
+		// A canonical external path and the hub may use different aliases for a mount.
+		return linkedPath
 	}
+	target, _ := m.OriginalLocalPath(hash)
 	if target != "" {
 		if rel, err := filepath.Rel(dir, target); err == nil {
 			return rel

@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS channels (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS channel_local_folders (
+    channel_id TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    identity TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS channel_redirects (
     source_kind TEXT NOT NULL CHECK (source_kind IN ('id', 'slug')),
     source_key TEXT NOT NULL,
@@ -129,6 +135,7 @@ CREATE TABLE IF NOT EXISTS attachments (
 CREATE INDEX IF NOT EXISTS idx_attachments_item ON attachments(item_id);
 CREATE INDEX IF NOT EXISTS idx_attachments_kind ON attachments(kind, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_attachments_hash ON attachments(blob_hash);
+CREATE INDEX IF NOT EXISTS idx_attachments_linked_path ON attachments(linked_path) WHERE storage_mode = 'linked';
 
 CREATE TABLE IF NOT EXISTS file_index (
     id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,

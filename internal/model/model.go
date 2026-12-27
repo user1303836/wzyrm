@@ -25,6 +25,7 @@ type Channel struct {
 	DefaultView   string         `json:"default_view"` // "stream" | "grid"
 	DefaultTTLSec *int64         `json:"default_ttl_sec,omitempty"`
 	Settings      map[string]any `json:"settings,omitempty"`
+	LocalFolder   string         `json:"local_folder,omitempty"` // Owner-only channel detail.
 	ItemCount     int            `json:"item_count"`
 	PinnedCount   int            `json:"pinned_count"`
 	Threads       []Thread       `json:"threads,omitempty"`

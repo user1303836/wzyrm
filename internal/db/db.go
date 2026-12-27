@@ -707,6 +707,7 @@ var restoreTables = []string{
 	"meta",
 	"categories",
 	"channels",
+	"channel_local_folders",
 	"channel_redirects",
 	"threads",
 	"items",
@@ -881,7 +882,7 @@ func (d *DB) replaceLibrary(ctx context.Context, snapPath, safetyPath string, re
 		if _, err := tx.ExecContext(ctx, `DELETE FROM main.`+tbl+filter); err != nil {
 			return "", fmt.Errorf("clear %s: %w", tbl, err)
 		}
-		if recovery != nil && hubOnlyTable(tbl) {
+		if tbl == "channel_local_folders" || recovery != nil && hubOnlyTable(tbl) {
 			continue
 		}
 		if !srcTables[tbl] {

@@ -1753,7 +1753,7 @@ func collectOrphanBlobsTx(ctx context.Context, tx *sql.Tx, candidateHashSet map[
 	orows, err := tx.QueryContext(ctx, `
 		SELECT DISTINCT h.value FROM json_each(?) h
 		WHERE h.value != ''
-		  AND NOT EXISTS (SELECT 1 FROM attachments WHERE blob_hash = h.value)
+		  AND NOT EXISTS (SELECT 1 FROM attachments WHERE storage_mode != 'linked' AND blob_hash = h.value)
 		  AND NOT EXISTS (SELECT 1 FROM link_embeds WHERE image_blob_hash = h.value OR favicon_hash = h.value)
 		  AND NOT EXISTS (SELECT 1 FROM link_embed_media WHERE blob_hash = h.value)
 		  AND NOT EXISTS (SELECT 1 FROM upload_sessions WHERE sha256 = h.value AND status = 'complete' AND attached = 0)
@@ -1776,7 +1776,7 @@ func collectOrphanBlobsTx(ctx context.Context, tx *sql.Tx, candidateHashSet map[
 	}
 	if len(orphans) > 0 {
 		orphansJSON, _ := json.Marshal(orphans)
-		if _, err := tx.ExecContext(ctx, `DELETE FROM upload_sessions WHERE attached = 1 AND sha256 IN (SELECT value FROM json_each(?))`, string(orphansJSON)); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM upload_sessions WHERE attached = 1 AND status = 'complete' AND sha256 IN (SELECT value FROM json_each(?))`, string(orphansJSON)); err != nil {
 			return nil, err
 		}
 	}

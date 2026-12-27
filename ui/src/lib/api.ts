@@ -4,6 +4,7 @@ import { legacyLibrary } from './legacyLibrary.ts';
 import { compareVersions } from './updates.ts';
 import { applyChannelMerge, mergeChannel, type ChannelUpdate } from './channels.ts';
 import { applyChannelMove, type ChannelMove } from './channelOrder.ts';
+import type { ChannelFolder, FolderImportResult } from './channelFolder';
 import type { ShelfTarget } from './shelf';
 import type { ShareApproval } from './sharePreview';
 import type {
@@ -1016,6 +1017,24 @@ export async function updateChannel(
 
 export async function deleteChannel(idOrSlug: string): Promise<void> {
   await reqJSON(`/api/v1/channels/${encodeURIComponent(idOrSlug)}`, { method: 'DELETE' });
+}
+
+function channelFolderPath(id: string) {
+  return `/api/v1/channels/${encodeURIComponent(id)}/local-folder`;
+}
+
+export function fetchChannelFolder(id: string, signal?: AbortSignal) {
+  return reqJSON<ChannelFolder>(channelFolderPath(id), { cache: 'no-store', signal });
+}
+
+export function setChannelFolder(id: string, path: string | null, signal?: AbortSignal) {
+  return reqJSON<ChannelFolder>(channelFolderPath(id), path === null ? { method: 'DELETE', signal } : {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }), signal
+  });
+}
+
+export function importChannelFolder(id: string, signal?: AbortSignal) {
+  return reqJSON<FolderImportResult>(channelFolderPath(id) + '/import', { method: 'POST', signal });
 }
 
 export async function previewMergeChannels(

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/storage"
 )
 
 // --- Categories ---
@@ -520,6 +521,7 @@ func (d *DB) ReorderChannels(ctx context.Context, move ChannelMove, actorID stri
 type ChannelViewFiles func() ([]ViewAttachmentInfo, error)
 
 type UpdateChannelInput struct {
+	LocalFolder   *storage.ChannelFolder
 	Name          *string
 	Slug          *string
 	Icon          *string
@@ -608,16 +610,24 @@ func (d *DB) UpdateChannel(ctx context.Context, idOrSlug string, in UpdateChanne
 		sets = append(sets, "default_ttl_sec = ?")
 		args = append(args, *in.DefaultTTLSec)
 	}
-	if len(sets) == 0 {
-		return ch, nil, nil
-	}
-
-	args = append(args, ch.ID)
-	if _, err := tx.ExecContext(ctx, `UPDATE channels SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed: channels.slug") {
-			return nil, nil, fmt.Errorf("%w: channel #%s already exists", ErrConflict, slug)
+	if in.LocalFolder != nil {
+		if ch.Slug == "_" || ch.Kind == "scratchpad" {
+			return nil, nil, fmt.Errorf("%w: Scratchpad cannot use a local folder.", ErrInvalidInput)
 		}
-		return nil, nil, err
+		if err := setChannelFolder(ctx, tx, ch.ID, *in.LocalFolder); err != nil {
+			return nil, nil, err
+		}
+	}
+	if len(sets) != 0 {
+		args = append(args, ch.ID)
+		if _, err := tx.ExecContext(ctx, `UPDATE channels SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE constraint failed: channels.slug") {
+				return nil, nil, fmt.Errorf("%w: channel #%s already exists", ErrConflict, slug)
+			}
+			return nil, nil, err
+		}
+	} else if in.LocalFolder == nil {
+		return ch, nil, nil
 	}
 
 	updated, err := d.getChannelExactQ(ctx, tx, ch.ID)
@@ -929,6 +939,8 @@ func (d *DB) DeleteThread(ctx context.Context, id string, actorID string) (*mode
 // --- Items ---
 
 type CreateAttachmentInput struct {
+	UploadFolder   *storage.ChannelFolder
+	StagedFile     *storage.StagedFolderFile
 	UploadID       string
 	Kind           string
 	StorageMode    string
@@ -973,6 +985,7 @@ func encodeCues(cues []model.TranscriptCue) string {
 }
 
 type CreateItemInput struct {
+	FolderImport bool
 	CaptureID    string
 	TokenID      string
 	Scopes       []string
@@ -1176,18 +1189,30 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		extractedURLs = nil
 	}
 	originalSlug, originalTTL := chSlug, defaultTTL
-	routedSlug, ruleTags, ruleName := d.evaluateRoutingRulesTx(ctx, tx, chSlug, in, extractedURLs)
-	if routedSlug != "" && !strings.EqualFold(routedSlug, chSlug) && (in.ThreadID == nil || *in.ThreadID == "") {
-		if rID, _, _, rErr := resolveChannelQ(ctx, tx, routedSlug); rErr == nil {
-			var newID, newSlug string
-			var newTTL sql.NullInt64
-			if err := tx.QueryRowContext(ctx, `SELECT id, slug, default_ttl_sec FROM channels WHERE id = ?`, rID).Scan(&newID, &newSlug, &newTTL); err == nil && newID != targetChannelID {
-				if err := checkItemWrite(scopes, newSlug); err != nil {
-					return nil, nil, err
-				}
-				targetChannelID = newID
-				chSlug = newSlug
-				defaultTTL = newTTL
+	var ruleTags []string
+	var ruleName string
+	if in.FolderImport {
+		if targetChannelID != in.ChannelID || len(in.Attachments) != 1 || in.Attachments[0].LinkedPath == "" {
+			return nil, nil, ErrInvalidInput
+		}
+		if scopes != nil && !TokenHasScope(scopes, "*") {
+			return nil, nil, ErrForbidden
+		}
+		if exists, err := hasLinkedPath(ctx, tx, targetChannelID, in.Attachments[0].LinkedPath); err != nil {
+			return nil, nil, err
+		} else if exists {
+			return nil, nil, ErrAlreadyLinked
+		}
+	} else {
+		var routedSlug string
+		routedSlug, ruleTags, ruleName = d.evaluateRoutingRulesTx(ctx, tx, chSlug, in, extractedURLs)
+		if target := routedChannelID(ctx, tx, targetChannelID, chSlug, routedSlug, in.ThreadID); target != targetChannelID {
+			targetChannelID, chSlug, defaultTTL, _, err = resolveChannelByIDQ(ctx, tx, target)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := checkItemWrite(scopes, chSlug); err != nil {
+				return nil, nil, err
 			}
 		}
 	}
@@ -1254,7 +1279,7 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 
 	// Insert attachments
 	for _, att := range in.Attachments {
-		if err := att.markUploadAttached(ctx, tx); err != nil {
+		if err := att.finishUpload(ctx, tx, targetChannelID); err != nil {
 			return nil, nil, err
 		}
 		attID := d.NewID()
@@ -2711,7 +2736,7 @@ func (d *DB) AddAttachmentToItem(ctx context.Context, itemID string, att CreateA
 	if err := checkChannelWriteTx(ctx, tx, scopes, chID); err != nil {
 		return nil, nil, err
 	}
-	if err := att.markUploadAttached(ctx, tx); err != nil {
+	if err := att.finishUpload(ctx, tx, chID); err != nil {
 		return nil, nil, err
 	}
 	now := time.Now().UTC()
@@ -3855,8 +3880,9 @@ func (d *DB) CompletedUploads(ctx context.Context, ids []string) ([]model.Upload
 	}
 	data, _ := json.Marshal(ids)
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT u.id, u.filename, u.mime_type, u.sha256, u.received_bytes
-		FROM json_each(?) j JOIN upload_sessions u ON u.id=j.value AND u.status='complete'
+		SELECT u.id, u.filename, u.mime_type, u.sha256, u.received_bytes,
+		       CASE WHEN u.status='staged' THEN u.temp_path ELSE '' END
+		FROM json_each(?) j JOIN upload_sessions u ON u.id=j.value AND u.status IN ('complete','staged')
 		ORDER BY j.key`, string(data))
 	if err != nil {
 		return nil, err
@@ -3865,7 +3891,7 @@ func (d *DB) CompletedUploads(ctx context.Context, ids []string) ([]model.Upload
 	out := make([]model.UploadSession, 0, len(ids))
 	for rows.Next() {
 		var u model.UploadSession
-		if err := rows.Scan(&u.ID, &u.Filename, &u.MimeType, &u.SHA256, &u.ReceivedBytes); err != nil {
+		if err := rows.Scan(&u.ID, &u.Filename, &u.MimeType, &u.SHA256, &u.ReceivedBytes, &u.TempPath); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -3893,6 +3919,13 @@ func (d *DB) GetUploadSession(ctx context.Context, id string) (*model.UploadSess
 		return nil, err
 	}
 	u.CreatedAt = parseTime(createdAt)
+	// Both states are complete to clients. Only staged sessions still need placement.
+	switch u.Status {
+	case "staged":
+		u.Status = "complete"
+	case "complete":
+		u.TempPath = ""
+	}
 	return &u, nil
 }
 
@@ -3904,10 +3937,18 @@ func (d *DB) UpdateUploadProgress(ctx context.Context, id string, receivedBytes 
 }
 
 func (d *DB) CompleteUploadSession(ctx context.Context, id, sha256Hex string, receivedBytes int64) error {
+	return d.finishUploadSession(ctx, id, sha256Hex, receivedBytes, "complete")
+}
+
+func (d *DB) StageUploadSession(ctx context.Context, id, sha256Hex string, receivedBytes int64) error {
+	return d.finishUploadSession(ctx, id, sha256Hex, receivedBytes, "staged")
+}
+
+func (d *DB) finishUploadSession(ctx context.Context, id, sha256Hex string, receivedBytes int64, status string) error {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
-	_, err := d.sql.ExecContext(ctx, `UPDATE upload_sessions SET status = 'complete', sha256 = ?, received_bytes = ? WHERE id = ?`,
-		sha256Hex, receivedBytes, id)
+	_, err := d.sql.ExecContext(ctx, `UPDATE upload_sessions SET status = ?, sha256 = ?, received_bytes = ? WHERE id = ?`,
+		status, sha256Hex, receivedBytes, id)
 	return err
 }
 

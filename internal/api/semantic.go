@@ -357,7 +357,7 @@ func (s *Server) handleSemanticGrid(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	hasLinked := s.markLinkedStatusAndCheck(items)
+	hasLinked := s.markLinkedStatus(items)
 	truncated := totalItems > len(items)
 	resp := semantic.Build(items, semantic.Options{
 		Mode:       mode,
@@ -395,19 +395,6 @@ func formatOptionalCacheTime(t *time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
-func (s *Server) markLinkedStatusAndCheck(items []model.Item) bool {
-	hasLinked := false
-	for i := range items {
-		for j := range items[i].Attachments {
-			if items[i].Attachments[j].StorageMode == "linked" {
-				hasLinked = true
-				items[i].Attachments[j].SourceOffline = !s.store.CheckLinkedOnline(items[i].Attachments[j].LinkedPath)
-			}
-		}
-	}
-	return hasLinked
-}
-
 func cloneResponseWithLinkedStatus(s *Server, src semantic.Response) semantic.Response {
 	out := src
 	if len(src.Cells) == 0 {
@@ -418,12 +405,8 @@ func cloneResponseWithLinkedStatus(s *Server, src semantic.Response) semantic.Re
 		if len(c.Item.Attachments) > 0 {
 			atts := make([]model.Attachment, len(c.Item.Attachments))
 			copy(atts, c.Item.Attachments)
-			for j := range atts {
-				if atts[j].StorageMode == "linked" {
-					atts[j].SourceOffline = !s.store.CheckLinkedOnline(atts[j].LinkedPath)
-				}
-			}
 			c.Item.Attachments = atts
+			s.markLinkedStatus([]model.Item{c.Item})
 		}
 		cells[i] = c
 	}

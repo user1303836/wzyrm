@@ -175,10 +175,36 @@ func (s *Server) handleSaveVideoClip(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) commitVideoClip(w http.ResponseWriter, r *http.Request, auth AuthInfo, in db.CreateItemInput, parentID string, clip *media.VideoClip) (*model.Item, int) {
 	defer s.store.BeginIngest()()
-	hash, size, err := s.store.CommitTempFile(r.Context(), clip.Path)
+	in.Attachments = []db.CreateAttachmentInput{{
+		Kind: "video", StorageMode: "managed", StorageBackend: s.store.Store.BackendName(),
+		Filename: clip.Filename, MimeType: "video/mp4", Width: clip.Width, Height: clip.Height, DurationMs: clip.DurationMs,
+	}}
+	var folder storage.ChannelFolder
+	var err error
+	if parentID != "" {
+		folder, err = s.db.AttachmentFolder(r.Context(), parentID, auth.Scopes)
+	} else {
+		folder, err = s.db.UploadFolder(r.Context(), in)
+	}
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "Could not save the clip. Check the hub’s storage and try again.")
+		mapDBError(w, err)
 		return nil, 0
+	}
+	batch := &uploadBatch{files: []incomingFile{{localPath: clip.Path}}, inputs: in.Attachments}
+	defer s.finishBatch(batch)
+	if folder.Path != "" {
+		if err := s.stageBatch(r.Context(), batch, folder); err != nil {
+			mapDBError(w, err)
+			return nil, 0
+		}
+	} else {
+		att := &in.Attachments[0]
+		att.UploadFolder = &folder
+		att.BlobHash, att.SizeBytes, err = s.store.CommitTempFile(r.Context(), clip.Path)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "Could not save the clip. Check the hub’s storage and try again.")
+			return nil, 0
+		}
 	}
 	if parentID != "" {
 		thread, ev, err := s.db.CreateThread(r.Context(), in.ChannelID, &parentID, "", "", auth.ActorID)
@@ -190,12 +216,9 @@ func (s *Server) commitVideoClip(w http.ResponseWriter, r *http.Request, auth Au
 		in.ChannelID = thread.ChannelID
 		in.ThreadID = &thread.ID
 	}
-	in.Attachments = []db.CreateAttachmentInput{{
-		Kind: "video", StorageMode: "managed", StorageBackend: s.store.Store.BackendName(),
-		BlobHash: hash, Filename: clip.Filename, MimeType: "video/mp4", SizeBytes: size,
-		Width: clip.Width, Height: clip.Height, DurationMs: clip.DurationMs,
-	}}
-	return s.createItem(w, r, auth, in)
+	item, status := s.createItem(w, r, auth, in)
+	batch.committed = status == http.StatusCreated
+	return item, status
 }
 
 func writeVideoClip(w http.ResponseWriter, status int, auth AuthInfo, item model.Item) {

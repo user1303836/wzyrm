@@ -1,5 +1,6 @@
 export { default as AddDeviceModal } from './AddDeviceModal.svelte';
 export { default as ArenaCollectionView } from './ArenaCollectionView.svelte';
+export { default as ChannelFolderModal } from './ChannelFolderModal.svelte';
 export { default as DateFilterPopover } from './DateFilterPopover.svelte';
 export { default as InspectorDrawer } from './InspectorDrawer.svelte';
 export { default as MergeChannelsModal } from './MergeChannelsModal.svelte';

@@ -145,7 +145,7 @@ func backupContents(ctx context.Context, conn *sql.DB) (BackupContents, error) {
 
 func hubOnlyTable(name string) bool {
 	switch name {
-	case "api_tokens", "devices", "pairing_sessions", "upload_sessions", "shares", "watched_files", "events":
+	case "api_tokens", "devices", "pairing_sessions", "upload_sessions", "shares", "watched_files", "events", "channel_local_folders":
 		return true
 	}
 	return false
@@ -199,6 +199,9 @@ func removeMissingLinkImages(ctx context.Context, tx *sql.Tx, unavailable []stri
 // PrepareHandoff preserves hub credentials and edits only the outgoing private snapshot.
 func PrepareHandoff(ctx context.Context, path string, unavailable []string) error {
 	return editSnapshot(ctx, path, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM channel_local_folders"); err != nil {
+			return err
+		}
 		return removeMissingLinkImages(ctx, tx, unavailable)
 	})
 }

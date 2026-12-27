@@ -140,7 +140,7 @@ All **69** major and child layout surfaces expose stable `data-wzyrm-part="..."`
 | **Semantic Grid** | `semantic-grid`, `semantic-grid-toolbar`, `semantic-grid-detail`, `semantic-grid-footer`, `semantic-cell`, `semantic-territory`, `semantic-edge`, `semantic-topic` |
 | **Audio & Sampler** | `audio-browser`, `audio-dock`, `sample-editor` |
 | **Files, Collections & Shelf** | `files-list`, `tab-dump`, `arena-collection`, `shelf`, `shelf-window`, `shelf-collection` |
-| **Drawers & Overlays** | `pinned-drawer`, `thread-drawer`, `inspector-drawer`, `around-time` (`[data-anchor="true"]`), `quick-find`, `search-input`, `search-result`, `quick-capture`, `float-board`, `reader`, `figure-zoom`, `share-dialog`, `release-notes`, `modal` (`data-wzyrm-kind`: `add-device`, `merge`, `onboarding`, `rename`, `settings`, `tab-dump`) |
+| **Drawers & Overlays** | `pinned-drawer`, `thread-drawer`, `inspector-drawer`, `around-time` (`[data-anchor="true"]`), `quick-find`, `search-input`, `search-result`, `quick-capture`, `float-board`, `reader`, `figure-zoom`, `share-dialog`, `release-notes`, `modal` (`data-wzyrm-kind`: `add-device`, `channel-folder`, `discord-import`, `merge`, `onboarding`, `rename`, `settings`, `tab-dump`) |
 
 #### Status and interaction colors
 * Use `--status-ok`, `--status-warn` and `--status-danger` for indicators. Use their `-ink` companions for text on the corresponding `-soft` fill. These mix 70 percent status color with primary ink, or 68 percent for Charcoal success. Across the seven built-in grounds in each theme, all 105 combinations must reach 4.97:1.

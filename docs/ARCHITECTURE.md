@@ -90,7 +90,7 @@ flowchart LR
 The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `Stat`, `Delete`, `CloneLocal`):
 
 1. **Local Filesystem Store (Default — `backend = "local"`):**
-   - **`managed` (default for network uploads, mobile drops, screenshots):** Resumable chunked streaming uploads written directly to `blobs/<sha256>` (deduplicated automatically; zero RAM buffering for multi-GB files).
+   - **`managed`** stores uploads by SHA-256 in `blobs/` by default. Resumable uploads stream to temporary files and deduplicate on commit.
    - **`cow_clone` (automatic for local hub files on same volume):** Uses APFS `clonefile` (macOS) or `FICLONE` (Linux Btrfs/XFS) into `blobs/`—takes **0 extra disk blocks** while staying safe if the original file moves or is deleted.
    - **`linked` (opt-in for external drives / NAS mounts):** Stores canonical path + fingerprint + thumbnails/waveforms without copying raw bytes; cleanly marks `source_offline` if the external drive is unmounted.
    - **Synced folders.** Prefer a separate encrypted backup. A custom `storage.blob_dir` moves live files and can expose their contents to the sync provider. Keep the SQLite database and hub secrets on private local storage.
@@ -98,6 +98,14 @@ The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `St
 2. **Optional Remote S3-Compatible Store (`backend = "s3"`):**
    - Native AWS SigV4 client supporting **Cloudflare R2, Backblaze B2, AWS S3, and MinIO** with a local bounded read-through cache (`blobs/` acts as a hot cache while S3/R2 holds canonical durable blobs).
    - Supports HTTP Range pass-through so video/audio seeking works seamlessly against remote buckets too.
+
+#### Channel folders
+
+Only the hub owner or an admin can use `/api/v1/channels/{idOrSlug}/local-folder`. GET checks the folder, PUT accepts `{"path":"/absolute/path"}`, and DELETE unlinks it. All three return `{local_folder, online}`. The owner’s single-channel GET also includes `local_folder` when bound. The hub stores the canonical path and directory identity in `channel_local_folders`, separate from channel events and portable backups. Scratchpad and retired channel identifiers cannot be bound.
+
+Uploads follow the final routed channel. On a hub with any bindings, completed chunks stay in temporary storage until the client submits the upload IDs. For a mapped channel the hub streams and hashes each file into a temporary file in that folder, syncs it and claims a free name with a hard link after checking the capture receipt and binding. The attachment records the path and SHA-256 as `linked`. An unavailable folder returns HTTP 503. There is no fallback to managed storage.
+
+`POST /api/v1/channels/{idOrSlug}/local-folder/import` indexes up to 200 new top-level files per request and returns `{imported, skipped, errors, more?}`. Repeat when `more` is true. The scan skips dotfiles, symlinks, directories and paths already linked in this channel, including Trash. Hashing runs outside the write transaction. Imports stay in the chosen channel. Renaming an attachment, unlinking, merging and purging leave originals in place.
 
 ### 3.3 Client caching and transfer recovery
 * **Incremental Metadata & Thumbnail Sync:** Clients maintain an IndexedDB cache synced via `GET /api/v1/sync?since_seq=N` + WebSocket live events. The client can display a cached head while it requests the current channel, filtered archive or search matches from the hub.
@@ -227,7 +235,7 @@ A standalone block keeps its original post URL and stores the source in `canonic
 * Desktop `get_double_copy_capabilities` returns `supported`, `supports_images` and an optional `reason`. macOS and Windows support text and images. Linux has no repeated-copy reader.
 * `get_file_type_icon` returns a registered PNG data URL or null. `GET /api/v1/ext-icons/{ext}` provides the shared fallback. `PUT` accepts a PNG up to 64 KiB and 512 × 512 pixels. Registered icons carry `X-Wzyrm-Icon-Source: registered` to replace an existing entry. Older clients can only fill empty entries.
 * `POST /api/v1/attachments/{id}/clips` requires `attachments:read` and `items:write` for the destination channel. Send JSON with `channel_id` (ID or slug) and integer milliseconds `0 <= start_ms < end_ms`. The hub clamps the end to the probed duration and rejects an empty range. Optional fields include `tags`, `source_device` (alias `device`), `capture_id` (up to 128 bytes) and either `parent_id` for a reply or `thread_id` for an existing thread.
-  * The hub renders the cut with FFmpeg, stores it by SHA-256 and generates its poster, scrub frames and media details. It returns the saved item with HTTP 201. Retrying the same request with the same actor and capture ID returns the item with HTTP 200 (or 410 with `code` set to `capture_deleted` if that saved clip was deleted or purged). Reusing the ID for a different cut or destination returns 409. Missing tools return 503 with `code` set to `media_tools_missing`. An offline source also returns 503, without that code.
+  * The hub renders the cut with FFmpeg, saves it in the destination channel’s folder or the managed store and generates its poster, scrub frames and media details. It returns the saved item with HTTP 201. Retrying the same request with the same actor and capture ID returns the item with HTTP 200 (or 410 with `code` set to `capture_deleted` if that saved clip was deleted or purged). Reusing the ID for a different cut or destination returns 409. Missing tools return 503 with `code` set to `media_tools_missing`. An offline source also returns 503, without that code.
 * `GET /api/v1/attachments/{id}/video-slice?start_ms=…&end_ms=…` returns an MP4. The audio route remains `/slice`. Both require ffmpeg and ffprobe. Desktop commands `copy_png_bytes_to_clipboard` and `prepare_png_drag` take raw PNG bytes. `prepare_wav_drag` takes a raw stereo 16-bit or 24-bit PCM WAV up to 512 MiB. Drag preparation accepts a URL-encoded filename in `X-Wzyrm-Filename` and returns a staged path for `start_native_drag`.
 
 ### Cross-device arrivals

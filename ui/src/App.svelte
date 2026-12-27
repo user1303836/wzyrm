@@ -358,6 +358,7 @@
   let sidebarRef = $state<ReturnType<typeof Sidebar>>();
   let mergeModalRef = $state<ReturnType<typeof MergeChannelsModal>>();
   let pendingMergeChannels = $state<Channel[] | null>(null);
+  let folderChannel = $state<Channel | null>(null);
   let pendingMoves = $state.raw<ChannelMove[]>([]);
   const sidebarChannels = $derived(pendingMoves.reduce(applyChannelMove, channels));
   let tags = $state<Tag[]>(cached?.tags ?? []);
@@ -753,17 +754,8 @@
   let panels = $state.raw<typeof import('./components/panels')>();
   let loadingPanels = false;
   const panelRequested = $derived(
-    trashOpen ||
-      !!pendingMergeChannels ||
-      settingsOpen ||
-      addDeviceOpen ||
-      onboardingOpen ||
-      tabDumpModalOpen ||
-      !!dateTarget ||
-      !!activeArena ||
-      !!activeTabDumpId ||
-      !!readerLink ||
-      !!inspectedItem
+    trashOpen || !!pendingMergeChannels || !!folderChannel || settingsOpen || addDeviceOpen ||
+    onboardingOpen || tabDumpModalOpen || !!dateTarget || !!activeArena || !!activeTabDumpId || !!readerLink || !!inspectedItem
   );
 
   async function loadPanels() {
@@ -773,14 +765,8 @@
       panels = await import('./components/panels');
     } catch {
       if (panelRequested) {
-        settingsOpen = addDeviceOpen = onboardingOpen = tabDumpModalOpen = false;
-        trashOpen = false;
-        pendingMergeChannels = null;
-        dateTarget = null;
-        activeTabDumpId = null;
-        activeArena = null;
-        readerLink = null;
-        inspectedTarget = null;
+        settingsOpen = addDeviceOpen = onboardingOpen = tabDumpModalOpen = trashOpen = false;
+        pendingMergeChannels = folderChannel = dateTarget = activeTabDumpId = activeArena = readerLink = inspectedTarget = null;
         showToast('Could not load this view. Please reload and try again.');
       }
     } finally {
@@ -1033,7 +1019,7 @@
   const quietMode = $derived(!!quietSession);
   const sidebarCoversWorkspace = $derived(mobileSidebarOpen && !quietMode && narrowSidebar.current);
   const modalActive = $derived(!!(quickFind || settingsOpen || importModal.open || addDeviceOpen || onboardingOpen ||
-    tabDumpModalOpen || pendingMergeChannels || pendingDeleteChannel || lightboxEntry || readerLink));
+    tabDumpModalOpen || folderChannel || pendingMergeChannels || pendingDeleteChannel || lightboxEntry || readerLink));
   const hiddenDrawer = $derived(!!drawer && quietSession?.drawer === drawer);
   const visibleInspection = $derived(hiddenDrawer ? null : inspectedTarget);
   let quietExitAwake = $state(false);
@@ -2672,7 +2658,7 @@
         }
       });
     }
-    if (ch.kind !== 'scratchpad') {
+    if (ch.kind !== 'scratchpad' && ch.slug !== '_') {
       entries.push({
         kind: 'action',
         id: 'rename',
@@ -2680,6 +2666,8 @@
         icon: 'file-text',
         onSelect: () => startRename()
       });
+      entries.push({ kind: 'action', id: 'local-folder', label: 'Local folder…', icon: 'folder-open',
+        onSelect: () => { folderChannel = ch; } });
     }
     const pin = hubPinControl(pinHost, offlinePins, ch, changeOfflinePin);
     if (pin) entries.push(pin.entry);
@@ -2806,6 +2794,7 @@
       };
     });
     if (pendingDeleteChannel) pendingDeleteChannel = next.find((ch) => ch.id === pendingDeleteChannel?.id) ?? null;
+    if (folderChannel) folderChannel = next.find(ch => ch.id === folderChannel?.id) ?? null;
     if (pendingMoves.length) {
       const liveIds = new Set(next.map((c) => c.id));
       const kept = pendingMoves.filter((m) => liveIds.has(m.channel_id) && (!m.before_id || liveIds.has(m.before_id)));
@@ -3142,6 +3131,7 @@
         sidebarRef?.closeSymbolMenu();
         channelRedirects = undefined;
         pendingMergeChannels = null;
+        folderChannel = null;
         lastMergedSeq = 0;
         activeArena = null;
         cancelLiveRefresh();
@@ -7968,6 +7958,11 @@
       }}
       onToast={(msg) => showToast(msg)}
     />
+  {/if}
+
+  {#if folderChannel && panels}
+    <panels.ChannelFolderModal channel={folderChannel} onClose={() => folderChannel = null}
+      onImported={() => { refreshLive(null); if (!wsConnected) void loadFeed(activeNav, { silent: true }); }} />
   {/if}
 
   {#if pendingMergeChannels && panels}

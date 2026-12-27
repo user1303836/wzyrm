@@ -498,7 +498,8 @@ func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetChannel(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireScope(w, r, "channels:read"); !ok {
+	auth, ok := requireScope(w, r, "channels:read")
+	if !ok {
 		return
 	}
 	ch, err := s.db.GetChannel(r.Context(), r.PathValue("id"))
@@ -508,6 +509,15 @@ func (s *Server) handleGetChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	threads, _ := s.db.ListThreads(r.Context(), ch.ID, false)
 	ch.Threads = threads
+	if db.TokenHasScope(auth.Scopes, "*") && ch.Kind != "scratchpad" && ch.Slug != "_" {
+		_, folder, err := s.db.ChannelFolder(r.Context(), ch.ID)
+		if err != nil {
+			mapDBError(w, err)
+			return
+		}
+		ch.LocalFolder = folder.Path
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	writeJSON(w, http.StatusOK, ch)
 }
 
@@ -1016,16 +1026,14 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 	in.ActorID = auth.ActorID
 	in.SourceDevice = r.Header.Get("X-Device-Name")
 
+	var files []incomingFile
 	if multipart {
-		maxMem := s.cfg.Server.MaxDirectUploadMB << 20
-		if maxMem > 32<<20 {
-			maxMem = 32 << 20
-		}
-		if err := r.ParseMultipartForm(maxMem); err != nil {
+		if err := r.ParseMultipartForm(0); err != nil {
 			log.Printf("parse upload: %v", err)
 			writeError(w, http.StatusBadRequest, "invalid multipart form")
 			return
 		}
+		defer r.MultipartForm.RemoveAll()
 		in.Body = r.FormValue("body")
 		in.CaptureID = r.PostFormValue("capture_id")
 		if raw := r.PostFormValue("metadata"); raw != "" {
@@ -1053,81 +1061,7 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if in.CaptureID != "" && len(in.CaptureID) <= 128 {
-			if exists, err := s.db.HasCaptureReceipt(r.Context(), in.ActorID, in.CaptureID); err == nil && exists {
-				// Avoid writing blobs back to disk for retries of an already-consumed (or purged) capture.
-				if r.MultipartForm != nil {
-					for _, fhs := range r.MultipartForm.File {
-						for _, fh := range fhs {
-							f, err := fh.Open()
-							if err != nil {
-								writeError(w, http.StatusBadRequest, "could not read "+fh.Filename)
-								return
-							}
-							h := sha256.New()
-							size, copyErr := io.Copy(h, f)
-							f.Close()
-							if copyErr != nil {
-								writeError(w, http.StatusInternalServerError, "read upload failed: "+copyErr.Error())
-								return
-							}
-							kind, normMime := storage.ClassifyAttachment(fh.Filename, fh.Header.Get("Content-Type"))
-							in.Attachments = append(in.Attachments, db.CreateAttachmentInput{
-								Kind:           kind,
-								StorageMode:    "managed",
-								StorageBackend: s.store.Store.BackendName(),
-								BlobHash:       hex.EncodeToString(h.Sum(nil)),
-								Filename:       fh.Filename,
-								MimeType:       normMime,
-								SizeBytes:      size,
-							})
-						}
-					}
-				}
-				if strings.TrimSpace(in.Body) == "" && len(in.Attachments) == 0 {
-					writeError(w, http.StatusBadRequest, "item must have body, attachments, or refs")
-					return
-				}
-				previous, err := s.db.PrepareCapture(r.Context(), &in)
-				if err != nil {
-					mapDBError(w, err)
-					return
-				}
-				if previous != nil {
-					writeJSON(w, http.StatusOK, previous)
-					return
-				}
-				in.Attachments = nil
-			}
-		}
-		defer s.store.BeginIngest()()
-		if r.MultipartForm != nil {
-			for _, fhs := range r.MultipartForm.File {
-				for _, fh := range fhs {
-					f, err := fh.Open()
-					if err != nil {
-						writeError(w, http.StatusBadRequest, "could not read "+fh.Filename)
-						return
-					}
-					hash, size, putErr := s.store.Store.Put(r.Context(), f)
-					f.Close()
-					if putErr != nil {
-						writeStorageError(w, putErr)
-						return
-					}
-					kind, normMime := storage.ClassifyAttachment(fh.Filename, fh.Header.Get("Content-Type"))
-					in.Attachments = append(in.Attachments, db.CreateAttachmentInput{
-						Kind:           kind,
-						StorageMode:    "managed",
-						StorageBackend: s.store.Store.BackendName(),
-						BlobHash:       hash,
-						Filename:       fh.Filename,
-						MimeType:       normMime,
-						SizeBytes:      size,
-					})
-				}
-			}
-		}
+		files = multipartFiles(r.MultipartForm)
 	} else {
 		in.Body = req.Body
 		in.ThreadID = req.ThreadID
@@ -1146,73 +1080,49 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		in.RefItemIDs = req.RefItemIDs
 		in.RefRelation = req.RefRelation
 
-		if len(req.UploadIDs)+len(req.LocalPaths)+len(req.LinkedPaths) > 0 {
-			defer s.store.BeginIngest()()
+		if len(req.LocalPaths) > 0 || len(req.LinkedPaths) > 0 {
+			if _, ok := requireScope(w, r, "storage:local"); !ok {
+				return
+			}
 		}
 		uploads, err := s.db.CompletedUploads(r.Context(), req.UploadIDs)
 		if err != nil {
 			mapDBError(w, err)
 			return
 		}
-		for _, sess := range uploads {
-			kind, normMime := storage.ClassifyAttachment(sess.Filename, sess.MimeType)
-			in.Attachments = append(in.Attachments, db.CreateAttachmentInput{
-				Kind:           kind,
-				StorageMode:    "managed",
-				StorageBackend: s.store.Store.BackendName(),
-				UploadID:       sess.ID,
-				BlobHash:       sess.SHA256,
-				Filename:       sess.Filename,
-				MimeType:       normMime,
-				SizeBytes:      sess.ReceivedBytes,
-			})
+		for i := range uploads {
+			files = append(files, incomingFile{session: &uploads[i]})
 		}
-
-		if len(req.LocalPaths) > 0 || len(req.LinkedPaths) > 0 {
-			if _, ok := requireScope(w, r, "storage:local"); !ok {
-				return
-			}
-		}
-
-		// Local hub file ingest (CoW clone when on same volume)
 		for _, lp := range req.LocalPaths {
 			absPath, err := filepath.Abs(lp)
 			if err != nil {
-				writeError(w, http.StatusBadRequest, "invalid local_path")
+				writeError(w, http.StatusBadRequest, "Invalid local file path.")
 				return
 			}
-			hash, size, mode, err := s.store.Store.PutFromFile(r.Context(), absPath, s.store.EnableCoWClone)
-			if err != nil {
-				log.Printf("ingest local file: %v", err)
-				writeError(w, http.StatusBadRequest, "The hub couldn't import the file. Check that it is readable and there is enough free space.")
+			st, err := os.Stat(absPath)
+			if err != nil || !st.Mode().IsRegular() {
+				if err != nil {
+					log.Printf("ingest local file: %v", err)
+				}
+				writeError(w, http.StatusBadRequest, "Choose an existing file on the hub.")
 				return
 			}
-			fn := filepath.Base(absPath)
-			kind, normMime := storage.ClassifyAttachment(fn, "")
-			in.Attachments = append(in.Attachments, db.CreateAttachmentInput{
-				Kind:           kind,
-				StorageMode:    mode,
-				StorageBackend: s.store.Store.BackendName(),
-				BlobHash:       hash,
-				Filename:       fn,
-				MimeType:       normMime,
-				SizeBytes:      size,
-			})
+			files = append(files, incomingFile{localPath: absPath})
 		}
 
 		// Linked external/NAS paths (zero-copy reference)
 		for _, lp := range req.LinkedPaths {
 			absPath, err := filepath.Abs(lp)
 			if err != nil {
-				writeError(w, http.StatusBadRequest, "invalid linked_path")
+				writeError(w, http.StatusBadRequest, "Invalid linked file path.")
 				return
 			}
 			st, err := os.Stat(absPath)
-			if err != nil || st.IsDir() {
+			if err != nil || !st.Mode().IsRegular() {
 				if err != nil {
 					log.Printf("open linked file: %v", err)
 				}
-				writeError(w, http.StatusBadRequest, "Choose an existing file the hub can read.")
+				writeError(w, http.StatusBadRequest, "Choose an existing file on the hub.")
 				return
 			}
 			fn := filepath.Base(absPath)
@@ -1230,12 +1140,12 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	in.SourceDevice = auth.sourceName(in.SourceDevice)
-	if strings.TrimSpace(in.Body) == "" && len(in.Attachments) == 0 && len(in.RefItemIDs) == 0 {
+	if strings.TrimSpace(in.Body) == "" && len(files) == 0 && len(in.Attachments) == 0 && len(in.RefItemIDs) == 0 {
 		writeError(w, http.StatusBadRequest, "item must have body, attachments, or refs")
 		return
 	}
 
-	item, status := s.createItem(w, r, auth, in)
+	item, status := s.createUploadedItem(w, r, auth, in, files)
 	if item == nil {
 		return
 	}
@@ -1457,35 +1367,18 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var attIn db.CreateAttachmentInput
-	ct := r.Header.Get("Content-Type")
-	if strings.HasPrefix(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(32 << 20); err != nil {
+	var file incomingFile
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		if err := r.ParseMultipartForm(0); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid multipart form")
 			return
 		}
-		f, fh, err := r.FormFile("file")
-		if err != nil {
+		defer r.MultipartForm.RemoveAll()
+		if len(r.MultipartForm.File["file"]) == 0 {
 			writeError(w, http.StatusBadRequest, "missing file field")
 			return
 		}
-		defer f.Close()
-		defer s.store.BeginIngest()()
-		hash, size, err := s.store.Store.Put(r.Context(), f)
-		if err != nil {
-			writeStorageError(w, err)
-			return
-		}
-		kind, normMime := storage.ClassifyAttachment(fh.Filename, fh.Header.Get("Content-Type"))
-		attIn = db.CreateAttachmentInput{
-			Kind:           kind,
-			StorageMode:    "managed",
-			StorageBackend: s.store.Store.BackendName(),
-			BlobHash:       hash,
-			Filename:       fh.Filename,
-			MimeType:       normMime,
-			SizeBytes:      size,
-		}
+		file.part = r.MultipartForm.File["file"][0]
 	} else {
 		var req struct {
 			UploadID string `json:"upload_id"`
@@ -1494,30 +1387,30 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "upload_id or multipart file required")
 			return
 		}
-		defer s.store.BeginIngest()()
-		sess, err := s.db.GetUploadSession(r.Context(), req.UploadID)
-		if err != nil || sess.Status != "complete" {
+		file.session, err = s.db.GetUploadSession(r.Context(), req.UploadID)
+		if err != nil || file.session.Status != "complete" {
 			writeError(w, http.StatusBadRequest, "upload session not found or incomplete")
 			return
 		}
-		kind, normMime := storage.ClassifyAttachment(sess.Filename, sess.MimeType)
-		attIn = db.CreateAttachmentInput{
-			Kind:           kind,
-			StorageMode:    "managed",
-			StorageBackend: s.store.Store.BackendName(),
-			UploadID:       sess.ID,
-			BlobHash:       sess.SHA256,
-			Filename:       sess.Filename,
-			MimeType:       normMime,
-			SizeBytes:      sess.ReceivedBytes,
-		}
 	}
-
-	att, ev, err := s.db.AddAttachmentToItem(r.Context(), itemID, attIn, auth.ActorID, auth.Scopes...)
+	defer s.store.BeginIngest()()
+	folder, err := s.db.AttachmentFolder(r.Context(), itemID, auth.Scopes)
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
+	batch := newUploadBatch([]incomingFile{file})
+	defer s.finishBatch(batch)
+	if err := s.stageBatch(r.Context(), batch, folder); err != nil {
+		mapDBError(w, err)
+		return
+	}
+	att, ev, err := s.db.AddAttachmentToItem(r.Context(), itemID, batch.inputs[0], auth.ActorID, auth.Scopes...)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	batch.committed = true
 	// The channel may have been renamed while the upload was in progress.
 	if _, slug, err := s.db.ResolveChannel(r.Context(), ev.ChannelID); err == nil {
 		s.store.EnsureViewSymlink(slug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, att.CreatedAt)
@@ -1809,11 +1702,12 @@ func (s *Server) handleInvokePluginAction(w http.ResponseWriter, r *http.Request
 // --- Android PWA Web Share Target ---
 
 func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	if err := r.ParseMultipartForm(0); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid share payload")
 		return
 	}
 
+	defer r.MultipartForm.RemoveAll()
 	var channelID, slug string
 	var err error
 	if target := strings.TrimSpace(r.FormValue("channel")); target != "" {
@@ -1857,64 +1751,33 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 		Body:         strings.Join(parts, "\n"),
 	}
 
-	if r.MultipartForm != nil {
-		defer s.store.BeginIngest()()
-		for _, fhs := range r.MultipartForm.File {
-			for _, fh := range fhs {
-				f, err := fh.Open()
-				if err != nil {
-					writeError(w, http.StatusBadRequest, "could not read "+fh.Filename)
-					return
-				}
-				hash, size, putErr := s.store.Store.Put(r.Context(), f)
-				f.Close()
-				if putErr != nil {
-					writeError(w, http.StatusInternalServerError, "could not save "+fh.Filename)
-					return
-				}
-				kind, normMime := storage.ClassifyAttachment(fh.Filename, fh.Header.Get("Content-Type"))
-				in.Attachments = append(in.Attachments, db.CreateAttachmentInput{
-					Kind:           kind,
-					StorageMode:    "managed",
-					StorageBackend: s.store.Store.BackendName(),
-					BlobHash:       hash,
-					Filename:       fh.Filename,
-					MimeType:       normMime,
-					SizeBytes:      size,
-				})
-			}
-		}
-	}
-
-	if strings.TrimSpace(in.Body) == "" && len(in.Attachments) == 0 {
+	files := multipartFiles(r.MultipartForm)
+	if strings.TrimSpace(in.Body) == "" && len(files) == 0 {
 		writeError(w, http.StatusBadRequest, "nothing to share")
 		return
 	}
-	item, ev, err := s.db.CreateItem(r.Context(), in)
-	if err != nil {
-		mapDBError(w, err)
+	item, status := s.createUploadedItem(w, r, auth, in, files)
+	if item == nil {
 		return
 	}
-	for _, att := range item.Attachments {
-		s.store.EnsureViewSymlink(item.ChannelSlug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, item.CreatedAt)
-		s.media.Enqueue(att.ID)
+	if status == http.StatusCreated {
+		for _, att := range item.Attachments {
+			s.media.Enqueue(att.ID)
+		}
 	}
-	if len(item.Links) > 0 {
-		s.unfurl.Trigger()
-	}
-	if s.xdl != nil && len(item.Links) > 0 {
-		s.xdl.Enqueue(item.ID)
-	}
-	s.bus.Publish(ev)
 	http.Redirect(w, r, "/#channel/"+item.ChannelSlug, http.StatusSeeOther)
 }
 
-func (s *Server) markLinkedStatus(items []model.Item) {
+func (s *Server) markLinkedStatus(items []model.Item) bool {
+	hasLinked := false
 	for i := range items {
 		for j := range items[i].Attachments {
-			if items[i].Attachments[j].StorageMode == "linked" {
-				items[i].Attachments[j].SourceOffline = !s.store.CheckLinkedOnline(items[i].Attachments[j].LinkedPath)
+			a := &items[i].Attachments[j]
+			if a.StorageMode == "linked" {
+				hasLinked = true
+				a.SourceOffline = !s.store.CheckLinkedOriginal(a.LinkedPath, a.BlobHash)
 			}
 		}
 	}
+	return hasLinked
 }

@@ -505,22 +505,16 @@ func (m *Manager) Reconnect(ctx context.Context) ReconnectResult {
 // OpenAttachment opens either a linked local path or a content-addressed blob from the configured store.
 func (m *Manager) OpenAttachment(ctx context.Context, storageMode, blobHash, linkedPath string) (ReadSeekCloser, int64, error) {
 	if storageMode == "linked" {
-		if linkedPath == "" {
+		before, err := linkedFileInfo(linkedPath, blobHash)
+		if err != nil {
 			return nil, 0, ErrSourceOffline
 		}
 		f, err := os.Open(linkedPath)
 		if err != nil {
-			if os.IsNotExist(err) {
-				return nil, 0, ErrSourceOffline
-			}
-			return nil, 0, err
+			return nil, 0, ErrSourceOffline
 		}
 		st, err := f.Stat()
-		if err != nil {
-			f.Close()
-			return nil, 0, err
-		}
-		if st.IsDir() {
+		if err != nil || !os.SameFile(st, before) {
 			f.Close()
 			return nil, 0, ErrSourceOffline
 		}
@@ -529,13 +523,30 @@ func (m *Manager) OpenAttachment(ctx context.Context, storageMode, blobHash, lin
 	return m.Store.Open(ctx, blobHash)
 }
 
-// CheckLinkedOnline checks whether a linked file is currently accessible on disk.
-func (m *Manager) CheckLinkedOnline(linkedPath string) bool {
-	if linkedPath == "" {
-		return false
+func linkedFileInfo(path, hash string) (os.FileInfo, error) {
+	// Refuse a symlink substituted for the folder or file. Higher ancestors
+	// may be legitimate aliases such as /var on macOS.
+	stat := os.Stat
+	if hash != "" {
+		stat = os.Lstat
+		if dir, err := os.Lstat(filepath.Dir(path)); err != nil || !dir.IsDir() {
+			return nil, ErrSourceOffline
+		}
 	}
-	st, err := os.Stat(linkedPath)
-	return err == nil && !st.IsDir()
+	st, err := stat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, ErrSourceOffline
+	}
+	return st, nil
+}
+
+func (m *Manager) CheckLinkedOnline(linkedPath string) bool {
+	return m.CheckLinkedOriginal(linkedPath, "")
+}
+
+func (m *Manager) CheckLinkedOriginal(linkedPath, blobHash string) bool {
+	_, err := linkedFileInfo(linkedPath, blobHash)
+	return err == nil
 }
 
 // RenameChannelViews moves the directory at the same depth, preserving relative
@@ -1196,16 +1207,16 @@ func (m *Manager) ViewSymlinkPath(channelSlug, blobHash, linkedPath, filename st
 	}
 
 	shortHash := blobHash
+	if linkedPath != "" {
+		// Equal bytes in different folders must retain distinct mirror targets.
+		sum := sha256.Sum256([]byte(linkedPath))
+		shortHash = hex.EncodeToString(sum[:4])
+	}
 	if len(shortHash) > 8 {
 		shortHash = shortHash[:8]
 	}
 	if shortHash == "" {
-		if linkedPath != "" {
-			sum := sha256.Sum256([]byte(linkedPath))
-			shortHash = hex.EncodeToString(sum[:4])
-		} else {
-			shortHash = "link"
-		}
+		shortHash = "link"
 	}
 	linkName := fmt.Sprintf("%s_%s_%s%s", createdAt.UTC().Format("2006-01-02"), base, shortHash, ext)
 	return filepath.Join(chDir, linkName)

@@ -42,8 +42,16 @@ func (a CreateAttachmentInput) markUploadAttached(ctx context.Context, tx *sql.T
 	if a.UploadID == "" {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE upload_sessions SET attached=1 WHERE id=? AND sha256=?`, a.UploadID, a.BlobHash)
-	return err
+	result, err := tx.ExecContext(ctx, `UPDATE upload_sessions SET attached=1,
+		status=CASE WHEN ?='linked' THEN status ELSE 'complete' END
+		WHERE id=? AND sha256=? AND status IN ('complete','staged')`, a.StorageMode, a.UploadID, a.BlobHash)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("%w: Upload unavailable. Upload the file again.", ErrConflict)
+	}
+	return nil
 }
 
 func (d *DB) writableAttachmentTx(ctx context.Context, tx *sql.Tx, id string, scopes []string) (*model.Item, int, error) {

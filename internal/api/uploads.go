@@ -222,16 +222,31 @@ func (s *Server) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.store.BeginIngest()()
-	hash, size, err := s.store.CommitTempFile(r.Context(), sess.TempPath)
+	// Clients choose the channel only when posting the completed upload IDs.
+	// Leave the verified bytes staged if any destination can be a linked folder.
+	stage, err := s.db.HasChannelFolders(r.Context())
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	var hash string
+	size := sess.ReceivedBytes
+	finish := s.db.CompleteUploadSession
+	if stage {
+		finish = s.db.StageUploadSession
+		hash, err = storage.HashLinkedFile(r.Context(), sess.TempPath, size)
+	} else {
+		hash, size, err = s.store.CommitTempFile(r.Context(), sess.TempPath)
+	}
 	if err != nil {
 		writeStorageError(w, err)
 		return
 	}
 
-	// The staging file has been consumed. A disconnect must not strand the session.
+	// A disconnect must not strand a session whose staging file has been consumed.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
 	defer cancel()
-	if err := s.db.CompleteUploadSession(ctx, sess.ID, hash, size); err != nil {
+	if err := finish(ctx, sess.ID, hash, size); err != nil {
 		if restoreErr := s.store.RestageUpload(sess.TempPath, hash); restoreErr != nil {
 			writeError(w, http.StatusInternalServerError, "Could not recover the temporary file. Restart the upload.")
 			return
@@ -242,7 +257,9 @@ func (s *Server) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 	sess.Status = "complete"
 	sess.SHA256 = hash
 	sess.ReceivedBytes = size
-	s.notifyStorageIfSpooled(r.Context(), authFromCtx(r.Context()).ActorID)
+	if !stage {
+		s.notifyStorageIfSpooled(r.Context(), authFromCtx(r.Context()).ActorID)
+	}
 	writeJSON(w, http.StatusOK, sess)
 }
 
@@ -282,7 +299,7 @@ func (s *Server) handleServeAttachmentPreview(w http.ResponseWriter, r *http.Req
 	if s.media != nil && r.URL.Query().Get("download") != "1" {
 		path, err = s.media.DisplayPreview(r.Context(), att)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || s.attachmentOffline(w, att, err) {
+			if errors.Is(err, context.Canceled) || s.attachmentOffline(w, err) {
 				return
 			}
 			if errors.Is(err, storage.ErrBlobNotFound) || os.IsNotExist(err) {
@@ -324,12 +341,12 @@ func (s *Server) handleServeAttachmentPreview(w http.ResponseWriter, r *http.Req
 	http.ServeContent(w, r, att.ID+ext, time.Time{}, f)
 }
 
-func (s *Server) attachmentOffline(w http.ResponseWriter, att *model.Attachment, err error) bool {
+func (s *Server) attachmentOffline(w http.ResponseWriter, err error) bool {
 	switch {
 	case errors.Is(err, storage.ErrSourceOffline):
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error":       "source_offline",
-			"linked_path": att.LinkedPath,
+			"error":   "source_offline",
+			"message": "The original is unavailable. Reconnect the drive or check the file on the hub.",
 		})
 	case errors.Is(err, storage.ErrVolumeOffline):
 		vol := s.store.VolumeStatus(false)
@@ -356,7 +373,7 @@ func attachmentContent(att *model.Attachment, src io.ReadSeeker, size int64, pre
 func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, att *model.Attachment, audioPreview bool) {
 	rsc, size, err := s.store.OpenAttachment(r.Context(), att.StorageMode, att.BlobHash, att.LinkedPath)
 	if err != nil {
-		if !s.attachmentOffline(w, att, err) {
+		if !s.attachmentOffline(w, err) {
 			writeError(w, http.StatusNotFound, "attachment content not found")
 		}
 		return
@@ -397,7 +414,7 @@ func (s *Server) handleServeAttachmentThumb(w http.ResponseWriter, r *http.Reque
 	f, err := os.Open(att.ThumbPath)
 	if err != nil && s.media != nil && att.SupportsDisplayPreview() {
 		path, genErr := s.media.EnsureImageThumb(r.Context(), att)
-		if genErr != nil && s.attachmentOffline(w, att, genErr) {
+		if genErr != nil && s.attachmentOffline(w, genErr) {
 			return
 		}
 		if genErr == nil && path != "" {
@@ -465,9 +482,11 @@ func (s *Server) attachmentPath(ctx context.Context, att *model.Attachment, item
 	localPath := ""
 	kind := "remote"
 
-	if att.StorageMode == "linked" && att.LinkedPath != "" && s.store.CheckLinkedOnline(att.LinkedPath) {
-		localPath = att.LinkedPath
-		kind = "linked"
+	if att.StorageMode == "linked" {
+		if s.store.CheckLinkedOriginal(att.LinkedPath, att.BlobHash) {
+			return att.LinkedPath, "linked"
+		}
+		return "", "remote"
 	}
 
 	if localPath == "" && s.store.ViewsEnabled() {

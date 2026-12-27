@@ -32,6 +32,7 @@ export interface Channel {
   category_id?: string | null;
   position: number;
   kind: 'stream' | 'scratchpad';
+  local_folder?: string;
   default_view: 'stream' | 'grid' | 'semantic';
   default_ttl_sec?: number | null;
   item_count: number;

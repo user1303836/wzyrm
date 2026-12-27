@@ -267,6 +267,16 @@ Clear a cluttered browser window in one move without losing tabs:
 - **Auto-Tagging:** Lightweight local tagging runs with zero models (capped at 2 tags by default; auto-tags have a dashed outline and can be dismissed in **Edit tags**). Configure or switch to existing-tags-only mode under **Settings -> General**.
 - **Auto-Routing Rules:** Open **Settings -> Rules** to route drops automatically as they arrive—for example, sending any `.wav` dropped in `#_` straight to `#audio`, or tagging every `github.com` link with `#dev`.
 
+### Save a channel’s files in a local folder
+
+1. As the hub owner, right-click a channel in the sidebar and choose **Local folder…**. Scratchpad is excluded.
+2. Choose **Browse…** on the hub’s desktop app. In a browser or on another device, enter the full path on the **hub computer**. Choose an existing writable folder outside wzyrm’s storage on a drive that supports hard links. Click **Bind folder**.
+3. New attachments, including uploads from your phone, go straight there. A second `note.txt` becomes `note (2).txt`. Notes and captions stay in wzyrm. If the drive goes offline, reconnect it and choose **Retry** in **Transfers**.
+
+Choose **Import existing files** to add up to 200 files in place. Repeat for large folders or later additions. This manual scan skips names starting with a dot, subfolders, symbolic links and files already linked in this channel.
+
+**Unlink folder** returns future uploads to normal storage. Existing posts still use their original files. Renaming an attachment in wzyrm changes its display name. Deleting posts, emptying Trash or merging channels leaves your files on disk.
+
 ### Watched Local Folders (`[[watch]]`)
 To automatically ingest screenshots or audio bounces from a local folder on your hub computer without duplicating disk space, add one or more `[[watch]]` blocks to `~/.wzyrm/config.toml` and restart `wzyrmd`:
 

@@ -19,6 +19,7 @@ import (
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/storage"
 )
 
 type exportTarget struct {
@@ -190,39 +191,7 @@ func workspaceSlug(title string) string {
 }
 
 func workspaceFilename(raw string) string {
-	base := raw[strings.LastIndexAny(raw, `/\`)+1:]
-	name := strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || strings.ContainsRune(`<>:"|?*`, r) {
-			return '_'
-		}
-		return r
-	}, strings.TrimSpace(base))
-	name = strings.TrimRight(name, ". ")
-	if name == "" {
-		return "attachment"
-	}
-	stem, _, _ := strings.Cut(strings.ToUpper(name), ".")
-	switch stem {
-	case "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
-		name = "_" + name
-	}
-	if len(name) > 200 {
-		ext := path.Ext(name)
-		if len(ext) > 33 {
-			ext = ""
-		}
-		end := 200 - len(ext)
-		for !utf8.RuneStart(name[end]) {
-			end--
-		}
-		head := strings.TrimRight(name[:end], ". ")
-		if head == "" {
-			head = "attachment"
-		}
-		name = head + ext
-	}
-	return name
+	return storage.SafeFilename(raw)
 }
 
 func nextWorkspaceName(used map[string]bool, raw string) string {

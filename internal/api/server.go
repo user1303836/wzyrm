@@ -466,6 +466,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/channels/{id}", s.handleGetChannel)
 	s.mux.HandleFunc("PATCH /api/v1/channels/{id}", s.handleUpdateChannel)
 	s.mux.HandleFunc("DELETE /api/v1/channels/{id}", s.handleDeleteChannel)
+	s.mux.HandleFunc("GET /api/v1/channels/{id}/local-folder", s.handleChannelFolder)
+	s.mux.HandleFunc("PUT /api/v1/channels/{id}/local-folder", s.handleChannelFolder)
+	s.mux.HandleFunc("DELETE /api/v1/channels/{id}/local-folder", s.handleChannelFolder)
+	s.mux.HandleFunc("POST /api/v1/channels/{id}/local-folder/import", s.handleImportChannelFolder)
 
 	// Threads (standalone + reply threads)
 	s.mux.HandleFunc("GET /api/v1/channels/{id}/threads", s.handleListThreads)
@@ -1088,6 +1092,8 @@ func mapDBError(w http.ResponseWriter, err error) {
 	var pathErr *os.PathError
 	var linkErr *os.LinkError
 	switch {
+	case errors.Is(err, storage.ErrFolderUnavailable):
+		writeError(w, http.StatusServiceUnavailable, storage.ErrFolderUnavailable.Error())
 	case errors.As(err, &pathErr), errors.As(err, &linkErr):
 		writeStorageError(w, err)
 	case errors.Is(err, db.ErrNotFound):

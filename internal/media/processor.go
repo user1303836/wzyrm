@@ -269,7 +269,7 @@ func (p *Processor) ProcessAttachment(ctx context.Context, attID string) {
 // ResolveInputPath uses the hub's local cache for remote media.
 func (p *Processor) ResolveInputPath(ctx context.Context, att *model.Attachment) (string, error) {
 	if att.StorageMode == "linked" {
-		if !p.store.CheckLinkedOnline(att.LinkedPath) {
+		if !p.store.CheckLinkedOriginal(att.LinkedPath, att.BlobHash) {
 			return "", storage.ErrSourceOffline
 		}
 		return att.LinkedPath, nil

@@ -62,7 +62,7 @@ func (d *DB) BlobVisible(ctx context.Context, hash string) (bool, error) {
 	}
 	var visible bool
 	err := q.QueryRowContext(ctx, `WITH refs AS (
-		SELECT item_id FROM attachments WHERE blob_hash=?1 AND deleted_at IS NULL
+		SELECT item_id FROM attachments WHERE storage_mode!='linked' AND blob_hash=?1 AND deleted_at IS NULL
 		UNION ALL
 		SELECT item_id FROM link_embeds WHERE image_blob_hash=?1 OR favicon_hash=?1
 		UNION ALL
@@ -347,7 +347,7 @@ func (d *DB) PurgeTrashVersion(ctx context.Context, kind, id, expected string, s
 	data, _ := json.Marshal(candidates)
 	rows, err = tx.QueryContext(ctx, `
 		SELECT DISTINCT h.value FROM json_each(?) h
-		WHERE NOT EXISTS (SELECT 1 FROM attachments WHERE blob_hash=h.value)
+		WHERE NOT EXISTS (SELECT 1 FROM attachments WHERE storage_mode!='linked' AND blob_hash=h.value)
 		AND NOT EXISTS (SELECT 1 FROM link_embeds WHERE image_blob_hash=h.value OR favicon_hash=h.value)
 		AND NOT EXISTS (SELECT 1 FROM link_embed_media WHERE blob_hash=h.value)
 		AND NOT EXISTS (SELECT 1 FROM upload_sessions WHERE sha256=h.value AND status='complete' AND attached=0)`, string(data))
@@ -366,7 +366,7 @@ func (d *DB) PurgeTrashVersion(ctx context.Context, kind, id, expected string, s
 		return result, err
 	}
 	orphans, _ := json.Marshal(result.Orphans)
-	if _, err := tx.ExecContext(ctx, "DELETE FROM upload_sessions WHERE attached=1 AND sha256 IN "+firstIDs, string(orphans)); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM upload_sessions WHERE attached=1 AND status='complete' AND sha256 IN "+firstIDs, string(orphans)); err != nil {
 		return result, err
 	}
 	return result, tx.Commit()

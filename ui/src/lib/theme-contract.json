@@ -2743,6 +2743,7 @@
       "description": "Standard modal dialog container; disambiguate with [data-wzyrm-kind].",
       "kinds": [
         "add-device",
+        "channel-folder",
         "discord-import",
         "merge",
         "onboarding",
@@ -2753,10 +2754,11 @@
       "states": [
         "[data-wzyrm-kind]"
       ],
-      "occurrences": 8,
+      "occurrences": 9,
       "sites": [
         "ui/src/App.svelte",
         "ui/src/components/AddDeviceModal.svelte",
+        "ui/src/components/ChannelFolderModal.svelte",
         "ui/src/components/MergeChannelsModal.svelte",
         "ui/src/components/OnboardingModal.svelte",
         "ui/src/components/RenameAttachment.svelte",
@@ -3053,6 +3055,6 @@
     "optionalOverrideCount": 5,
     "internalTokenCount": 25,
     "partCount": 69,
-    "partOccurrenceCount": 85
+    "partOccurrenceCount": 86
   }
 }
