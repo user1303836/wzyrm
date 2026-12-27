@@ -300,6 +300,68 @@ func TestTrustArchiveAPI(t *testing.T) {
 	}
 }
 
+func TestImportedHistoryIgnoresOffsetWithItemCursor(t *testing.T) {
+	s, d := newTestServer(t)
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := d.CreateImportBatch(ctx, db.CreateImportBatchInput{Provider: "discord", Mode: "archive_json", Status: "running"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2023, 5, 20, 10, 0, 0, 0, time.UTC)
+	var rows []db.ImportItemInput
+	// All four ULIDs share a millisecond. The two middle timestamps also tie.
+	for n, msg := range []struct {
+		offset time.Duration
+		bits   uint32
+	}{{0, 4}, {1, 2}, {1, 3}, {2, 1}} {
+		rows = append(rows, db.ImportItemInput{
+			ExternalKey: fmt.Sprint(n), ChannelID: ch.ID, Body: fmt.Sprintf("archive %d", n),
+			PreserveTimestamp: true, OriginalTimestamp: base.Add(msg.offset), TieBits: msg.bits,
+		})
+	}
+	result, err := d.CommitImportChunk(ctx, batch.ID, "discord", rows, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := result.ImportedIDs
+	if len(ids) != len(rows) || ids[0] <= ids[3] {
+		t.Fatalf("expected four discord IDs out of capture order, got %v", ids)
+	}
+	for _, path := range []string{"/api/v1/items?page=1&channel=general", "/api/v1/channels/general/items?page=1"} {
+		for _, tc := range []struct {
+			query string
+			want  []string
+		}{
+			{"", []string{ids[3], ids[2]}},
+			{"&before=" + ids[2], []string{ids[1], ids[0]}},
+			{"&before_id=" + ids[2] + "&before=2025-01-01", []string{ids[1], ids[0]}},
+			{"&after_id=" + ids[1], []string{ids[3], ids[2]}},
+			{"&around=" + ids[1], []string{ids[2], ids[1]}},
+		} {
+			url := path + "&limit=2&offset=2&sort=oldest" + tc.query
+			res := doReq(s.Handler(), "GET", url, nil, nil)
+			var page db.ItemsPage
+			if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &page) != nil || page.TotalCount != 4 {
+				t.Fatal(url, res.Code, res.Body.String())
+			}
+			var got []string
+			for _, it := range page.Items {
+				got = append(got, it.ID)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("%s got %v, want %v", url, got, tc.want)
+			}
+		}
+		if res := doReq(s.Handler(), "GET", path+"&before_id=missing", nil, nil); res.Code != 404 {
+			t.Errorf("%s unknown cursor returned %d", path, res.Code)
+		}
+	}
+}
+
 func TestTrustCaptureRulesAndKeep(t *testing.T) {
 	s, d := newTestServer(t)
 	h := s.Handler()

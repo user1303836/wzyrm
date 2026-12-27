@@ -97,7 +97,6 @@ func TestMergeChannelsNewNameInterleavedOrderAndSync(t *testing.T) {
 	}
 	assertForeignKeysClean(t, d)
 
-	// Verify exact reverse-chronological ULID ordering and pagination cursors.
 	page1, err := d.ListItemsPage(ctx, ListItemsFilter{ChannelID: res.TargetChannel.ID, TopLevel: true, Limit: 3})
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +121,6 @@ func TestMergeChannelsNewNameInterleavedOrderAndSync(t *testing.T) {
 	if len(allMerged) != len(createdIDs) {
 		t.Fatalf("expected %d paginated items, got %d", len(createdIDs), len(allMerged))
 	}
-	// ListItemsPage returns newest-first (i.id DESC).
 	expectedDesc := slices.Clone(createdIDs)
 	slices.Reverse(expectedDesc)
 	for i, it := range allMerged {

@@ -191,8 +191,11 @@ func (d *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("create pinned indexes: %w", err)
 	}
 
-	if _, err := d.sql.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_items_timeline
-		ON items(`+timelineTime+`, id) WHERE deleted_at IS NULL`); err != nil {
+	if _, err := d.sql.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_items_timeline
+		ON items(`+timelineTime+`, id) WHERE deleted_at IS NULL;
+		CREATE INDEX IF NOT EXISTS idx_items_channel_timeline
+		ON items(channel_id, thread_id, `+timelineTime+`, id) WHERE deleted_at IS NULL`); err != nil {
 		return fmt.Errorf("create timeline index: %w", err)
 	}
 

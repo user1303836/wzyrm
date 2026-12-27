@@ -88,6 +88,77 @@ func TestArchivePages(t *testing.T) {
 	}
 }
 
+func TestArchiveCursorsUseCaptureTimeThenID(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Imported and native saves can spell the same UTC instant differently.
+	for n, stamp := range []string{
+		"2025-01-01T00:00:00Z", "2023-01-01T00:00:00Z", "2024-01-01T00:00:00.000000001Z",
+		"2023-01-01T00:00:00.000000000Z", "2022-01-01T00:00:00Z", "2024-01-01T00:00:00Z",
+	} {
+		_, err = d.sql.ExecContext(ctx, `INSERT INTO items(id,seq,channel_id,body,created_at,updated_at)
+			VALUES(?,?,?,'history',?,?)`, fmt.Sprint(n), n+1, ch.ID, stamp, stamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		filter       ListItemsFilter
+		want         []string
+		older, newer bool
+	}{
+		{ListItemsFilter{}, []string{"0", "2"}, true, false},
+		{ListItemsFilter{BeforeID: "2"}, []string{"5", "3"}, true, true},
+		{ListItemsFilter{BeforeID: "3"}, []string{"1", "4"}, false, true},
+		{ListItemsFilter{AfterID: "1"}, []string{"5", "3"}, true, true},
+		{ListItemsFilter{AfterID: "5"}, []string{"0", "2"}, true, false},
+		{ListItemsFilter{AroundID: "3"}, []string{"5", "3"}, true, true},
+		{ListItemsFilter{BeforeID: "4"}, []string{}, false, true},
+		{ListItemsFilter{AfterID: "0"}, []string{}, true, false},
+	} {
+		f := tc.filter
+		f.ChannelID, f.TopLevel, f.Limit = ch.ID, true, 2
+		page, err := d.ListItemsPage(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, item := range page.Items {
+			ids = append(ids, item.ID)
+		}
+		if !slices.Equal(ids, tc.want) || page.TotalCount != 6 || page.HasOlder != tc.older || page.HasNewer != tc.newer {
+			t.Errorf("%+v returned %v, want %v, older=%t newer=%t total=%d", tc.filter, ids, tc.want, page.HasOlder, page.HasNewer, page.TotalCount)
+		}
+	}
+	for _, oldest := range []bool{false, true} {
+		query := ParseSearchQuery("in:#general")
+		query.OldestFirst, query.NewestFirst = oldest, !oldest
+		query.Offset, query.Limit = 2, 2
+		want := []string{"5", "3"}
+		if oldest {
+			slices.Reverse(want)
+		}
+		rows, total, err := d.SearchPage(ctx, query)
+		if err != nil || total != 6 || len(rows) != 2 || rows[0].ID != want[0] || rows[1].ID != want[1] {
+			t.Errorf("saved search oldest=%t: %v %d %v", oldest, rows, total, err)
+		}
+	}
+	if _, err = d.sql.ExecContext(ctx, `UPDATE items SET deleted_at=created_at WHERE id='2'`); err != nil {
+		t.Fatal(err)
+	}
+	page, err := d.ListItemsPage(ctx, ListItemsFilter{BeforeID: "2", Limit: 1})
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != "5" || !page.HasNewer || !page.HasOlder {
+		t.Fatalf("lost the cursor when the boundary row was deleted: %v %v", page, err)
+	}
+	if _, err := d.ListItemsPage(ctx, ListItemsFilter{AfterID: "missing"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown cursor should not look like the end of history: %v", err)
+	}
+}
+
 func TestTrustKeepMoveUndoAndRoute(t *testing.T) {
 	d := openTestDB(t)
 	ctx := t.Context()

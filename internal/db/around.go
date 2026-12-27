@@ -23,7 +23,16 @@ type ItemsAround struct {
 
 // Match formatSortableTime for both whole-second and fractional UTC saves.
 // julianday rounds sub-millisecond writes, and RFC3339Nano sorts "Z" after ".".
-const timelineTime = `substr(created_at, 1, 19) || '.' || substr(substr(rtrim(created_at, 'Z'), 21) || '000000000', 1, 9) || 'Z'`
+func timelineSQL(column string) string {
+	return `substr(` + column + `, 1, 19) || '.' || substr(substr(rtrim(` + column + `, 'Z'), 21) || '000000000', 1, 9) || 'Z'`
+}
+
+var (
+	timelineTime = timelineSQL("created_at")
+	itemTime     = timelineSQL("i.created_at")
+	newestItems  = itemTime + " DESC, i.id DESC"
+	oldestItems  = itemTime + " ASC, i.id ASC"
+)
 
 func nearbyIDs(ctx context.Context, tx *sql.Tx, anchorID string, center, edge time.Time, limit int) ([]string, error) {
 	lo, hi := formatSortableTime(center), formatSortableTime(edge)

@@ -1745,11 +1745,10 @@ func (d *DB) listItems(ctx context.Context, f ListItemsFilter, totals bool) (Ite
 
 	where, args := itemListConditions(f)
 	from := " FROM items i WHERE " + where
-	desc, asc := "i.id DESC", "i.id ASC"
-	key, value := "i.id", "?"
+	stamp, desc, asc := itemTime, newestItems, oldestItems
 	if f.Lens == "pinned" {
+		stamp = "i.pinned_at"
 		desc, asc = "i.pinned_at DESC, i.id DESC", "i.pinned_at ASC, i.id ASC"
-		key, value = "(i.pinned_at,i.id)", "(SELECT pinned_at,id FROM items WHERE id=?)"
 	}
 	order, cursor, op := desc, f.BeforeID, "<"
 	if f.AfterID != "" || f.AroundID != "" {
@@ -1758,7 +1757,22 @@ func (d *DB) listItems(ctx context.Context, f ListItemsFilter, totals bool) (Ite
 			cursor = f.AroundID
 		}
 	}
-	condition := key + op + value
+	var at sql.NullString
+	if cursor != "" {
+		// A moved or soft-deleted row still locates its original position.
+		err = tx.QueryRowContext(ctx, "SELECT "+stamp+" FROM items i WHERE i.id=?", cursor).Scan(&at)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !at.Valid {
+			return page, ErrNotFound
+		}
+		if err != nil {
+			return page, err
+		}
+	}
+	// SQLite needs the explicit time bound to seek into an expression index.
+	// The tuple then resolves exact ties, including the anchor only on the <= side.
+	seek := func(op string) string {
+		return stamp + op[:1] + "=? AND (" + stamp + ",i.id)" + op + "(?,?)"
+	}
 	var available int
 	if totals || f.AroundID != "" {
 		// Count the entire filtered archive and the cursor's side on the same snapshot as hydration.
@@ -1768,8 +1782,12 @@ func (d *DB) listItems(ctx context.Context, f ListItemsFilter, totals bool) (Ite
 			available = page.TotalCount
 		} else {
 			var matched bool
-			err = tx.QueryRowContext(ctx, "SELECT COUNT(*), COUNT(*) FILTER (WHERE "+condition+"), COUNT(*) FILTER (WHERE i.id=?)"+countFrom,
-				append([]any{cursor, cursor}, args...)...).Scan(&page.TotalCount, &available, &matched)
+			if f.ChannelID != "" && f.Lens != "pinned" {
+				// Read normalized timestamps from the index instead of parsing the whole channel.
+				countFrom = " FROM items i INDEXED BY idx_items_channel_timeline WHERE " + where
+			}
+			err = tx.QueryRowContext(ctx, "SELECT COUNT(*), COUNT(*) FILTER (WHERE ("+stamp+",i.id)"+op+"(?,?)), COUNT(*) FILTER (WHERE i.id=?)"+countFrom,
+				append([]any{at.String, cursor, cursor}, args...)...).Scan(&page.TotalCount, &available, &matched)
 			if err == nil && !matched && (f.AroundID != "" || f.Lens == "pinned") {
 				return page, ErrNotFound
 			}
@@ -1794,16 +1812,16 @@ func (d *DB) listItems(ctx context.Context, f ListItemsFilter, totals bool) (Ite
 		// Seek outwards from the anchor, filling the other side if one edge is close.
 		newer := min(available, max(limit/2, limit-(page.TotalCount-available)))
 		older := limit - newer
-		query = selectItems + "i.id IN (SELECT id FROM (SELECT i.id" + from + " AND " + condition + " ORDER BY " + asc + " LIMIT ?) " +
-			"UNION ALL SELECT id FROM (SELECT i.id" + from + " AND " + key + "<=" + value + " ORDER BY " + desc + " LIMIT ?)) ORDER BY " + desc
-		params := append(slices.Clone(args), cursor, newer)
-		args = append(append(params, args...), cursor, older)
+		query = selectItems + "i.id IN (SELECT id FROM (SELECT i.id" + from + " AND " + seek(">") + " ORDER BY " + asc + " LIMIT ?) " +
+			"UNION ALL SELECT id FROM (SELECT i.id" + from + " AND " + seek("<=") + " ORDER BY " + desc + " LIMIT ?)) ORDER BY " + desc
+		params := append(slices.Clone(args), at.String, at.String, cursor, newer)
+		args = append(append(params, args...), at.String, at.String, cursor, older)
 		page.HasOlder = page.TotalCount-available > older
 		page.HasNewer = available > newer
 	} else {
 		if cursor != "" {
-			query += " AND " + condition
-			args = append(args, cursor)
+			query += " AND " + seek(op)
+			args = append(args, at.String, at.String, cursor)
 		}
 		query += " ORDER BY " + order + " LIMIT ?"
 		args = append(args, limit)

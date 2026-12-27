@@ -410,8 +410,10 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 	if q.Usage != nil {
 		orderBy = usageOrder(q)
 	} else if q.OldestFirst {
-		orderBy = "i.id ASC"
-	} else if ftsExpr != "" && !q.NewestFirst {
+		orderBy = oldestItems
+	} else if q.NewestFirst {
+		orderBy = newestItems
+	} else if ftsExpr != "" {
 		ranked = !fileSearch
 		if ranked && len(where) == baseConditions {
 			plainText = ftsExpr
