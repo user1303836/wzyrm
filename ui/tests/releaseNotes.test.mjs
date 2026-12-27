@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -11,11 +13,47 @@ import {
 } from '../src/lib/releaseNotes.ts';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+const changelogPath = path.join(repoRoot, 'CHANGELOG.md');
+const extractScriptPath = path.join(repoRoot, 'scripts', 'extract-changelog.sh');
 
-function extractChangelog(tag) {
-  return execFileSync(repoRoot + 'scripts/extract-changelog.sh', [tag, repoRoot + 'CHANGELOG.md'], {
-    encoding: 'utf8'
-  });
+function extractChangelogFromText(tag, text) {
+  const version = tag.startsWith('v') ? tag.slice(1) : tag;
+  const target = `## [${version}]`;
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const section = [];
+  let found = false;
+
+  for (const line of lines) {
+    if (line.startsWith('## [')) {
+      if (found) break;
+      if (line.startsWith(target)) {
+        found = true;
+        continue;
+      }
+    }
+    if (found && /^\[[^\]]+\]:\s+https?:\/\//.test(line)) {
+      break;
+    }
+    if (found) {
+      section.push(line);
+    }
+  }
+
+  while (section.length > 0 && section[0] === '') section.shift();
+  while (section.length > 0 && section[section.length - 1] === '') section.pop();
+
+  if (section.length > 0) {
+    return `${section.join('\n')}\n`;
+  }
+  return `Release v${version} — see [CHANGELOG.md](https://github.com/user1303836/wzyrm/blob/main/CHANGELOG.md) for details.\n`;
+}
+
+function extractChangelog(tag, filePath = changelogPath) {
+  const version = tag.startsWith('v') ? tag.slice(1) : tag;
+  if (!existsSync(filePath)) {
+    return `Release v${version}\n`;
+  }
+  return extractChangelogFromText(tag, readFileSync(filePath, 'utf8'));
 }
 
 function collectInline(blocks, result = []) {
@@ -252,3 +290,28 @@ test('formats release dates safely across ISO timestamps, date-only strings, and
     assert.equal(formatReleaseDateExact(bad), '');
   }
 });
+
+test('portable changelog extractor handles CRLF, reference-link boundaries, and missing tags', () => {
+  const lf = readFileSync(changelogPath, 'utf8').replace(/\r\n/g, '\n');
+  const crlf = lf.replace(/\n/g, '\r\n');
+  for (const tag of ['v0.4.11', 'v0.4.10', 'v0.4.9', 'v0.1.0']) {
+    assert.equal(extractChangelogFromText(tag, crlf), extractChangelogFromText(tag, lf), tag);
+  }
+  assert.doesNotMatch(extractChangelog('v0.1.0'), /^\[Unreleased\]:/m);
+  assert.equal(
+    extractChangelog('v99.99.99'),
+    'Release v99.99.99 — see [CHANGELOG.md](https://github.com/user1303836/wzyrm/blob/main/CHANGELOG.md) for details.\n'
+  );
+  assert.equal(extractChangelog('v0.4.11', path.join(repoRoot, 'NO_SUCH_CHANGELOG.md')), 'Release v0.4.11\n');
+});
+
+test(
+  'portable changelog extractor matches scripts/extract-changelog.sh byte-for-byte on Unix',
+  { skip: process.platform === 'win32' ? 'bash script execution is Unix-only' : false },
+  () => {
+    for (const tag of ['v0.4.11', 'v0.4.10', 'v0.4.9', 'v0.1.0', 'v99.99.99']) {
+      const fromScript = execFileSync(extractScriptPath, [tag, changelogPath], { encoding: 'utf8' });
+      assert.equal(extractChangelog(tag), fromScript, `parity mismatch for ${tag}`);
+    }
+  }
+);
