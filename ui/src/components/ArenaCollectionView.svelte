@@ -9,6 +9,7 @@
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import { recordTargets } from '../lib/usage';
   import { copyFeedback, type CopySource } from '../lib/copyFeedback';
+  import { formatBatchDownloadFeedback } from '../lib/batchDownload';
   import { beginNativePointerDrag, downloadAttachments, isTauri, openExternalUrl, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { addedMessage, shelfEntry, shelfFiles, type ShelfStore } from '../lib/shelf';
   import { isEditing } from '../lib/hotkeys';
@@ -246,8 +247,8 @@
 
   async function download() {
     try {
-      const { count } = await downloadAttachments(files);
-      onToast(`Downloading ${count} ${count === 1 ? 'file' : 'files'}`);
+      const fb = formatBatchDownloadFeedback(await downloadAttachments(files));
+      if (fb) onToast(fb.message);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Download failed');
     }

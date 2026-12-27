@@ -1,4 +1,5 @@
 import { createShare, deleteShare, fileLink, fetchAttachmentLocation, getDownloadUrl, resolveApiUrl, sameOriginAuthHeaders } from './api';
+import { formatBatchDownloadFeedback } from './batchDownload';
 import { copyNativeAttachments, copyNativePng, copyNativeText, downloadAttachments, exportWorkspaceFolder, isTauri, revealAttachmentInFileManager } from './native';
 import { getStoredLibraryId } from './offline';
 import { recordFiles, recordUsage } from './usage';
@@ -150,6 +151,10 @@ export async function exportShareSelection(preview: SharePreview) {
       URL.revokeObjectURL(link.href);
     }
   }
-  await downloadAttachments(files);
+  const res = await downloadAttachments(files);
+  if (res.failed.length) {
+    const fb = formatBatchDownloadFeedback(res);
+    if (fb) throw new Error(fb.message);
+  }
   return 'Download started';
 }

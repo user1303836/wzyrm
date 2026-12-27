@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { showDialog } from '../lib/focus';
+  import { restoreDialogFocus, showDialog } from '../lib/focus';
   import { dismissLayer } from '../lib/layerStack';
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import { horizontalSwipe, swipeCommits } from '../lib/swipe';
@@ -76,6 +76,8 @@
   const backdrops = { dark: 'Dark', light: 'Light', checkerboard: 'Checkerboard', gray: 'Mid Gray' } as const;
 
   let dialog: HTMLDialogElement;
+  let noticeEl = $state<HTMLElement>();
+  let restoreAfterNotice: HTMLElement | null = null;
   let pending = $state<'copy' | 'save' | 'clip' | 'undo'>();
   const busy = $derived(!!pending);
   let notice = $state<string | SavedLink>('');
@@ -162,12 +164,21 @@
     if (recognized && showText && highlightQuery) return highlightPassage(recognized, highlightQuery, recognized, 'search-match');
   });
 
+  function clearNotice() {
+    const insideNotice = !!noticeEl && noticeEl.contains(document.activeElement);
+    if (insideNotice && dialog?.open) {
+      restoreDialogFocus(dialog, [restoreAfterNotice, dialog.querySelector<HTMLElement>('.close')]);
+    }
+    notice = '';
+    restoreAfterNotice = null;
+  }
+
   function tell(message: string | SavedLink, color = '') {
     if (disposed) return;
     notice = message;
     swatch = color;
     clearTimeout(timer);
-    timer = setTimeout(() => notice = '', color ? 1600 : typeof message === 'string' ? 3200 : 7000);
+    timer = setTimeout(clearNotice, color ? 1600 : typeof message === 'string' ? 3200 : 7000);
   }
 
   async function pickColor(hex: string) {
@@ -255,7 +266,7 @@
     showText = cropping = adjusting = trimming = copied = false;
     crop = null;
     video = undefined;
-    notice = '';
+    clearNotice();
     if (next.att.kind !== 'image') eyedropper = option = false;
     onNavigate(next);
   }
@@ -268,7 +279,17 @@
 
   function step(delta: number) {
     const next = sequence[position + delta];
-    if (next && position >= 0) choose(next, false);
+    if (!next || position < 0) return;
+    const fromNav = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains('nav')
+      ? document.activeElement : null;
+    choose(next, false);
+    if (fromNav) {
+      void tick().then(() => {
+        if (!disposed && dialog?.open && (!document.activeElement || !dialog.contains(document.activeElement))) {
+          restoreDialogFocus(dialog, [fromNav, dialog.querySelector<HTMLElement>('.nav')]);
+        }
+      });
+    }
   }
 
   function swipeStage(stage: HTMLElement) {
@@ -406,9 +427,27 @@
     if (e.key === '\\' || e.code === 'Backslash') flickKey = false;
   }
 
-  async function undoClip() {
+  function finishActionFocus(
+    preferred: Array<HTMLElement | null | undefined>,
+    parked: boolean
+  ) {
+    if (disposed || !dialog?.open) return;
+    const active = document.activeElement;
+    // Preserve focus if the user deliberately tabbed to another control inside the dialog while busy.
+    if (active && active !== document.body && dialog.contains(active) && !(parked && active === dialog)) return;
+    restoreDialogFocus(dialog, [...preferred, dialog.querySelector<HTMLElement>('.close')]);
+  }
+
+  async function undoClip(event?: MouseEvent) {
     if (busy || typeof notice === 'string' || !notice.undo) return;
+    const control = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    const trigger = control ?? (document.activeElement instanceof HTMLElement && dialog?.contains(document.activeElement)
+      ? document.activeElement : null);
+    const parked = !!trigger && trigger !== dialog && document.activeElement === trigger &&
+      (trigger === control || !!noticeEl?.contains(trigger));
+    const fallback = restoreAfterNotice;
     pending = 'undo';
+    if (parked) dialog?.focus({ preventScroll: true });
     try {
       if (await notice.undo()) tell('Clip moved to Recently Deleted');
       else tell('This save can no longer be undone.');
@@ -416,21 +455,37 @@
       tell('Could not undo the save. Check your connection and try again.');
     } finally {
       pending = undefined;
+      await tick();
+      finishActionFocus([fallback, trigger], parked);
     }
   }
 
   async function perform(action: 'copy' | 'save' | 'clip', region?: Region, event?: MouseEvent) {
     if (busy) return;
     if (action === 'clip' && tools.missing) return player?.showMediaTools();
+    const control = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    const trigger = control ?? (document.activeElement instanceof HTMLElement && dialog?.contains(document.activeElement)
+      ? document.activeElement : null);
+    const parked = !!trigger && trigger !== dialog && document.activeElement === trigger &&
+      (trigger === control || trigger instanceof HTMLButtonElement && !trigger.classList.contains('bounds'));
     const copied = action === 'copy' && !isImage && copyFeedback(event ?? null);
+    let savedNotice = false;
+    let promptTools = false;
     pending = action;
+    if (parked) dialog?.focus({ preventScroll: true });
     const source = primary;
     try {
       if (action === 'clip') {
         if (!region) return;
         notice = '';
         const saved = await saveClip(channel, att, region);
-        if (saved) tell(onSaved(saved));
+        if (saved) {
+          savedNotice = true;
+          restoreAfterNotice = trigger;
+          tell(onSaved(saved));
+        } else if (tools.missing) {
+          promptTools = true;
+        }
         return;
       }
       let piece: MediaPiece;
@@ -460,12 +515,24 @@
         else tell('Frame copied');
       } else {
         const saved = await savePiece(channel, piece, { file: await png, name: pieceFilename(att, piece) });
+        savedNotice = true;
+        restoreAfterNotice = trigger;
         tell(onSaved(saved));
       }
     } catch (err) {
       tell(err instanceof Error ? err.message : String(err));
     } finally {
       pending = undefined;
+      await tick();
+      const preferred: Array<HTMLElement | null | undefined> = [];
+      if (savedNotice && typeof notice !== 'string') {
+        preferred.push(noticeEl?.querySelector<HTMLElement>('button'));
+      }
+      if (promptTools) {
+        preferred.push(dialog?.querySelector<HTMLElement>('[data-wzyrm-part="media-tools"] button:enabled'));
+      }
+      preferred.push(trigger);
+      finishActionFocus(preferred, parked);
     }
   }
 </script>
@@ -487,7 +554,7 @@
 {#snippet copyImage()}
   {@const label = cropping ? 'Copy Crop' : 'Copy'}
   <button type="button" class="copy" class:copied disabled={busy || !image || (cropping && !hasCrop)}
-    aria-label={label} title={`${label} (${isMacPlatform ? '⌘C' : 'Ctrl+C'})`} onclick={() => perform('copy')}>
+    aria-label={label} title={`${label} (${isMacPlatform ? '⌘C' : 'Ctrl+C'})`} onclick={(e) => perform('copy', undefined, e)}>
     <Icon name={copied ? 'check' : 'copy'} size={15} />
     <span class="tool-label">{label}</span>
     {#if cropping}<kbd>{isMacPlatform ? '⌘C' : 'Ctrl+C'}</kbd>{/if}
@@ -520,11 +587,11 @@
       <button class="nav next" type="button" aria-label="Next" onclick={() => step(1)}><Icon name="chevron-right" size={18} /></button>
     {/if}
     {#if notice}
-      <div class="notice" class:actionable={typeof notice !== 'string'} role="status">
+      <div class="notice" bind:this={noticeEl} class:actionable={typeof notice !== 'string'} role="status">
         {#if swatch}<i style:background-color={swatch}></i>{/if}
         <SaveNotice {notice} />
         {#if typeof notice !== 'string' && notice.undo}
-          <button type="button" class="underline underline-offset-2" disabled={busy} onclick={undoClip}>Undo</button>
+          <button type="button" class="underline underline-offset-2" disabled={busy} onclick={(e) => undoClip(e)}>Undo</button>
         {/if}
       </div>
     {/if}
@@ -559,7 +626,7 @@
   {/if}
 {/snippet}
 
-<dialog bind:this={dialog} use:showDialog aria-label={att.filename} data-wzyrm-part="lightbox" data-history-overlay
+<dialog bind:this={dialog} tabindex="-1" use:showDialog aria-label={att.filename} data-wzyrm-part="lightbox" data-history-overlay
   data-peek={entry.peek || undefined} data-flick={flick || undefined}
   oncancel={(e) => { e.preventDefault(); dismiss(); }}>
   <header class:mac={tauriMac} data-tauri-drag-region>
@@ -628,7 +695,7 @@
         <button type="button" aria-label="Copy Frame" data-tip disabled={!video || busy} onclick={(e) => perform('copy', undefined, e)}>
           <Icon name="copy" size={14} /><span class="tool-label">Copy Frame</span>
         </button>
-        <button type="button" aria-label="Save Frame" title="Save Frame" disabled={!video || busy} onclick={() => perform('save')}>
+        <button type="button" aria-label="Save Frame" title="Save Frame" disabled={!video || busy} onclick={(e) => perform('save', undefined, e)}>
           <Icon name="bookmark" size={14} /><span class="tool-label">Save Frame</span>
         </button>
       {/if}
@@ -665,7 +732,7 @@
             {#snippet clipActions(clip: Attachment | null, region: Region)}
               {@render drag(clip, 'Drag Clip', true)}
               <button type="button" class="primary" disabled={!clip || busy} aria-busy={pending === 'clip'}
-                aria-live="polite" onclick={() => perform('clip', region)}>{pending === 'clip' ? 'Saving clip…' : 'Save Clip'}</button>
+                aria-live="polite" onclick={(e) => perform('clip', region, e)}>{pending === 'clip' ? 'Saving clip…' : 'Save Clip'}</button>
             {/snippet}
           </Player>
         {/key}
@@ -693,11 +760,15 @@
   {#if cropping && !primary.failed}
     <footer class="crop-tools" aria-label="Crop tools">
       <span class="meta">{crop?.w && crop.h ? `${crop.w} × ${crop.h}` : 'Drag to select a crop'}</span>
-      <button type="button" disabled={!crop} onclick={() => crop = null}>Reset</button>
+      <button type="button" disabled={!crop} onclick={(e) => {
+        const fromReset = document.activeElement === e.currentTarget;
+        crop = null;
+        if (fromReset) restoreDialogFocus(dialog, [dialog?.querySelector<HTMLElement>('button[aria-label="Crop image"]')]);
+      }}>Reset</button>
       <span class="divider"></span>
       {@render copyImage()}
       {@render drag(rendered?.file ?? null, 'Drag Crop')}
-      <button class="primary" type="button" disabled={!hasCrop || busy} onclick={() => perform('save')}>Save Crop</button>
+      <button class="primary" type="button" disabled={!hasCrop || busy} onclick={(e) => perform('save', undefined, e)}>Save Crop</button>
     </footer>
   {:else if !trimming && (multiple || isImage)}
     <footer class="tools" aria-label="Preview tools">

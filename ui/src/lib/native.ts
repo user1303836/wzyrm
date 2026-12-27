@@ -26,8 +26,15 @@ import {
 } from './dragPreview';
 import { atWindowEdge, selectionEntries, selectionFiles, type WorkspaceSource } from './dragTargets';
 import { dismissDragFirst, dismissLayer } from './layerStack';
+import {
+  classifyDownloadFailure,
+  type BatchDownloadFailure,
+  type BatchDownloadFailureKind,
+  type BatchDownloadResult
+} from './batchDownload';
 import type { LocalHubStatus } from './localHub';
 
+export type { BatchDownloadFailure, BatchDownloadFailureKind, BatchDownloadResult } from './batchDownload';
 export type { LocalHubStatus } from './localHub';
 
 export { isTauri, isTauriMacOS, startWindowDrag } from './nativeWindow';
@@ -958,28 +965,81 @@ export async function saveAttachmentToDownloads(att: Attachment): Promise<string
   return null;
 }
 
-export async function downloadAttachments(
-  attachments: Attachment[]
-): Promise<{ count: number; lastPath: string | null }> {
-  const valid = attachments.filter((a) => !a.source_offline);
-  let lastPath: string | null = null;
-  let count = 0;
+async function probeBrowserDownload(url: string): Promise<void> {
+  if (/^(blob:|data:)/i.test(url)) return;
+  let res = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+  if (res.status === 405 || res.status === 501) {
+    res = await fetch(url, {
+      method: 'GET',
+      headers: { Range: 'bytes=0-0' },
+      cache: 'no-store'
+    });
+    try { await res.body?.cancel(); } catch {}
+    if (res.status === 416) return;
+  }
+  if (!res.ok) {
+    const err = new Error(`Could not download the file (HTTP ${res.status}).`) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+}
 
-  for (const att of valid) {
-    if (isTauri()) {
+export async function downloadAttachments(
+  attachments: Attachment[],
+  opts?: {
+    probe?: (att: Attachment, url: string) => Promise<void>;
+    delayMs?: number;
+  }
+): Promise<BatchDownloadResult> {
+  const desktop = isTauri();
+  const saved: Attachment[] = [];
+  const dispatched: Attachment[] = [];
+  const failed: BatchDownloadFailure[] = [];
+  let lastPath: string | null = null;
+  const delayMs = opts?.delayMs ?? 180;
+  const probe = opts?.probe ?? ((_att: Attachment, url: string) => probeBrowserDownload(url));
+
+  for (const att of attachments) {
+    if (att.source_offline) {
+      failed.push(classifyDownloadFailure(att, null, { offline: true }));
+      continue;
+    }
+    if (desktop) {
       try {
-        lastPath = await saveAttachmentToDownloads(att);
-        count++;
-      } catch {}
+        const path = await saveAttachmentToDownloads(att);
+        if (!path) {
+          failed.push(classifyDownloadFailure(att, new Error('Could not save file to Downloads.')));
+          continue;
+        }
+        lastPath = path;
+        saved.push(att);
+      } catch (err) {
+        failed.push(classifyDownloadFailure(att, err));
+      }
     } else {
-      triggerBrowserDownload(att);
-      count++;
-      if (valid.length > 1) {
-        await new Promise((r) => setTimeout(r, 180));
+      try {
+        const url = getDownloadUrl(att.content_url);
+        await probe(att, url);
+        if (dispatched.length > 0 && delayMs > 0) {
+          await new Promise((r) => setTimeout(r, delayMs));
+        }
+        triggerBrowserDownload(att);
+        dispatched.push(att);
+      } catch (err) {
+        failed.push(classifyDownloadFailure(att, err));
       }
     }
   }
-  return { count, lastPath };
+  const count = desktop ? saved.length : dispatched.length;
+  return {
+    mode: desktop ? 'desktop' : 'browser',
+    total: attachments.length,
+    saved,
+    dispatched,
+    failed,
+    count,
+    lastPath
+  };
 }
 
 export function triggerBrowserDownload(att: Attachment): void {

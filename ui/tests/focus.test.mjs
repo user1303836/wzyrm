@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { autofocus, escape, focusPanel, nextFocusAfterRemoval, restoreFocus, showDialog } from '../src/lib/focus.ts';
+import { autofocus, escape, focusPanel, isFocusable, nextFocusAfterRemoval, restoreDialogFocus, restoreFocus, showDialog } from '../src/lib/focus.ts';
 import { defaultHotkeyMap, historyDirection, isEditing, matchesHotkey } from '../src/lib/hotkeys.ts';
 import { blocksWorkspaceInput } from '../src/lib/layerStack.ts';
 
@@ -295,4 +295,76 @@ test('nextFocusAfterRemoval selects next, previous, unlocked or null targets for
     nextFocusAfterRemoval([row('a'), row('b'), row('c')], [row('z'), row('a'), row('c')], 'b', idOf, restorable),
     'c'
   );
+});
+
+test('restoreDialogFocus selects the first live enabled candidate or falls back to the open dialog', () => {
+  const dialog = Object.assign(new Control(), { open: true });
+  const disabled = Object.assign(new Control(), { disabled: true });
+  const detached = Object.assign(new Control(), { isConnected: false });
+  const hidden = Object.assign(new Control(), { hidden: true });
+  const showBtn = new Control();
+  const outside = new Control();
+  dialog.children = [disabled, detached, hidden, showBtn];
+
+  assert.equal(isFocusable(disabled, dialog), false);
+  assert.equal(isFocusable(detached, dialog), false);
+  assert.equal(isFocusable(hidden, dialog), false);
+  assert.equal(isFocusable(outside, dialog), false);
+  assert.equal(isFocusable(showBtn, dialog), true);
+
+  body.focus();
+  assert.equal(restoreDialogFocus(dialog, [disabled, detached, hidden, outside, showBtn]), showBtn);
+  assert.equal(document.activeElement, showBtn);
+  assert.deepEqual(showBtn.focusOptions, { preventScroll: true });
+
+  body.focus();
+  assert.equal(restoreDialogFocus(dialog, [disabled, detached]), dialog);
+  assert.equal(document.activeElement, dialog);
+
+  dialog.open = false;
+  body.focus();
+  assert.equal(restoreDialogFocus(dialog, [showBtn]), null);
+  assert.equal(document.activeElement, body);
+});
+
+test('showDialog rescues focus back into an open dialog when a focused button disables', async () => {
+  const opener = new Control();
+  const saveBtn = new Control();
+  const dialog = Object.assign(new Control(), {
+    children: [saveBtn],
+    showModal() { this.open = true; },
+    close() { this.open = false; }
+  });
+  opener.focus();
+  const action = showDialog(dialog);
+  saveBtn.focus();
+  saveBtn.disabled = true;
+  body.focus();
+  const focusout = Object.assign(new Event('focusout'), { relatedTarget: null });
+  Object.defineProperty(focusout, 'target', { value: saveBtn });
+  dialog.dispatchEvent(focusout);
+  await Promise.resolve();
+  assert.equal(document.activeElement, dialog);
+  action.destroy();
+  assert.equal(document.activeElement, opener);
+});
+
+test('showDialog wraps Tab and Shift+Tab between first and last enabled controls', () => {
+  const opener = new Control();
+  const first = new Control();
+  const last = new Control();
+  const dialog = Object.assign(new Control(), {
+    children: [first, last],
+    showModal() { this.open = true; },
+    close() { this.open = false; }
+  });
+  opener.focus();
+  const action = showDialog(dialog);
+  last.focus();
+  assert.equal(keydown(dialog, 'Tab').defaultPrevented, true);
+  assert.equal(document.activeElement, first);
+  assert.equal(keydown(dialog, 'Tab', { shiftKey: true }).defaultPrevented, true);
+  assert.equal(document.activeElement, last);
+  action.destroy();
+  assert.equal(document.activeElement, opener);
 });

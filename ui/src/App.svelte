@@ -244,6 +244,7 @@
     listenQuickFindResults,
     type StashEventPayload
   } from './lib/native';
+  import { batchDownloadToastOptions, formatBatchDownloadFeedback } from './lib/batchDownload';
   import { createUpdates, hubUpdateNotice, type UpdateProgress } from './lib/updates';
   import { version as appVersion } from '../package.json';
   import { copyAttachments, copyTextWithFallback, revealAttachment } from './lib/assetActions';
@@ -1932,21 +1933,22 @@
     };
   }
 
-  async function handleDownloadSelected() {
-    if (selectedFiles.length === 0) return;
-    const count = selectedFiles.length;
-    const res = await downloadAttachments(selectedFiles);
-    if (res.lastPath && inTauri) {
-      const p = res.lastPath;
-      showToast(`Saved ${res.count} ${res.count === 1 ? 'file' : 'files'} to Downloads`, {
-        actionLabel: 'Reveal',
-        onAction: () => revealInFinder(p),
-        durationMs: 4500
-      });
-    } else if (res.count > 0) {
-      showToast(`Downloading ${count} ${count === 1 ? 'file' : 'files'}`);
-    }
+  let downloadingBatch = false;
+  async function downloadBatch(files: Attachment[]) {
+    if (files.length === 0 || downloadingBatch) return;
+    downloadingBatch = true;
+    const revision = connectionRevision;
+    try {
+      const fb = formatBatchDownloadFeedback(await downloadAttachments(files));
+      if (revision !== connectionRevision || !fb) return;
+      const latest = () => new Map(selectedFiles.map((f) => [f.id, f]));
+      showToast(fb.message, batchDownloadToastOptions(fb, (p) => { void revealInFinder(p); }, (retryFiles) => {
+        const current = latest();
+        void downloadBatch(retryFiles.map((f) => current.get(f.id) ?? f));
+      }));
+    } finally { downloadingBatch = false; }
   }
+  const handleDownloadSelected = () => void downloadBatch(selectedFiles);
 
   async function handleFloatImages(images: Attachment[]) {
     if (images.length === 0) return;

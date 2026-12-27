@@ -327,7 +327,11 @@
         <span class="time" data-range data-start-ms={range.start_ms} data-end-ms={range.end_ms}>
           {time(range.start_ms)} – {time(range.end_ms)} <span>· {length < 60000 ? (length / 1000).toFixed(1) + 's' : time(length)}</span>
         </span>
-        <button type="button" class="reset" disabled={!changed || !!drag} onclick={() => edit('start', clipRange(duration))}>Reset</button>
+        <button type="button" class="reset" disabled={!changed || !!drag} onclick={(e) => {
+          const fromReset = document.activeElement === e.currentTarget;
+          edit('start', clipRange(duration));
+          if (fromReset) timeline?.querySelector<HTMLElement>('[data-handle="start"]')?.focus({ preventScroll: true });
+        }}>Reset</button>
         {@render clipActions(clip, range)}
       </div>
     {/if}

@@ -144,6 +144,56 @@ export function restoreFocus(node: HTMLElement) {
   };
 }
 
+export function isFocusable(el: Element | null | undefined, root?: ParentNode | null): el is HTMLElement {
+  if (!(el instanceof HTMLElement) || !el.isConnected) return false;
+  if (root && !root.contains(el)) return false;
+  if (el.matches(':disabled') || el.hasAttribute?.('disabled') || el.getAttribute?.('aria-disabled') === 'true') return false;
+  return el.getClientRects().length > 0;
+}
+
+export function restoreDialogFocus(
+  dialog: HTMLDialogElement | null | undefined,
+  preferred: Array<HTMLElement | null | undefined> = []
+): HTMLElement | null {
+  if (!dialog?.isConnected || !dialog.open) return null;
+  for (const candidate of preferred) {
+    if (isFocusable(candidate, dialog)) {
+      candidate.focus({ preventScroll: true });
+      return candidate;
+    }
+  }
+  dialog.focus({ preventScroll: true });
+  return dialog;
+}
+
+const TABBABLE_SELECTOR =
+  'button, a[href], input, textarea, select, video[controls], audio[controls], [tabindex], [contenteditable="true"]';
+
+function getTabStops(node: HTMLElement, include?: Element | null) {
+  return Array.from(node.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)).filter(
+    (el) => (el === include || el.tabIndex >= 0) && !el.matches(':disabled') && el.getClientRects().length
+  );
+}
+
+function wrapModalTab(node: HTMLElement, e: KeyboardEvent) {
+  if (e.key !== 'Tab' || e.defaultPrevented || isCompositionKey(e)) return;
+  const active = document.activeElement;
+  const dialog = active?.closest?.('dialog[open]');
+  if (dialog && dialog !== node && node.contains(dialog)) return;
+  const controls = getTabStops(node);
+  const first = controls[0];
+  const last = controls.at(-1);
+  if (!(active instanceof HTMLElement) || !controls.includes(active) || active === (e.shiftKey ? first : last)) {
+    e.preventDefault();
+    const group = active && active !== node && !controls.includes(active as HTMLElement)
+      ? controls.filter((control) => active.contains(control)) : [];
+    const ordered = active && active !== node && !controls.includes(active as HTMLElement) ? getTabStops(node, active) : [];
+    const index = ordered.indexOf(active as HTMLElement);
+    const adjacent = index < 0 ? undefined : ordered[index + (e.shiftKey ? -1 : 1)];
+    (e.shiftKey ? group.at(-1) ?? adjacent ?? last : group[0] ?? adjacent ?? first)?.focus();
+  }
+}
+
 // Svelte can detach a dialog before close() gets a chance to restore its opener.
 export function showDialog(node: HTMLDialogElement, onBackdrop?: () => void) {
   const restore = restoreFocus(node);
@@ -156,10 +206,26 @@ export function showDialog(node: HTMLDialogElement, onBackdrop?: () => void) {
     if (outside && e.target === node) onBackdrop?.();
     outside = false;
   }
+  function keydown(e: KeyboardEvent) {
+    if (!node.open) return;
+    wrapModalTab(node, e);
+  }
+  function focusout(e: FocusEvent) {
+    const previous = e.target;
+    if (e.relatedTarget || !(previous instanceof HTMLElement) || !node.open) return;
+    queueMicrotask(() => {
+      if (node.isConnected && node.open && document.activeElement === document.body &&
+          (!previous.isConnected || previous.matches(':disabled') || !previous.getClientRects().length)) {
+        node.focus({ preventScroll: true });
+      }
+    });
+  }
   if (onBackdrop) {
     node.addEventListener('pointerdown', down);
     node.addEventListener('click', click);
   }
+  node.addEventListener('keydown', keydown);
+  node.addEventListener('focusout', focusout);
   node.showModal();
   node.focus({ preventScroll: true });
   return {
@@ -167,6 +233,8 @@ export function showDialog(node: HTMLDialogElement, onBackdrop?: () => void) {
       drag?.destroy();
       node.removeEventListener('pointerdown', down);
       node.removeEventListener('click', click);
+      node.removeEventListener('keydown', keydown);
+      node.removeEventListener('focusout', focusout);
       node.close();
       restore.destroy();
     }
@@ -177,14 +245,9 @@ export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal'
   const coversWorkspace = () => mode === 'modal' || getComputedStyle(node).position === 'absolute';
   const drag = mode === 'modal' ? overlayDrag(node) : undefined;
   const restore = restoreFocus(node);
-  function tabStops(include?: Element | null) {
-    return Array.from(node.querySelectorAll<HTMLElement>(
-      'button, a[href], input, textarea, select, video[controls], audio[controls], [tabindex], [contenteditable="true"]'
-    )).filter((el) => (el === include || el.tabIndex >= 0) && !el.matches(':disabled') && el.getClientRects().length);
-  }
   function enter() {
     if (node.contains(document.activeElement)) return;
-    const target = initialFocus ?? (node.tagName === 'ASIDE' || node.tagName === 'MAIN' ? tabStops()[0] ?? node : node);
+    const target = initialFocus ?? (node.tagName === 'ASIDE' || node.tagName === 'MAIN' ? getTabStops(node)[0] ?? node : node);
     target.focus({ preventScroll: true });
   }
   let covered = coversWorkspace();
@@ -196,22 +259,8 @@ export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal'
   }) : null;
   resize?.observe(node);
   function keydown(e: KeyboardEvent) {
-    if (e.key !== 'Tab' || e.defaultPrevented || isCompositionKey(e) || !coversWorkspace()) return;
-    const active = document.activeElement;
-    const dialog = active?.closest?.('dialog[open]');
-    if (dialog && dialog !== node && node.contains(dialog)) return;
-    const controls = tabStops();
-    const first = controls[0];
-    const last = controls.at(-1);
-    if (!(active instanceof HTMLElement) || !controls.includes(active) || active === (e.shiftKey ? first : last)) {
-      e.preventDefault();
-      const group = active && active !== node && !controls.includes(active as HTMLElement)
-        ? controls.filter(control => active.contains(control)) : [];
-      const ordered = active && active !== node && !controls.includes(active as HTMLElement) ? tabStops(active) : [];
-      const index = ordered.indexOf(active as HTMLElement);
-      const adjacent = index < 0 ? undefined : ordered[index + (e.shiftKey ? -1 : 1)];
-      (e.shiftKey ? group.at(-1) ?? adjacent ?? last : group[0] ?? adjacent ?? first)?.focus();
-    }
+    if (!coversWorkspace()) return;
+    wrapModalTab(node, e);
   }
   function focusout(e: FocusEvent) {
     const previous = e.target;
