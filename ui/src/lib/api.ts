@@ -2194,7 +2194,6 @@ export function connectEventSocket(opts: {
   let closed = false;
   let retryMs = 800;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let hiddenAt: number | undefined;
 
   function connect(resumed = false) {
     if (closed) return;
@@ -2242,31 +2241,59 @@ export function connectEventSocket(opts: {
     };
   }
 
-  function visibilityChanged() {
+  const browser = typeof document !== 'undefined' && !isTauriOrigin() ? window : null;
+  const listeners = new AbortController();
+  const { signal } = listeners;
+  let hiddenAt = browser && document.hidden ? Date.now() : undefined;
+  let resumeOnShow = false;
+  let lastResume = -Infinity;
+
+  function resume() {
     if (document.hidden) {
-      hiddenAt = Date.now();
+      resumeOnShow = true;
       return;
     }
-    // A suspended browser can miss the hub's 30s ping and 5s timeout without a close event.
-    const suspended = hiddenAt !== undefined && Date.now() - hiddenAt >= 35000;
-    hiddenAt = undefined;
-    if (!suspended && timer === null) return;
+    resumeOnShow = false;
+    // Visibility, pageshow and network changes can all report the same wake.
+    const now = Date.now();
+    if (ws && now - lastResume < 1000) return;
+    lastResume = now;
     if (timer !== null) clearTimeout(timer);
     const stale = ws;
     ws = null;
     stale?.close();
     if (stale) opts.onStatusChange(false);
-    connect(suspended);
+    connect(true);
   }
 
-  const resumeDocument = typeof document !== 'undefined' && !isTauriOrigin() ? document : null;
-  if (resumeDocument?.hidden) hiddenAt = Date.now();
-  resumeDocument?.addEventListener('visibilitychange', visibilityChanged);
+  if (browser) {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        hiddenAt ??= Date.now();
+        return;
+      }
+      // An apparently open socket can be stale well before the hub's next ping.
+      const suspended = hiddenAt !== undefined && Date.now() - hiddenAt >= 2000;
+      hiddenAt = undefined;
+      if (suspended || resumeOnShow || timer !== null) resume();
+    }, { signal });
+    browser.addEventListener('pageshow', event => { if (event.persisted) resume(); }, { signal });
+    browser.addEventListener('offline', () => { lastResume = -Infinity; }, { signal });
+    browser.addEventListener('online', resume, { signal });
+
+    const network = (browser.navigator as Navigator & { connection?: EventTarget & { type?: string } }).connection;
+    let transport = network?.type;
+    network?.addEventListener('change', () => {
+      if (network.type === transport) return;
+      transport = network.type;
+      if (transport && transport !== 'none') resume();
+    }, { signal });
+  }
   connect();
 
   return () => {
     closed = true;
-    resumeDocument?.removeEventListener('visibilitychange', visibilityChanged);
+    listeners.abort();
     if (timer !== null) clearTimeout(timer);
     ws?.close();
   };

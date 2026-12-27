@@ -661,6 +661,8 @@ test('Android hosts the WebView directly and only observes page theme changes', 
   const activity = await android('src/main/java/io/wzyrm/android/MainActivity.kt');
   const layout = await android('src/main/res/layout/activity_main.xml');
   assert.match(layout, /<FrameLayout\b[^>]*@\+id\/mainRoot[^>]*>\s*<WebView\b[^>]*@\+id\/webView/);
+  assert.match(activity, /override fun onPause\(\)\s*\{[^}]*webView\.onPause\(\)/);
+  assert.match(activity, /override fun onResume\(\)\s*\{[^}]*webView\.onResume\(\)/);
   assert.doesNotMatch(activity + layout + await android('build.gradle.kts'),
     /WebRefreshLayout|swipeRefresh|pullToRefresh|isPageAtTop|syncRefresh|setAtTop|webView\.reload/i);
   const script = activity.match(/private fun installPageHooks[\s\S]*?val script = """([\s\S]*?)"""/)[1];

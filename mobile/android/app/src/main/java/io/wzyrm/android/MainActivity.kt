@@ -179,6 +179,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        webView.onResume()
         val config = (application as WzyrmApp).hubConfig
         val currentConfigured = config.getHubUrl()
         if (config.isConfigured()) loadHub(force = false)
@@ -203,6 +204,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        webView.onPause()
         retryJob?.cancel()
         super.onPause()
     }

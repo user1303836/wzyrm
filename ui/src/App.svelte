@@ -252,7 +252,7 @@
   import { parseSearchFilters } from './lib/searchFilters';
   import { includeJumpTarget } from './lib/aroundTime';
   import { closeContextMenu, installLongPress, moreLikeThisAction, openButtonMenu, openContextMenu, renameFileAction, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
-  import { continuesCapture } from './lib/feed';
+  import { continuesCapture, sameFeedData } from './lib/feed';
   import { lenses, remapSidebarFavorites, sidebarStorageKey } from './lib/sidebar';
   import {
     allowedViewModes, fileTypeFilters, fileTypeMatches, filterQuery, matchesType, remapSavedViewModes,
@@ -3334,7 +3334,7 @@
         fetchActiveImportBatch().then((b) => { if (rev === connectionRevision) activeImport = b; }),
         loadFeed(activeNav, { retryDelays: CONNECT_RETRY_DELAYS_MS })
       ]);
-      reconnectSocket();
+      reconnectSocket(boot);
       showToast('Library restored');
     } else {
       loadingFeed = false;
@@ -3442,6 +3442,7 @@
       }
       statusInfo = status;
       adoptLibraryIdentity(library);
+      for (const id of interruptedReads) refreshLive(id);
       applyMediaStatus(mediaAtStart, statusInfo);
       if (typeof statusInfo.hub?.auto_tag_enabled === 'boolean') {
         autoTagEnabled = statusInfo.hub.auto_tag_enabled;
@@ -3527,6 +3528,7 @@
       if (initial && activeLibraryId) void shelf.syncChannels(currentChannels).catch(() => {});
       if (viewRevision === viewsAtStart) replaceSavedViews(boot.saved_views ?? boot.views ?? []);
       if (initial || routingRules === rulesAtStart) routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
+      if (!serverInfo) latestSeq = Math.max(latestSeq, boot.latest_seq);
       serverInfo = boot.server_info;
       pluginActions = boot.plugin_actions ?? [];
       if (boot.status) statusInfo = boot.status;
@@ -3548,7 +3550,6 @@
         prefs: boot.prefs
       });
       if (boot.prefs) applyPrefsObject(boot.prefs, mediaAtStart, keysAtStart, { skipTheme: true });
-      latestSeq = Math.max(latestSeq, boot.latest_seq);
       isOffline = false;
       browserNeedsPairing = false;
       void saveCachedBootstrap(boot, library ?? activeLibraryId, hub);
@@ -3703,28 +3704,6 @@
     if (item) next[index] = item;
     else next.splice(index, 1);
     return next;
-  }
-
-  // Both values come from the JSON API. Avoid serializing entire articles and waveforms on every refresh.
-  function sameFeedData(a: unknown, b: unknown, depth = 0): boolean {
-    if (a === b) return true;
-    if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || depth >= 64) return false;
-    if (Array.isArray(a)) {
-      if (!Array.isArray(b) || a.length !== b.length) return false;
-      for (let i = 0; i < a.length; i++) {
-        if (!sameFeedData(a[i], b[i], depth + 1)) return false;
-      }
-      return true;
-    }
-    if (Array.isArray(b)) return false;
-    const left = a as Record<string, unknown>;
-    const right = b as Record<string, unknown>;
-    const keys = Object.keys(left);
-    if (keys.length !== Object.keys(right).length) return false;
-    for (const key of keys) {
-      if (!Object.hasOwn(right, key) || !sameFeedData(left[key], right[key], depth + 1)) return false;
-    }
-    return true;
   }
 
   function requestFeed(nav: NavTarget, cursor: PageCursor, signal: AbortSignal, limit = 100) {
@@ -5212,6 +5191,7 @@
   }
 
   let savedViewRefresh: ReturnType<typeof setTimeout> | undefined;
+  const interruptedReads = new Set<string | null>();
   // The null key represents the sidebar bootstrap shared by all item updates.
   const liveReads = new Map<string | null, {
     controller: AbortController;
@@ -5221,6 +5201,7 @@
   }>();
 
   function cancelLiveRead(id: string | null) {
+    interruptedReads.delete(id);
     const read = liveReads.get(id);
     if (!read) return;
     clearTimeout(read.timer);
@@ -5230,6 +5211,7 @@
 
   function cancelLiveRefresh() {
     itemWrites.clear();
+    interruptedReads.clear();
     clearTimeout(countTimer);
     countRequest?.abort();
     historyRequest?.abort();
@@ -5253,13 +5235,19 @@
     async function run() {
       do {
         read.dirty = false;
+        interruptedReads.delete(id);
         if (id === null) {
-          await refreshBootstrap(signal);
+          const boot = await refreshBootstrap(signal, CONNECT_RETRY_DELAYS_MS);
+          if (!boot && !signal.aborted && isOffline) interruptedReads.add(null);
         } else {
           try {
-            const fresh = await fetchItem(id, signal);
+            const fresh = await retryTransient(() => fetchItem(id, signal), {
+              delaysMs: CONNECT_RETRY_DELAYS_MS, signal, shouldContinue: () => !read.dirty
+            });
             if (!signal.aborted && !read.dirty) upsertLocalItem(fresh);
-          } catch {}
+          } catch (error) {
+            if (!signal.aborted && isRetryableConnectError(error)) interruptedReads.add(id);
+          }
         }
       } while (read.dirty && !signal.aborted);
       if (liveReads.get(id) === read) liveReads.delete(id);
@@ -5287,7 +5275,8 @@
       if (liveArrival(ev, device, clientId) && ev.item_id === ev.payload.item_id) incoming?.handoff(ev.payload);
       return;
     }
-    const newCapture = ev.type === 'item.created' && !ev.replayed && !ev.restored;
+    const created = ev.type === 'item.created' && !ev.restored;
+    const newCapture = created && !ev.replayed;
     if (newCapture && ev.item_id && ev.item_id === ev.payload?.id) {
       if (liveArrival(ev, device, clientId)) {
         incoming?.arrive(ev.payload);
@@ -5603,7 +5592,7 @@
       invalidateFeeds();
       scheduleSemanticRefresh();
       if (ev.type === 'channel.deleted' || ev.type === 'thread.deleted') handleContainerRemoved(ev);
-      await refreshBootstrap();
+      refreshLive(null);
       return;
     }
 
@@ -5645,7 +5634,7 @@
       if (activeTabDumpId) {
         scheduleTabDumpRefresh();
       }
-      if (newCapture && ev.client_id !== clientId && feedViewportEl &&
+      if (created && ev.client_id !== clientId && feedViewportEl &&
           !atLatest(feedViewportEl) && !items.some(item => item.id === ev.item_id) &&
           (activeNav.kind === 'view' || !ev.payload || itemForFeed(ev.payload, activeNav))) {
         feedScroll.release();
@@ -6191,11 +6180,10 @@
     }
   }
 
-  function reconnectSocket() {
-    if (disconnectWS) {
-      disconnectWS();
-      disconnectWS = null;
-    }
+  function reconnectSocket(boot?: BootstrapResponse | null) {
+    disconnectWS?.();
+    // Only a bootstrap paired with a feed load can advance past unseen events.
+    if (boot) latestSeq = boot.latest_seq;
     disconnectWS = connectEventSocket({
       getSinceSeq: () => serverInfo ? latestSeq : undefined,
       onEvent: handleWSEvent,
@@ -6204,6 +6192,11 @@
         wsConnected = connected;
         if (connected) {
           isOffline = false;
+          // The cursor already includes events whose HTTP reads failed or stalled.
+          for (const id of new Set([...interruptedReads, ...liveReads.keys()])) {
+            cancelLiveRead(id);
+            if (id || !wasOfflineOrEmpty) refreshLive(id);
+          }
           void syncUsage(activeLibraryId);
           if (autoOpenedOnboarding) {
             onboardingOpen = false;
@@ -6219,7 +6212,7 @@
             });
           } else {
             void flushOfflineQueue();
-            // A long suspension already triggers the overdue status poll on visibilitychange.
+            // Visibility and online handlers own the status check when resuming.
             if (!resumed) void refreshStatus();
           }
         }
@@ -6264,7 +6257,7 @@
         refreshMissingBootstrapData(boot)
       ]);
       if (rev !== connectionRevision) return;
-      reconnectSocket();
+      reconnectSocket(boot);
       showToast('Connected to hub');
     } else {
       loadingFeed = false;
@@ -6584,17 +6577,19 @@
           autoOpenedOnboarding = true;
         }
       }
-      if (!browserNeedsPairing) reconnectSocket();
+      if (!browserNeedsPairing) reconnectSocket(boot);
     })();
 
     const interval = 30000;
     let statusTimer = 0;
+    let lastPoll = -Infinity;
     let nextStatus = Date.now() + interval;
     function scheduleStatus() {
       clearTimeout(statusTimer);
       if (document.hidden) return;
       const now = Date.now();
       if (now >= nextStatus) {
+        lastPoll = now;
         nextStatus = now + interval;
         if (!browserNeedsPairing && (!isOffline || !inTauri)) void refreshStatus();
         checkAutomatically();
@@ -6619,7 +6614,11 @@
       checkAutomatically();
       void syncUsage(activeLibraryId);
       flushOfflineQueue();
-      refreshStatus();
+      if (document.hidden) nextStatus = 0;
+      else if (Date.now() - lastPoll >= 1000) {
+        nextStatus = Date.now() + interval;
+        void refreshStatus();
+      }
     };
     const onOffline = () => {
       isOffline = true;

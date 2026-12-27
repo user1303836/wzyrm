@@ -98,16 +98,20 @@ test('phone QR retries distinguish a transient failure from an unusable link', a
   }
 });
 
-test('a suspended phone resumes WSS with the last sequence, ignoring stale callbacks and cleaning up', t => {
+function phoneSocket(t, { tauri = false } = {}) {
   const document = new EventTarget();
   const location = new URL(origin);
+  const connection = Object.assign(new EventTarget(), { type: 'wifi' });
+  const window = Object.assign(new EventTarget(), { location, navigator: { connection } });
+  if (tauri) window.__TAURI_INTERNALS__ = {};
   const sockets = [];
   class Socket {
     constructor(url) { this.url = url; sockets.push(this); }
     close() { this.closed = true; }
   }
   for (const [key, value] of Object.entries({
-    document, location, window: { location }, WebSocket: Socket, localStorage: { getItem: () => null }
+    document, location, window, WebSocket: Socket,
+    localStorage: { getItem: key => tauri && key === 'wzyrm_hub_url' ? origin : null }
   })) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { configurable: true, value });
@@ -117,43 +121,109 @@ test('a suspended phone resumes WSS with the last sequence, ignoring stale callb
     document.hidden = hidden;
     document.dispatchEvent(new Event('visibilitychange'));
   };
-  let now = 100;
-  t.mock.method(Date, 'now', () => now);
+  const show = persisted => window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }));
+  const network = type => {
+    connection.type = type;
+    connection.dispatchEvent(new Event('change'));
+  };
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100 });
   let since = 0;
   const states = [];
   const stop = connectEventSocket({
     getSinceSeq: () => since,
-    onStatusChange: ok => states.push(ok),
+    onStatusChange: (ok, resumed) => states.push(ok ? (resumed ? 'resumed' : 'open') : 'closed'),
     onEvent: ev => { since = ev.seq; }
   });
   t.after(stop);
   assert.equal(sockets[0].url, 'wss://home.example.ts.net/api/v1/events?since_seq=0');
   sockets[0].onopen();
   sockets[0].onmessage({ data: '{"seq":7}' });
-  visibility(true);
-  now += 1000;
+  return { sockets, states, visibility, show, network, stop, tick: ms => t.mock.timers.tick(ms) };
+}
+
+for (const ms of [5000, 40000]) {
+  test(`a ${ms}ms suspension replays from the last sequence once and ignores stale callbacks`, t => {
+    const { sockets, states, visibility, show, network, stop, tick } = phoneSocket(t);
+    visibility(true);
+    tick(1000);
+    visibility(false);
+    assert.equal(sockets.length, 1);
+    visibility(true);
+    tick(ms);
+    visibility(false);
+    assert.ok(sockets[0].closed);
+    assert.equal(sockets[1].url, 'wss://home.example.ts.net/api/v1/events?since_seq=7');
+    sockets[1].onopen();
+    show(true);
+    window.dispatchEvent(new Event('online'));
+    sockets[0].onerror();
+    sockets[0].onmessage({ data: '{"seq":90}' });
+    sockets[0].onclose();
+    assert.deepEqual(states, ['open', 'closed', 'resumed']);
+    assert.ok(!sockets[1].closed);
+    visibility(true);
+    sockets[1].onclose();
+    visibility(false);
+    assert.equal(sockets.length, 3);
+    assert.equal(new URL(sockets[2].url).searchParams.get('since_seq'), '7');
+    stop();
+    visibility(true);
+    tick(ms);
+    visibility(false);
+    show(true);
+    network('cellular');
+    window.dispatchEvent(new Event('online'));
+    assert.equal(sockets.length, 3);
+    assert.ok(sockets[2].closed);
+  });
+}
+
+test('online preempts retry backoff and recovers a half-open socket without a duplicate timer', t => {
+  const { sockets, states, tick } = phoneSocket(t);
+  sockets[0].onclose();
+  window.dispatchEvent(new Event('online'));
+  assert.equal(sockets.length, 2);
+  sockets[1].onopen();
+  sockets[1].onmessage({ data: '{"seq":12}' });
+  tick(13000);
+  assert.equal(sockets.length, 2);
+  window.dispatchEvent(new Event('offline'));
+  window.dispatchEvent(new Event('online'));
+  assert.ok(sockets[1].closed);
+  assert.equal(new URL(sockets[2].url).searchParams.get('since_seq'), '12');
+  sockets[2].onopen();
+  assert.deepEqual(states, ['open', 'closed', 'resumed', 'closed', 'resumed']);
+});
+
+test('restored pages and changed network transports recover without reacting to connection quality', t => {
+  const { sockets, visibility, show, network, tick } = phoneSocket(t);
+  show(false);
+  network('wifi');
   visibility(false);
   assert.equal(sockets.length, 1);
-  visibility(true);
-  now += 40000;
-  visibility(false);
-  assert.ok(sockets[0].closed);
-  assert.equal(sockets[1].url, 'wss://home.example.ts.net/api/v1/events?since_seq=7');
+  show(true);
+  assert.equal(sockets.length, 2);
   sockets[1].onopen();
-  sockets[0].onerror();
-  sockets[0].onmessage({ data: '{"seq":90}' });
-  sockets[0].onclose();
-  assert.equal(since, 7);
-  assert.deepEqual(states, [true, false, true]);
-  assert.ok(!sockets[1].closed);
-  visibility(true);
-  sockets[1].onclose();
-  visibility(false);
+  tick(5000);
+  network('cellular');
   assert.equal(sockets.length, 3);
-  stop();
+  sockets[2].onopen();
+  tick(5000);
+  network('cellular');
   visibility(true);
-  now += 40000;
-  visibility(false);
+  window.dispatchEvent(new Event('online'));
   assert.equal(sockets.length, 3);
-  assert.ok(sockets[2].closed);
+  visibility(false);
+  assert.equal(sockets.length, 4);
+});
+
+test('browser resume signals leave native Tauri event sockets alone', t => {
+  const { sockets, visibility, show, network, tick } = phoneSocket(t, { tauri: true });
+  visibility(true);
+  tick(40000);
+  visibility(false);
+  network('cellular');
+  show(true);
+  window.dispatchEvent(new Event('online'));
+  assert.equal(sockets.length, 1);
 });
