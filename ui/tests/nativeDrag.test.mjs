@@ -616,11 +616,17 @@ test('Float carries both the preview and the original on a remote hub', async t 
   let call;
   desktop(t, async (cmd, args) => { call = { cmd, args }; });
   await native.openFloatWindow([{
-    id: 'a', filename: 'proof.png', kind: 'image', content_url: '/content', thumb_url: '/thumb', preview_url: '/preview'
+    id: 'a', filename: 'proof.png', kind: 'image', content_url: '/content', thumb_url: '/thumb', preview_url: '/preview',
+    width: 214, height: 480
+  }, {
+    id: 'b', filename: 'nodims.png', kind: 'image', content_url: '/content-b', width: 0, height: -10
   }]);
   assert.equal(call.cmd, 'open_float_window');
-  const [image] = call.args.items;
+  const [image, nodims] = call.args.items;
   assert.deepEqual([image.thumb_url, image.preview_url, image.content_url], ['/thumb', '/preview', '/content']);
+  assert.deepEqual([image.width, image.height], [214, 480]);
+  assert.equal(nodims.width, undefined);
+  assert.equal(nodims.height, undefined);
 });
 
 function workspace(t, invoke) {

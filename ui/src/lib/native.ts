@@ -1,4 +1,5 @@
 import { safeExternalLink } from './externalLink';
+import { floatImageDimensions } from './floatBoard';
 import { largeImage, thumbnailSource } from './imagePreview';
 import type { ShelfEvents } from './shelf';
 import type { ShortcutStatus } from './firstRun';
@@ -87,7 +88,11 @@ export interface HostSettings {
   launch_at_login: boolean;
 }
 
-export type FloatImage = DragAttachment & { preview_url?: string };
+export type FloatImage = DragAttachment & {
+  preview_url?: string;
+  width?: number;
+  height?: number;
+};
 
 export interface FloatPayload {
   label: string;
@@ -1393,7 +1398,14 @@ export function closeShelfWindow() {
 
 export async function openFloatWindow(attachments: Attachment[]): Promise<string | null> {
   if (!isTauri() || attachments.length === 0) return null;
-  const items = attachments.slice(0, 8).map(file => ({ ...toDragAttachment(file), preview_url: file.preview_url }));
+  const items = attachments.slice(0, 8).map(file => {
+    const dims = floatImageDimensions(file);
+    return {
+      ...toDragAttachment(file),
+      preview_url: file.preview_url,
+      ...(dims ? { width: dims.width, height: dims.height } : {})
+    };
+  });
   return invokeTauri<string>('open_float_window', {
     hubUrl: getEffectiveHubUrl(),
     token: getAuthToken(),

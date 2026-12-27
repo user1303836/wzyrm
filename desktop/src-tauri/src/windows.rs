@@ -26,6 +26,10 @@ pub struct FloatImage {
     pub file: DragAttachment,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -837,6 +841,8 @@ mod tests {
                     ..Default::default()
                 },
                 preview_url: Some(format!("/api/v1/attachments/att_{i}/preview")),
+                width: Some(214),
+                height: Some(480),
             })
             .collect();
         let capped = cap_float_items(many).unwrap();
@@ -851,11 +857,17 @@ mod tests {
             serde_json::json!({"id":"a","filename":"image.png","content_url":"/content"});
         let old: FloatImage = serde_json::from_value(input.clone()).unwrap();
         assert!(old.preview_url.is_none());
+        assert!(old.width.is_none());
+        assert!(old.height.is_none());
         input["preview_url"] = "/preview".into();
+        input["width"] = 214.into();
+        input["height"] = 480.into();
         let item: FloatImage = serde_json::from_value(input).unwrap();
         let output = serde_json::to_value(item).unwrap();
         assert_eq!(output["preview_url"], "/preview");
         assert_eq!(output["content_url"], "/content");
+        assert_eq!(output["width"], 214);
+        assert_eq!(output["height"], 480);
     }
 
     #[test]
