@@ -132,14 +132,127 @@ export function escape(node: HTMLElement, cancel: () => void) {
   return { destroy: () => node.removeEventListener('keydown', keydown) };
 }
 
-export function restoreFocus(node: HTMLElement) {
+const REFERENCE_TRIGGER_SELECTOR = 'button[data-reference-trigger]';
+const PREVIEW_TRIGGER_SELECTOR = 'button[data-preview-id]';
+const CARD_CONTROL_SELECTOR =
+  'button, a[href], input, textarea, select, [tabindex="0"], [contenteditable="true"]';
+
+export interface ReturnFocusSnapshot {
+  trigger: HTMLElement | null;
+  card: HTMLElement | null;
+  itemId: string | null;
+  kind: 'reference' | 'preview' | null;
+  index: number;
+  siblings: HTMLElement[];
+}
+
+export function captureReturnFocus(
+  active: Element | null = typeof document !== 'undefined' ? document.activeElement : null
+): ReturnFocusSnapshot {
+  if (!(active instanceof HTMLElement) || active === document.body || active === document.documentElement) {
+    return { trigger: null, card: null, itemId: null, kind: null, index: -1, siblings: [] };
+  }
+  const card = active.closest?.<HTMLElement>('[data-wzyrm-part="card"][data-item-id]') ?? null;
+  const itemId = card?.dataset?.itemId ?? card?.getAttribute?.('data-item-id') ?? null;
+  let kind: ReturnFocusSnapshot['kind'] = null;
+  let siblings: HTMLElement[] = [];
+  let index = -1;
+  if (card) {
+    const refTrigger = active.matches?.(REFERENCE_TRIGGER_SELECTOR)
+      ? active
+      : active.closest?.<HTMLElement>(REFERENCE_TRIGGER_SELECTOR) ?? null;
+    if (refTrigger && card.contains(refTrigger)) {
+      kind = 'reference';
+      siblings = Array.from(card.querySelectorAll<HTMLElement>(REFERENCE_TRIGGER_SELECTOR));
+      index = siblings.indexOf(refTrigger);
+    } else {
+      const previewTrigger = active.matches?.(PREVIEW_TRIGGER_SELECTOR)
+        ? active
+        : active.closest?.<HTMLElement>(PREVIEW_TRIGGER_SELECTOR) ?? null;
+      if (previewTrigger && card.contains(previewTrigger)) {
+        kind = 'preview';
+        siblings = Array.from(card.querySelectorAll<HTMLElement>(PREVIEW_TRIGGER_SELECTOR));
+        index = siblings.indexOf(previewTrigger);
+      }
+    }
+  }
+  return { trigger: active, card, itemId, kind, index, siblings };
+}
+
+function findCardById(doc: Document, itemId: string): HTMLElement | null {
+  if (typeof doc.querySelector !== 'function') return null;
+  const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+    ? CSS.escape(itemId)
+    : itemId.replace(/["\\]/g, '\\$&');
+  return doc.querySelector<HTMLElement>(`[data-wzyrm-part="card"][data-item-id="${escaped}"]`);
+}
+
+export function resolveReturnFocus(
+  snapshot: ReturnFocusSnapshot,
+  doc: Document = document
+): HTMLElement | null {
+  if (isFocusable(snapshot.trigger)) return snapshot.trigger;
+  const card = snapshot.card?.isConnected
+    ? snapshot.card
+    : snapshot.itemId
+      ? findCardById(doc, snapshot.itemId)
+      : null;
+  if (!card || !card.isConnected) return null;
+
+  if (snapshot.kind === 'reference' || snapshot.kind === 'preview') {
+    if (snapshot.index >= 0) {
+      for (let i = snapshot.index + 1; i < snapshot.siblings.length; i++) {
+        if (isFocusable(snapshot.siblings[i], card)) return snapshot.siblings[i];
+      }
+      for (let i = snapshot.index - 1; i >= 0; i--) {
+        if (isFocusable(snapshot.siblings[i], card)) return snapshot.siblings[i];
+      }
+    }
+    const selector = snapshot.kind === 'reference' ? REFERENCE_TRIGGER_SELECTOR : PREVIEW_TRIGGER_SELECTOR;
+    const surviving = Array.from(card.querySelectorAll<HTMLElement>(selector)).filter((el) => isFocusable(el, card));
+    if (surviving.length) {
+      const clamped = snapshot.index < 0 ? 0 : Math.min(snapshot.index, surviving.length - 1);
+      return surviving[clamped];
+    }
+  }
+
+  for (const control of card.querySelectorAll<HTMLElement>(CARD_CONTROL_SELECTOR)) {
+    if (isFocusable(control, card)) return control;
+  }
+  return isFocusable(card) ? card : null;
+}
+
+export function restoreFocus(node: HTMLElement, afterClose?: () => Promise<void>) {
   const previous = document.activeElement;
+  const snapshot = captureReturnFocus(previous);
   return {
     destroy() {
       const active = document.activeElement;
-      if (previous instanceof HTMLElement && previous.isConnected && (active === document.body || node.contains(active))) {
+      if (active && active !== document.body && !node.contains(active)) return;
+      if (previous instanceof HTMLElement && isFocusable(previous)) {
         previous.focus({ preventScroll: true });
+      } else {
+        resolveReturnFocus(snapshot)?.focus({ preventScroll: true });
       }
+      if (!snapshot.card && !snapshot.itemId) return;
+      // Svelte may flush card updates after the dialog unmounts in the same update cycle.
+      const recoverIfLost = () => {
+        const current = document.activeElement;
+        if (current && current !== document.body) return;
+        if (typeof document.querySelector === 'function' && document.querySelector('dialog[open]')) return;
+        if (previous instanceof HTMLElement && isFocusable(previous)) return;
+        resolveReturnFocus(snapshot)?.focus({ preventScroll: true });
+      };
+      const settled = afterClose ? afterClose() : Promise.resolve();
+      void settled.then(() => {
+        recoverIfLost();
+        if (
+          (!document.activeElement || document.activeElement === document.body) &&
+          typeof requestAnimationFrame === 'function'
+        ) {
+          requestAnimationFrame(() => recoverIfLost());
+        }
+      });
     }
   };
 }
@@ -147,7 +260,9 @@ export function restoreFocus(node: HTMLElement) {
 export function isFocusable(el: Element | null | undefined, root?: ParentNode | null): el is HTMLElement {
   if (!(el instanceof HTMLElement) || !el.isConnected) return false;
   if (root && !root.contains(el)) return false;
-  if (el.matches(':disabled') || el.hasAttribute?.('disabled') || el.getAttribute?.('aria-disabled') === 'true') return false;
+  if (el.matches?.(':disabled') || el.hasAttribute?.('disabled') || el.getAttribute?.('aria-disabled') === 'true') return false;
+  if (el.closest?.('[inert]')) return false;
+  if (typeof getComputedStyle === 'function' && getComputedStyle(el)?.visibility === 'hidden') return false;
   return el.getClientRects().length > 0;
 }
 
@@ -194,9 +309,18 @@ function wrapModalTab(node: HTMLElement, e: KeyboardEvent) {
   }
 }
 
+export type ShowDialogOptions =
+  | (() => void)
+  | {
+      onBackdrop?: () => void;
+      afterClose?: () => Promise<void>;
+    };
+
 // Svelte can detach a dialog before close() gets a chance to restore its opener.
-export function showDialog(node: HTMLDialogElement, onBackdrop?: () => void) {
-  const restore = restoreFocus(node);
+export function showDialog(node: HTMLDialogElement, options?: ShowDialogOptions) {
+  const onBackdrop = typeof options === 'function' ? options : options?.onBackdrop;
+  const afterClose = typeof options === 'function' ? undefined : options?.afterClose;
+  const restore = restoreFocus(node, afterClose);
   const drag = overlayDrag(node);
   let outside = false;
   function down(e: PointerEvent) {

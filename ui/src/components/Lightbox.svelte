@@ -626,7 +626,7 @@
   {/if}
 {/snippet}
 
-<dialog bind:this={dialog} tabindex="-1" use:showDialog aria-label={att.filename} data-wzyrm-part="lightbox" data-history-overlay
+<dialog bind:this={dialog} tabindex="-1" use:showDialog={{ afterClose: () => tick() }} aria-label={att.filename} data-wzyrm-part="lightbox" data-history-overlay
   data-peek={entry.peek || undefined} data-flick={flick || undefined}
   oncancel={(e) => { e.preventDefault(); dismiss(); }}>
   <header class:mac={tauriMac} data-tauri-drag-region>

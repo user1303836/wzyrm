@@ -1,6 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { autofocus, escape, focusPanel, isFocusable, nextFocusAfterRemoval, restoreDialogFocus, restoreFocus, showDialog } from '../src/lib/focus.ts';
+import {
+  autofocus,
+  captureReturnFocus,
+  escape,
+  focusPanel,
+  isFocusable,
+  nextFocusAfterRemoval,
+  resolveReturnFocus,
+  restoreDialogFocus,
+  restoreFocus,
+  showDialog
+} from '../src/lib/focus.ts';
 import { defaultHotkeyMap, historyDirection, isEditing, matchesHotkey } from '../src/lib/hotkeys.ts';
 import { blocksWorkspaceInput } from '../src/lib/layerStack.ts';
 
@@ -367,4 +378,174 @@ test('showDialog wraps Tab and Shift+Tab between first and last enabled controls
   assert.equal(document.activeElement, last);
   action.destroy();
   assert.equal(document.activeElement, opener);
+});
+
+function makeCardDom(itemId) {
+  const card = Object.assign(new Control(), {
+    tabIndex: -1,
+    dataset: { itemId },
+    refs: [],
+    controls: [],
+    matches(selector) { return selector === ':disabled' && this.disabled; },
+    contains(el) { return el === this || this.refs.includes(el) || this.controls.includes(el); },
+    querySelectorAll(selector) {
+      if (selector.includes('data-reference-trigger')) return this.refs.filter((el) => el.isConnected);
+      if (selector.includes('data-preview-id')) return [];
+      return [...this.controls, ...this.refs].filter((el) => el.isConnected);
+    }
+  });
+  const makeRefBtn = (id) => Object.assign(new Control(), {
+    id,
+    matches(selector) {
+      if (selector === ':disabled') return Boolean(this.disabled);
+      return selector.includes('data-reference-trigger');
+    },
+    closest(selector) {
+      if (selector.includes('data-wzyrm-part="card"')) return card;
+      if (selector.includes('data-reference-trigger')) return this;
+      return null;
+    }
+  });
+  const makeControlBtn = (id, opts = {}) => Object.assign(new Control(), {
+    id,
+    ...opts,
+    matches(selector) { return selector === ':disabled' && Boolean(this.disabled); },
+    closest(selector) { return selector.includes('data-wzyrm-part="card"') ? card : null; }
+  });
+  return { card, makeRefBtn, makeControlBtn };
+}
+
+test('captureReturnFocus and resolveReturnFocus recover adjacent reference triggers, clamped ends, card controls, and remounted cards (#54)', t => {
+  const { card, makeRefBtn, makeControlBtn } = makeCardDom('ref-post-1');
+  const r0 = makeRefBtn('r0');
+  const r1 = makeRefBtn('r1');
+  const r2 = makeRefBtn('r2');
+  const r3 = makeRefBtn('r3');
+  const copyBtn = makeControlBtn('copy', { disabled: true });
+  const hiddenPin = makeControlBtn('pin-mobile', { hidden: true });
+  const moreBtn = makeControlBtn('more');
+  card.refs = [r0, r1, r2, r3];
+  card.controls = [copyBtn, hiddenPin, moreBtn];
+
+  // 1. Intact trigger stays priority #1 (normal Escape path).
+  const snapFirst = captureReturnFocus(r0);
+  assert.equal(resolveReturnFocus(snapFirst), r0);
+
+  // 2. Active first reference removed -> resolves surviving adjacent reference #2 (index 0 of remaining 3).
+  r0.isConnected = false;
+  assert.equal(resolveReturnFocus(snapFirst), r1);
+
+  // 3. Active middle reference removed after earlier sibling deletion -> still picks immediate next surviving sibling.
+  r0.isConnected = true;
+  const snapSecond = captureReturnFocus(r1);
+  r0.isConnected = false;
+  r1.isConnected = false;
+  assert.equal(resolveReturnFocus(snapSecond), r2);
+
+  // 4. Active last reference removed -> resolves previous surviving reference (clamped to surviving.length - 1).
+  r0.isConnected = true;
+  r1.isConnected = true;
+  const snapLast = captureReturnFocus(r3);
+  r3.isConnected = false;
+  assert.equal(resolveReturnFocus(snapLast), r2);
+
+  // 5. All references removed -> skips disabled/hidden card buttons and lands on an enabled interactive card control.
+  r0.isConnected = r1.isConnected = r2.isConnected = false;
+  assert.equal(resolveReturnFocus(snapLast), moreBtn);
+
+  // 6. Card has no enabled interactive controls -> falls back to the focusable post article itself.
+  moreBtn.isConnected = false;
+  assert.equal(resolveReturnFocus(snapLast), card);
+
+  // 7. Remounted card looked up by data-item-id clamps index onto fresh surviving triggers.
+  const remounted = makeCardDom('ref-post-1');
+  const freshA = remounted.makeRefBtn('fresh-a');
+  const freshB = remounted.makeRefBtn('fresh-b');
+  remounted.card.refs = [freshA, freshB];
+  card.isConnected = false;
+  document.querySelector = (selector) => selector.includes('ref-post-1') ? remounted.card : null;
+  t.after(() => delete document.querySelector);
+  assert.equal(resolveReturnFocus(snapLast), freshB);
+  assert.equal(resolveReturnFocus(snapFirst), freshA);
+
+  // 8. Whole card removed -> returns null cleanly.
+  remounted.card.isConnected = false;
+  assert.equal(resolveReturnFocus(snapFirst), null);
+});
+
+test('showDialog with afterClose recovers focus when Svelte removes the trigger after dialog unmount in the same flush (#54)', async t => {
+  const { card, makeRefBtn, makeControlBtn } = makeCardDom('ref-post-2');
+  const r0 = makeRefBtn('r0');
+  const r1 = makeRefBtn('r1');
+  const pinBtn = makeControlBtn('pin');
+  card.refs = [r0, r1];
+  card.controls = [pinBtn];
+
+  let flushResolve;
+  const flushDone = new Promise((resolve) => { flushResolve = resolve; });
+  document.querySelector = () => null;
+  t.after(() => delete document.querySelector);
+
+  const dialog = Object.assign(new Control(), {
+    showModal() { this.open = true; },
+    close() { this.open = false; body.focus(); }
+  });
+  r0.focus();
+  const action = showDialog(dialog, { afterClose: () => flushDone });
+  assert.equal(document.activeElement, dialog);
+
+  // Simulate Lightbox unmounting before ItemCard detaches r0 in the same update flush.
+  action.destroy();
+  assert.equal(document.activeElement, r0);
+  r0.isConnected = false;
+  body.focus();
+  assert.equal(document.activeElement, body);
+
+  flushResolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(document.activeElement, r1);
+});
+
+test('showDialog with afterClose never steals focus if a new dialog opened or focus moved intentionally (#54)', async t => {
+  const { card, makeRefBtn, makeControlBtn } = makeCardDom('ref-post-3');
+  const r0 = makeRefBtn('r0');
+  const r1 = makeRefBtn('r1');
+  const outside = makeControlBtn('outside');
+  card.refs = [r0, r1];
+
+  let flushResolve;
+  const flushDone = new Promise((resolve) => { flushResolve = resolve; });
+  const modal = Object.assign(new Control(), { open: true });
+  document.querySelector = (selector) => selector === 'dialog[open]' ? modal : null;
+  t.after(() => delete document.querySelector);
+
+  const dialog = Object.assign(new Control(), {
+    showModal() { this.open = true; },
+    close() { this.open = false; body.focus(); }
+  });
+  r0.focus();
+  const action = showDialog(dialog, { afterClose: () => flushDone });
+  action.destroy();
+  r0.isConnected = false;
+  body.focus();
+
+  flushResolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(document.activeElement, body);
+
+  // Also verify deliberate focus outside body is never overridden.
+  let flushResolve2;
+  const flushDone2 = new Promise((resolve) => { flushResolve2 = resolve; });
+  document.querySelector = () => null;
+  r1.focus();
+  const action2 = showDialog(dialog, { afterClose: () => flushDone2 });
+  action2.destroy();
+  r1.isConnected = false;
+  outside.focus();
+  flushResolve2();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(document.activeElement, outside);
 });

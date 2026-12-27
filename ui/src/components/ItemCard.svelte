@@ -15,7 +15,7 @@
   import { matchedAttachments } from '../lib/tags';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import { fileExtension, formatBytes, formatDuration, formatTimeExact, formatTimeShort } from '../lib/format';
-  import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
+  import { fileLink, getDownloadUrl, resolveAssetUrl } from '../lib/api';
   import {
     workspaceSelection,
     beginNativePointerDrag,
@@ -28,7 +28,8 @@
   import { itemTitle } from '../lib/quickFind';
   import { recordFiles } from '../lib/usage';
   import { exclusiveVideo } from '../lib/mediaPlayback';
-  import { copyAttachments, copyResultToast, copyTextWithFallback, selectionCopyLabel } from '../lib/assetActions';
+  import { copyAttachments, copyResultToast, copyTextWithFallback } from '../lib/assetActions';
+  import { formatMixedReferenceText, referenceCopyToast, resolveCardCopyPlan } from '../lib/cardCopy';
   import { arenaCaption, arenaCollections, blockTitle, collectionLink, inlineArenaFile, isArenaBlock, type OpenArena } from '../lib/arena';
   import ArenaCollectionCard from './ArenaCollectionCard.svelte';
   import AudioPlayer from './AudioPlayer.svelte';
@@ -431,22 +432,77 @@
     tagInput?.focus();
   }
 
+  const copyPlan = $derived(
+    resolveCardCopyPlan({
+      item,
+      selectedFiles,
+      visible,
+      savedRegion,
+      collection,
+      references,
+      source,
+      desktop: inTauri
+    })
+  );
+
   async function copyContent(event: MouseEvent) {
+    if (!copyPlan.available) return;
     const done = copyFeedback(event);
-    const text = item.body || item.links?.[0]?.url;
-    const file = savedRegion || visible[0];
     try {
+      let feedbackLabel: string | undefined;
       let notice: string | null = null;
-      if (selectedFiles.length) notice = copyResultToast(await copyAttachments(selectedFiles));
-      else if (text) {
-        if (!await copyTextWithFallback(text, item.id)) return onDragError?.('Copy failed');
+      if (copyPlan.kind === 'selected') {
+        notice = copyResultToast(await copyAttachments(copyPlan.files));
+        feedbackLabel = notice ?? undefined;
+      } else if (copyPlan.kind === 'text') {
+        if (!await copyTextWithFallback(copyPlan.text, item.id)) return onDragError?.('Copy failed');
+      } else if (copyPlan.kind === 'file') {
+        if (copyPlan.isSavedRegion && tools.missing) return regionPrompt?.show();
+        notice = copyResultToast(await copyAttachments([copyPlan.file]));
+        feedbackLabel = notice ?? undefined;
+      } else if (copyPlan.kind === 'reference-files') {
+        if (inTauri && copyPlan.hasRegion && tools.missing) {
+          return onDragError?.('Enable Media Tools to copy this clip.');
+        }
+        const result = await copyAttachments(copyPlan.files);
+        notice = referenceCopyToast(result);
+        feedbackLabel = notice ?? result;
+      } else if (copyPlan.kind === 'reference-text') {
+        if (!await copyTextWithFallback(copyPlan.text, item.id)) return onDragError?.('Copy failed');
+        if (copyPlan.allUrls) {
+          notice = copyPlan.count > 1 ? 'Reference links copied' : 'Reference link copied';
+          feedbackLabel = notice;
+        }
+      } else if (copyPlan.kind === 'reference-mixed') {
+        if (inTauri) {
+          if (copyPlan.hasRegion && tools.missing) {
+            return onDragError?.('Enable Media Tools to copy this clip.');
+          }
+          const desktopFiles = collection.length
+            ? shelfFiles(collection).filter((file) => !file.source_offline)
+            : copyPlan.units.flatMap((unit) => (unit.kind === 'file' ? [unit.file] : []));
+          if (desktopFiles.length) {
+            const result = await copyAttachments(desktopFiles);
+            notice = referenceCopyToast(result);
+            feedbackLabel = notice ?? result;
+          } else {
+            const payload = formatMixedReferenceText(copyPlan.units, fileLink);
+            if (!await copyTextWithFallback(payload, item.id)) return onDragError?.('Copy failed');
+            notice = 'Reference content copied';
+            feedbackLabel = notice;
+          }
+        } else {
+          const payload = formatMixedReferenceText(copyPlan.units, fileLink);
+          if (!await copyTextWithFallback(payload, item.id)) return onDragError?.('Copy failed');
+          notice = 'Reference content copied';
+          feedbackLabel = notice;
+        }
       }
-      else if (savedRegion && tools.missing) return regionPrompt?.show();
-      else if (file) notice = copyResultToast(await copyAttachments([file]));
-      else return;
-      done(notice ?? undefined);
+      done(feedbackLabel);
       if (notice) onDragError?.(notice);
-    } catch { onDragError?.('Copy failed'); }
+    } catch (err) {
+      onDragError?.(err instanceof Error && err.message ? err.message : 'Copy failed');
+    }
   }
 
   function handleAttachmentPointerDown(e: PointerEvent, pick: Attachment | Item, owner = item) {
@@ -581,8 +637,11 @@
         <time class="font-mono-meta text-[11px] text-[var(--ink-muted)] px-1.5"
           datetime={item.created_at} title={formatTimeExact(item.created_at)}>{formatTimeShort(item.created_at)}</time>
       {/if}
-      <button type="button" onclick={copyContent} data-tip
-        aria-label={selectedFiles.length ? selectionCopyLabel(selectedFiles, inTauri).label : 'Copy content'}>
+      <button type="button" onclick={copyContent}
+        disabled={!copyPlan.available}
+        data-tip={copyPlan.available ? '' : undefined}
+        title={copyPlan.available ? undefined : copyPlan.reason}
+        aria-label={copyPlan.label}>
         {#if showActionIcons}<Icon name="copy" size={14} />{/if}
       </button>
       <button type="button" onclick={() => onTogglePin(item)} aria-pressed={item.pinned}
@@ -1320,7 +1379,7 @@
         {@const file = entry.attachment || target.attachments?.[0]}
         {@const files = shelfFiles([entry])}
         {@const original = item.refs?.find((ref) => ref.target_item_id === target.id)?.target ?? target}
-        <button type="button" class="flex gap-2 items-center max-w-full px-1.5 py-1 rounded-md hover:bg-[var(--bg-hover)] cursor-grab text-left"
+        <button type="button" data-reference-trigger class="flex gap-2 items-center max-w-full px-1.5 py-1 rounded-md hover:bg-[var(--bg-hover)] cursor-grab text-left"
           title={itemTitle(target, file)}
           draggable={!isTauri()}
           onpointerdown={(e) => { e.stopPropagation(); handleAttachmentPointerDown(e, entry.attachment ?? original, original); }}
@@ -1357,6 +1416,7 @@
               {@const file = ref.target.attachments[0]}
               <button
                 type="button"
+                data-reference-trigger
                 draggable={!inTauri && !file.source_offline}
                 onpointerenter={() => inTauri && prewarmDragAttachments([file], { eager: true })}
                 onpointerdown={(e) => handleAttachmentPointerDown(e, file, ref.target!)}
@@ -1552,7 +1612,8 @@
     cursor: pointer;
     color: var(--ink-secondary);
   }
-  .card-actions button:hover { background: var(--bg-hover); color: var(--ink-primary); }
+  .card-actions button:enabled:hover { background: var(--bg-hover); color: var(--ink-primary); }
+  .card-actions button:disabled { opacity: 0.4; cursor: default; }
   .card-actions button:focus-visible { outline: 2px solid var(--accent); }
   .card-actions button[aria-pressed="true"] { color: var(--accent); }
   [data-capture-meta] { cursor: grab; }
