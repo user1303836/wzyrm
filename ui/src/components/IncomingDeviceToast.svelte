@@ -10,6 +10,7 @@
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import { addedMessage, itemDragFiles, shelfEntry, type ShelfStore } from '../lib/shelf';
   import { isMacPlatform } from '../lib/hotkeys';
+  import { hasOpenModal, observeOpenModal } from '../lib/layerStack';
   import { beginNativePointerDrag, isOutboundDragActive, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { addArrival, transfer, type ClipboardHandoff, type Transfer } from '../lib/transfers';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -34,12 +35,15 @@
   let dragged = false;
   let busy = $state(false);
   let preparing = $state(false);
+  let deferred = $state(false);
   let timerVersion = $state(0);
   let remaining = lifetime;
   let dragTimer: ReturnType<typeof setTimeout>;
   const controller = new AbortController();
   const current = $derived(queue[0] && { ...queue[0], item: currentChannels.item(queue[0].item) });
-  const paused = $derived(hover || focus || dragging || busy || preparing);
+  const visible = $derived(deferred ? undefined : current);
+  const interacting = $derived(hover || focus || dragging || busy || preparing);
+  const paused = $derived(interacting || deferred);
   const dragFiles = $derived(current ? current.files.length ? current.files : itemDragFiles(current.item) : []);
   const sameSource = $derived(current && queue.every((entry) => entry.source === current.source));
   let clipboard = Promise.resolve();
@@ -55,7 +59,22 @@
   }
 
   $effect(() => {
-    if (!current || paused) return;
+    if (!queue.length) {
+      deferred = false;
+      return;
+    }
+    const sync = (open: boolean) => {
+      if (open === deferred) return;
+      deferred = open;
+      if (open) focus = hover = false;
+      else resetTimer();
+    };
+    sync(hasOpenModal());
+    return observeOpenModal(sync);
+  });
+
+  $effect(() => {
+    if (!visible || paused) return;
     const version = timerVersion;
     const since = performance.now();
     const timer = setTimeout(dismiss, remaining);
@@ -66,7 +85,7 @@
   });
 
   $effect(() => {
-    if (native && dragFiles.length) prewarmDragAttachments(dragFiles, { eager: true });
+    if (native && !deferred && dragFiles.length) prewarmDragAttachments(dragFiles, { eager: true });
   });
 
   onDestroy(() => {
@@ -75,7 +94,11 @@
   });
 
   function enqueue(entry: Entry) {
-    queue = addArrival(queue, entry, paused);
+    if (hasOpenModal()) {
+      deferred = true;
+      focus = hover = false;
+    }
+    queue = addArrival(queue, entry, !deferred && interacting);
     resetTimer();
   }
 
@@ -186,8 +209,8 @@
   }
 </script>
 
-{#if current}
-  {@const entry = current}
+{#if visible}
+  {@const entry = visible}
   <section style:bottom={`calc(${bottomSpace + 38}px + var(--safe-bottom))`}
     transition:fade={{ duration: reduced.current ? 0 : 110 }} data-wzyrm-part="incoming" data-item-id-arrived={entry.item.id}
     aria-label="From another device" onpointerenter={(e) => hover = e.pointerType !== 'touch'} onpointerleave={() => hover = false}

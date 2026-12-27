@@ -89,7 +89,7 @@
   const mobile = new MediaQuery(phoneLayout);
   const hasDraft = $derived(!!body.trim() || stagedFiles.length > 0);
   const recovering = $derived(recovery?.drafts.find(row => row.draft === draft));
-  const blocked = $derived(!channel && !!recovering);
+  const blocked = $derived(!channel && !reply && !!recovering);
   let attempted = $state(false);
   let picker = $state<ReturnType<typeof ChannelDestPicker>>();
   $effect(() => { if (!blocked) attempted = false; });
@@ -542,7 +542,7 @@
   {#if recovery?.drafts.length}
     <section bind:this={recoveryEl} class="recovery" aria-label="Unsent drafts">
       {#each recovering ? [recovering] : recovery.drafts as row (row.draft)}
-        <DraftRecoveryRow {row} {recovery} {channel} active={!!recovering} {attempted}
+        <DraftRecoveryRow {row} {recovery} {channel} {reply} active={!!recovering} {attempted}
           onFocus={async choose => {
             await tick();
             if (choose) picker?.show();

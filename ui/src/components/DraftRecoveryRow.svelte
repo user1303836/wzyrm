@@ -6,17 +6,19 @@
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
 
-  let { row, recovery, active, channel, attempted, onFocus }: {
+  let { row, recovery, active, channel, reply = false, attempted, onFocus }: {
     row: UnsentDraft;
     recovery: DraftRecovery;
     active: boolean;
     channel?: Channel;
+    reply?: boolean;
     attempted: boolean;
     onFocus: (choose?: boolean) => void;
   } = $props();
 
   const draft = $derived(row.draft);
   const home = $derived(recovery.home);
+  const restored = $derived(row.restoredParent);
   const preview = $derived($draft.body.trim().slice(0, 120));
   const label = $derived(row.from ? `Draft from ${row.from}` : row.thread ? 'Unsent reply' : 'Unsent draft');
   let confirming = $state(false);
@@ -31,14 +33,15 @@
 <div class="row" role="group" aria-label={label}>
   <div class="summary">
     <Icon name={row.thread ? 'reply' : 'file-text'} size={15} />
-    {#if active && !channel}
+    {#if active && !channel && !reply}
       <span role="status">
         {#if attempted}Choose an available channel
+        {:else if restored}That thread is available again.
         {:else if row.thread}That thread is unavailable. Choose a channel to save your draft.
         {:else}That channel is unavailable. Choose a channel to save your draft.{/if}
       </span>
-    {:else if active && channel && recovery.separate}
-      <span class="truncate" role="status">Your {channelLabel(channel)} draft is separate.</span>
+    {:else if active && (channel || reply) && recovery.separate}
+      <span class="truncate" role="status">{channel ? `Your ${channelLabel(channel)} draft is separate.` : 'Your reply draft is separate.'}</span>
     {:else}
       <span class="label truncate" title={label}>{label}</span>
       {#if !active}
@@ -61,17 +64,24 @@
     </div>
   {:else}
     <div class="actions">
-      <button type="button" onclick={() => {
-        recovery.resume(active ? undefined : draft);
-        onFocus();
-      }}>{active ? 'Set aside' : 'Resume'}</button>
+      {#if restored && !reply && recovery.resumeInThread}
+        <button type="button" class="primary" onclick={() => recovery.resumeInThread?.(draft, restored)}>
+          Resume in thread
+        </button>
+      {/if}
+      {#if active || reply || !restored || !recovery.resumeInThread}
+        <button type="button" class:primary={!active && reply} onclick={() => {
+          recovery.resume(active ? undefined : draft);
+          onFocus();
+        }}>{active ? 'Set aside' : 'Resume'}</button>
+      {/if}
       {#if home && (!active || !channel)}
         <button type="button" class="move" onclick={() => {
           if (home) recovery.move(draft, home);
           onFocus();
         }}><span class="truncate">Move to {channelLabel(home)}</span></button>
       {/if}
-      {#if !active}
+      {#if !active && !reply}
         <button type="button" class="choose" data-tip aria-label="Choose channel" aria-haspopup="listbox"
           onclick={() => { recovery.resume(draft); onFocus(true); }}>
           <Icon name="chevron-down" size={14} />
@@ -112,6 +122,7 @@
     border-radius: var(--radius-control);
     cursor: pointer;
   }
+  .primary { color: var(--ink-primary); }
   .move { flex-shrink: 1; max-width: 180px; color: var(--ink-primary); }
   .move:has(+ .choose) { padding-right: 0; }
   .choose { padding: 0; }

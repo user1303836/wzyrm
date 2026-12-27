@@ -610,7 +610,11 @@ export class Draft {
   }
 
   // A destination with its own unsent work must never have it silently included in this save.
-  redirect(target: Draft, channel?: Channel): Draft {
+  redirect(
+    target: Draft,
+    channel?: Channel,
+    reply?: { threadId?: string | null; replyTo?: { id: string; title: string } }
+  ): Draft {
     if (target === this || target.library !== this.library || target.editing || (this.editing && !channel)) return this;
     if (!this.hasContent) return target;
     if (target.hasContent || target.pending.length || this.pending.length) return this;
@@ -626,7 +630,13 @@ export class Draft {
       target.editingAllowedChannels = this.editingAllowedChannels;
       target.editingAllowedChannels.add(this.editing.channelId);
       target.absorbedEditingIds = this.absorbedEditingIds;
-      target.editing = { ...this.editing, channelId: channel.id, channelSlug: channel.slug, threadId: null, replyTo: undefined };
+      target.editing = {
+        ...this.editing,
+        channelId: channel.id,
+        channelSlug: channel.slug,
+        threadId: reply ? (reply.threadId ?? null) : null,
+        replyTo: reply ? reply.replyTo : undefined
+      };
       this.editing = undefined;
       this.editingAllowedChannels = new Set();
       this.absorbedEditingIds = [];
@@ -1012,9 +1022,14 @@ export class TransferDrafts {
     }
   }
 
-  redirect(from: Draft, to: Draft, channel?: Channel) {
+  redirect(
+    from: Draft,
+    to: Draft,
+    channel?: Channel,
+    reply?: { threadId?: string | null; replyTo?: { id: string; title: string } }
+  ) {
     const moving = from.hasContent;
-    const draft = from.redirect(to, channel);
+    const draft = from.redirect(to, channel, reply);
     if (moving && draft !== from) {
       for (const held of this.held.values()) {
         if (held.draft === from) held.draft = draft;

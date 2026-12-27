@@ -171,7 +171,8 @@
   import { applyChannelMove, type ChannelMove } from './lib/channelOrder';
   import { deletedCaptureMessage, failedDrop, saveCaptures, sendDrop, unavailableDestination } from './lib/capture';
   import { itemInViewport, savedMessage, saveFeedback, type SavedLink } from './lib/saveFeedback';
-  import { createComposerDrafts } from './lib/composerDrafts';
+  import { createComposerDrafts, partitionRecoveries } from './lib/composerDrafts';
+  import { createRulesSync } from './lib/rulesSync';
   import type { Draft } from './lib/drafts';
   import { rememberChannel, remapRecentChannels } from './lib/destinations';
   import { clipboardFiles, type CapturePost } from './lib/stagedFiles';
@@ -365,6 +366,7 @@
   let savedViews = $state<SavedView[]>(cached?.savedViews ?? []);
   let viewRevision = 0;
   let routingRules = $state<RoutingRule[]>([]);
+  const rulesSync = createRulesSync((next) => (routingRules = next));
   let customThemes = $state<CustomThemeMeta[]>([]);
   let pluginActions = $state<PluginAction[]>([]);
   let serverInfo = $state<ServerInfo | null>(null);
@@ -494,7 +496,7 @@
     }
     void refreshOfflineDrops();
   });
-  const { draftFor, transferDrafts, pickedCapture, recoveries } = composerDrafts;
+  const { draftFor, transferDrafts, pickedCapture, pickedReply, recoveries } = composerDrafts;
 
   let wsConnected = $state(false);
   let isOffline = $state(typeof navigator !== 'undefined' ? !navigator.onLine : false);
@@ -831,17 +833,28 @@
   const homeChannel = $derived(activeNav.kind === 'channel' ? activeChannel : permanentDestination(channels));
   const homeChannelId = $derived(homeChannel?.id);
   const defaultCapture = $derived(composerDrafts.home(activeLibraryId, activeNav, currentChannels.resolve(homeChannelId)));
-  const replyDraft = $derived(composerDrafts.reply(activeLibraryId, activeReplyParent, activeReplyThreadId));
+  const baseReplyDraft = $derived(composerDrafts.reply(activeLibraryId, activeReplyParent, activeReplyThreadId));
+  const activeReplyPick = $derived($pickedReply && activeReplyParent?.id === $pickedReply.parentId ? $pickedReply : undefined);
+  const replyDraft = $derived(activeReplyPick?.draft ?? baseReplyDraft);
   const capture = $derived($pickedCapture ?? defaultCapture);
   const destination = $derived(currentChannels.resolve(capture.channelId));
+  const discardDraft = (draft: Draft) => {
+    if (draft.transferId) void editTransfer(draft.transferId, 'discard');
+    else draft.discard();
+  };
+  const splitRecoveries = $derived(partitionRecoveries($recoveries, activeReplyParent?.id, capture.draft));
   const recovery = $derived({
-    drafts: $recoveries, home: homeChannel ?? undefined, separate: capture.separate, resume: composerDrafts.resume,
+    drafts: splitRecoveries.main, home: homeChannel ?? undefined, separate: capture.separate, resume: composerDrafts.resume,
+    resumeInThread: resumeReplyInThread,
     move: (draft: Draft, channel: Channel) => composerDrafts.pick(channel, { draft, threadId: null }, defaultCapture),
-    discard(draft: Draft) {
-      if (draft.transferId) void editTransfer(draft.transferId, 'discard');
-      else draft.discard();
-    }
+    discard: discardDraft
   });
+  const replyRecovery = $derived(activeReplyParent && splitRecoveries.thread.length ? {
+    drafts: splitRecoveries.thread, separate: activeReplyPick?.separate,
+    resume: (draft?: Draft) => draft && activeReplyParent ? composerDrafts.resumeReply(draft, activeReplyParent, activeReplyThreadId) : composerDrafts.clearReplyPick(),
+    move: (draft: Draft, channel: Channel) => composerDrafts.pick(channel, { draft, threadId: null }, defaultCapture),
+    discard: discardDraft
+  } : undefined);
 
   const shelf = $derived(new ShelfStore(activeLibraryId, shelfEvents));
   provideShelfMembership(() => $shelf.entries);
@@ -1219,6 +1232,7 @@
   function resetRecovery() {
     readingPositions.clear(); noteEditor.clear();
     hotkeySync.reset();
+    rulesSync.reset();
     cancelPendingSaves();
     libraryRestore = undefined;
     pendingMoves = [];
@@ -1466,6 +1480,7 @@
     inspectedTarget = null;
     activeReplyParent = null;
     activeReplyThreadId = null;
+    composerDrafts.clearReplyPick();
     aroundAnchor = null;
   }
 
@@ -2708,37 +2723,6 @@
     return entries;
   }
 
-  function rewriteRuleChannels(rule: RoutingRule, renamed: Map<string, string>): RoutingRule {
-    let next = rule;
-    if (rule.action_channel_slug) {
-      const mapped = renamed.get(rule.action_channel_slug) ?? renamed.get(rule.action_channel_slug.toLowerCase());
-      if (mapped && mapped !== rule.action_channel_slug) next = { ...next, action_channel_slug: mapped };
-    }
-    if (rule.match_channel) {
-      let changed = false;
-      const seen = new Set<string>();
-      const out: string[] = [];
-      for (const raw of rule.match_channel.split(',')) {
-        const trimmed = raw.trim();
-        if (!trimmed) continue;
-        const prefix = trimmed.startsWith('#') ? '#' : '';
-        const slug = prefix ? trimmed.slice(1) : trimmed;
-        const mapped = renamed.get(slug) ?? renamed.get(slug.toLowerCase());
-        const resolved = mapped ?? slug;
-        if (mapped && mapped !== slug) changed = true;
-        const key = resolved.toLowerCase();
-        if (seen.has(key)) {
-          changed = true;
-          continue;
-        }
-        seen.add(key);
-        out.push(prefix + resolved);
-      }
-      if (changed) next = { ...next, match_channel: out.join(',') };
-    }
-    return next;
-  }
-
   function replaceChannels(
     next: Channel[],
     opts?: { invalidSlugs?: Iterable<string>; syncCaches?: boolean; bootstrap?: boolean }
@@ -2774,8 +2758,7 @@
     });
     if (mappedViews.some((v, i) => v !== savedViews[i])) replaceSavedViews(mappedViews);
 
-    const mappedRules = routingRules.map((rule) => rewriteRuleChannels(rule, index.renamed));
-    if (mappedRules.some((r, i) => r !== routingRules[i])) routingRules = mappedRules;
+    rulesSync.remapChannels(index.renamed);
 
     const remapScope = (scope: string | null) =>
       scope ? index.renamed.get(scope) ?? index.renamed.get(scope.toLowerCase()) ?? scope : scope;
@@ -3496,7 +3479,7 @@
     try {
       // Only live changes supersede a pending snapshot. The offline cache can arrive first.
       const viewsAtStart = viewRevision;
-      const rulesAtStart = routingRules;
+      const rulesRead = rulesSync.beginRead();
       const keysAtStart = hotkeySync.revision;
       const boot = retryDelays?.length
         ? await retryTransient(() => fetchBootstrap(signal), {
@@ -3522,7 +3505,7 @@
       channelsReady = true;
       if (initial && activeLibraryId) void shelf.syncChannels(currentChannels).catch(() => {});
       if (viewRevision === viewsAtStart) replaceSavedViews(boot.saved_views ?? boot.views ?? []);
-      if (initial || routingRules === rulesAtStart) routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
+      rulesSync.applyRead(rulesRead, boot.routing_rules ?? boot.rules, { force: initial });
       if (!serverInfo) latestSeq = Math.max(latestSeq, boot.latest_seq);
       serverInfo = boot.server_info;
       pluginActions = boot.plugin_actions ?? [];
@@ -3863,6 +3846,7 @@
         archiveCount = page.archive_count;
       } else scheduleFeedCount();
       items = next;
+      composerDrafts.observeLiveItems(next);
       if (!hasNewer && offlineDrops.length) syncOptimisticQueuedItems(offlineDrops);
       await tick();
       if (!request.signal.aborted && viewport === feedViewportEl) position?.restore();
@@ -4013,6 +3997,7 @@
       // A response started before a live edit or deletion must not replace it.
       for (const [id, change] of changes) next = applyFeedChange(next, id, change);
       items = next;
+      composerDrafts.observeLiveItems(next);
       if (nav.kind === 'channel' && !nav.threadId && !serverType && !dateParams && !page.has_newer) liveChannelId = activeChannel?.id;
       if (changes.size) scheduleFeedCount();
       if (!changes.size && !page.has_newer && recentFeeds.get(key) === recent) {
@@ -4929,6 +4914,7 @@
     it = currentChannels.item(it);
     trashSync.observeItem(it);
     itemWrites.observe(it);
+    composerDrafts.observeLiveItems([it]);
     if (activeReplyParent?.id === it.id) activeReplyParent = it;
     reconcileSource(it.id, it);
     invalidateFeeds(it);
@@ -5444,11 +5430,7 @@
     }
 
     if (ev.type === 'rules.updated') {
-      if (Array.isArray(ev.payload)) {
-        routingRules = dedupeById(ev.payload as RoutingRule[]);
-      } else {
-        refreshBootstrap();
-      }
+      if (!rulesSync.observeEvent(ev) && !Array.isArray(ev.payload)) refreshBootstrap();
       return;
     }
 
@@ -5627,6 +5609,7 @@
   async function openReplyThread(item: Item, target?: Item) {
     const reqSeq = ++repliesRequestSeq;
     closeDrawers();
+    composerDrafts.observeLiveItems([item]);
     activeReplyParent = item;
     void tick().then(() => {
       if (reqSeq === repliesRequestSeq) threadDrawerRef?.focus();
@@ -5669,6 +5652,13 @@
         loadingReplies = false;
       }
     }
+  }
+
+  function resumeReplyInThread(draft: Draft, parent: Item) {
+    const same = activeReplyParent?.id === parent.id;
+    if (!same) void openReplyThread(parent);
+    composerDrafts.resumeReply(draft, parent, same ? activeReplyThreadId : (parent.reply_thread_id ?? null));
+    void tick().then(() => threadDrawerRef?.focus());
   }
 
   async function handleSendReply(posts: CapturePost[]) {
@@ -6388,7 +6378,7 @@
           tags = offline.tags;
           if (!viewRevision) savedViews = offline.saved_views ?? offline.views ?? [];
         }
-        routingRules = offline.routing_rules ?? offline.rules ?? [];
+        rulesSync.applyOfflineCache(offline.routing_rules ?? offline.rules);
         serverInfo = offline.server_info;
         if (offline.status) statusInfo = offline.status;
         themeController.reconcileBootstrap({
@@ -7659,6 +7649,7 @@
         threadId={activeReplyThreadId}
         {selectedPosts}
         draft={replyDraft}
+        recovery={replyRecovery}
         onOpenArena={openArena}
         replies={threadReplies}
         loading={loadingReplies}
@@ -7677,6 +7668,7 @@
         onRetryMedia={handleRetryItemMedia}
         onClose={() => {
           activeReplyParent = null;
+          composerDrafts.clearReplyPick();
           loadingReplies = false;
           repliesError = null;
         }}
@@ -7884,7 +7876,7 @@
       onRefreshStatus={refreshStatus} onMigrationChange={(next) => (storageMigration = next)}
       onHandoffChange={(next) => (liveHandoff = next)} onSwitchToHub={handleSwitchToHub}
       onLibraryRestored={handleLibraryRestored} onOpenAddDevice={() => { refreshStatus(true); addDeviceOpen = true; }}
-      onToast={(msg) => showToast(msg)} onUpdateHotkeys={handleUpdateHotkeys} onRulesChanged={(r) => (routingRules = r)}
+      onToast={(msg) => showToast(msg)} onUpdateHotkeys={handleUpdateHotkeys} {rulesSync}
       onOpenSetup={() => { refreshStatus(true); autoOpenedOnboarding = false; onboardingInitialMode = null; onboardingOpen = true; }}
     />
 

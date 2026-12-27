@@ -5,6 +5,7 @@
   import { createFeedScroll } from '../lib/feedScroll';
   import { itemInViewport } from '../lib/saveFeedback';
   import type { Draft } from '../lib/drafts';
+  import type { DraftRecovery } from '../lib/composerDrafts';
   import type { SavePosts } from '../lib/stagedFiles';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import type { Piece } from '../lib/pieces';
@@ -18,6 +19,7 @@
     parentItem,
     threadId,
     draft,
+    recovery,
     replies,
     onOlder,
     onNewer,
@@ -64,6 +66,7 @@
     parentItem: Item | null;
     threadId?: string | null;
     draft: Draft | null;
+    recovery?: DraftRecovery;
     replies: Item[];
     onOlder?: () => void;
     onNewer?: () => void;
@@ -300,6 +303,7 @@
     <Composer
       bind:this={composerRef}
       {draft}
+      {recovery}
       reply
       replyChannel={{ id: parentItem.channel_id, slug: parentItem.channel_slug ?? '' }}
       {sending}

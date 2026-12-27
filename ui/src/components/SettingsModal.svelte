@@ -93,6 +93,7 @@
   import ThemePreview from './ThemePreview.svelte';
   import type { UpdateController } from '../lib/updates';
   import { summarizeMediaTools } from '../lib/downloads';
+  import type { RulesSync } from '../lib/rulesSync';
 
   export type SettingsTab =
     | 'general'
@@ -169,7 +170,7 @@
     onOpenAddDevice,
     onToast,
     onUpdateHotkeys,
-    onRulesChanged,
+    rulesSync,
     onOpenSetup
   }: {
     open: boolean;
@@ -242,7 +243,7 @@
     onOpenAddDevice?: () => void;
     onToast?: (msg: string) => void;
     onUpdateHotkeys: (next: HotkeyMap) => void;
-    onRulesChanged: (rules: RoutingRule[]) => void;
+    rulesSync: RulesSync;
     onOpenSetup: () => void;
   } = $props();
 
@@ -466,12 +467,12 @@
         .then((t) => (tokens = t))
         .catch(() => {});
       let current = true;
-      const initialRules = untrack(() => routingRules);
+      const rulesRead = rulesSync.beginRead();
       ruleActionError = '';
       listRoutingRules().then(list => {
-        if (current && initialRules === routingRules) onRulesChanged(list);
+        if (current) rulesSync.applyRead(rulesRead, list);
       }).catch(() => {
-        if (current && initialRules === routingRules) ruleActionError = 'Could not refresh rules. Reopen Settings to try again.';
+        if (current && rulesSync.isReadCurrent(rulesRead)) ruleActionError = 'Could not refresh rules. Reopen Settings to try again.';
       });
 
       if (inTauri) {
@@ -934,7 +935,7 @@
     ]);
     creatingRule = true;
     try {
-      const created = await createRoutingRule({
+      await rulesSync.create(() => createRoutingRule({
         name: ruleName.trim() || 'Auto-route rule',
         enabled: true,
         match_channel: ruleMatchChannel || undefined,
@@ -944,8 +945,7 @@
         match_contains: ruleMatchContains.trim() || undefined,
         action_channel_slug: ruleActionChannel || undefined,
         action_add_tags: addTags
-      });
-      if (!rules.some(rule => rule.id === created.id)) onRulesChanged([...rules, created]);
+      }));
       if (!unchanged()) return;
       ruleName = '';
       ruleMatchChannel = '';
@@ -968,11 +968,10 @@
     ruleActionError = '';
     try {
       if (remove) {
-        await deleteRoutingRule(rule.id);
-        onRulesChanged(rules.filter(row => row.id !== rule.id));
+        await rulesSync.remove(rule.id, () => deleteRoutingRule(rule.id));
       } else {
-        const updated = await updateRoutingRule(rule.id, { enabled: !rule.enabled });
-        onRulesChanged(rules.map(row => row.id === rule.id ? updated : row));
+        const nextEnabled = !rule.enabled;
+        await rulesSync.update(rule.id, { enabled: nextEnabled }, () => updateRoutingRule(rule.id, { enabled: nextEnabled }));
       }
     } catch {
       ruleActionError = remove

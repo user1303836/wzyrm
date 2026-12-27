@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { get } from 'svelte/store';
 import { channelIndex } from '../src/lib/channels.ts';
-import { createComposerDrafts } from '../src/lib/composerDrafts.ts';
+import { createComposerDrafts, partitionRecoveries } from '../src/lib/composerDrafts.ts';
 import { createDrafts } from '../src/lib/drafts.ts';
 import { createNavHistory, workspaceState } from '../src/lib/navHistory.ts';
 
@@ -405,4 +405,123 @@ test('moving the newest of 32 persisted drafts does not evict the oldest to make
   assert.equal(stored().has(key(plums)), false);
   assert.equal(stored().get(key(general)), 'plums');
   for (const ch of live) assert.equal(stored().get(key(ch)), ch.name);
+});
+
+test('#41: restoring a deleted parent post reconciles its recovered reply back into an empty reply drawer without touching main draft', async () => {
+  const ws = workspace();
+  const mainDraft = ws.capture().draft;
+  mainDraft.set(value('Main draft'));
+  const parent = { id: 'post-41', channel_id: general.id, channel_slug: 'general', body: 'Parent post', reply_thread_id: 'thr-41' };
+  const reply = ws.reply('home', parent, parent.reply_thread_id);
+  const staged = file('plans');
+  reply.set(value('Reply plans', [staged]));
+  await reply.flush();
+
+  ws.removedItems(new Set([parent.id]));
+  assert.deepEqual(ws.drafts(), [reply]);
+  assert.equal(get(ws.recoveries)[0].restoredParent, undefined);
+  assert.equal(mainDraft.value.body, 'Main draft');
+
+  ws.observeLiveItems([parent]);
+  assert.equal(get(ws.recoveries)[0].restoredParent?.id, parent.id);
+
+  assert.equal(ws.resumeReply(reply, parent, parent.reply_thread_id), true);
+  assert.deepEqual(ws.drafts(), []);
+  assert.equal(get(ws.pickedReply), undefined);
+  assert.equal(mainDraft.value.body, 'Main draft');
+  const restored = ws.reply('home', parent, parent.reply_thread_id);
+  assert.equal(restored.value.body, 'Reply plans');
+  assert.equal(restored.value.files[0], staged);
+  assert.equal(stored().get('thread:' + parent.reply_thread_id), 'Reply plans');
+  assert.equal(stored().has('orphan:thread:' + parent.reply_thread_id), false);
+});
+
+test('#41: resuming a recovered reply into an occupied reply drawer preserves both the main draft and the independent reply draft', async () => {
+  const ws = workspace();
+  const mainDraft = ws.capture().draft;
+  mainDraft.set(value('Main draft'));
+  const parent = { id: 'post-41b', channel_id: general.id, channel_slug: 'general', body: 'Parent post', reply_thread_id: null };
+  const recovered = ws.reply('home', parent, null);
+  const staged = file('plans');
+  recovered.set(value('Reply plans', [staged]));
+  await recovered.flush();
+
+  ws.removedItems(new Set([parent.id]));
+  ws.observeLiveItems([parent]);
+
+  // User opens the restored reply drawer and types a newer independent reply draft first
+  const independent = ws.reply('home', parent, null);
+  const otherFile = file('other');
+  independent.set(value('Independent reply', [otherFile]));
+  await independent.flush();
+
+  // Resuming recovered reply keeps it separate without overwriting independent or mainDraft
+  assert.equal(ws.resumeReply(recovered, parent, null), true);
+  const picked = get(ws.pickedReply);
+  assert.ok(picked);
+  assert.equal(picked.parentId, parent.id);
+  assert.equal(picked.draft, recovered);
+  assert.equal(picked.separate, true);
+  assert.equal(independent.value.body, 'Independent reply');
+  assert.equal(independent.value.files[0], otherFile);
+  assert.equal(mainDraft.value.body, 'Main draft');
+
+  // Submitting recovered reply clears pickedReply & recoveries while preserving independent and mainDraft
+  assert.equal(await picked.draft.submit(async posts => {
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].body, 'Reply plans');
+    assert.equal(posts[0].files[0], staged);
+    return 1;
+  }), true);
+  assert.equal(get(ws.pickedReply), undefined);
+  assert.deepEqual(ws.drafts(), []);
+  assert.equal(independent.value.body, 'Independent reply');
+  assert.equal(independent.value.files[0], otherFile);
+  assert.equal(mainDraft.value.body, 'Main draft');
+});
+
+test('#41: recovered reply reconciles across reload, re-deletion clears availability, and permanent thread deletion stays unavailable', async () => {
+  const open = createDrafts();
+  for (const [id, body] of [
+    ['orphan:reply:parent-no-thread', 'Provisional reply'],
+    ['orphan:thread:thr-existing', 'Existing thread reply']
+  ]) {
+    const d = open('home', id);
+    d.set(value(body));
+    await d.flush();
+  }
+  const ws = workspace();
+  assert.equal(get(ws.recoveries).length, 2);
+
+  const p1 = { id: 'parent-no-thread', channel_id: general.id, channel_slug: 'general', reply_thread_id: null };
+  const p2 = { id: 'parent-with-thread', channel_id: general.id, channel_slug: 'general', reply_thread_id: 'thr-existing' };
+  ws.observeLiveItems([p1, p2]);
+  assert.deepEqual(
+    get(ws.recoveries).map(r => r.restoredParent?.id).sort(),
+    ['parent-no-thread', 'parent-with-thread']
+  );
+
+  // Re-deleting p1 clears its restoredParent and reverts to unavailable fallback
+  ws.removedItems(new Set([p1.id]));
+  assert.equal(get(ws.recoveries).find(r => r.draft.value.body === 'Provisional reply')?.restoredParent, undefined);
+  assert.equal(get(ws.recoveries).find(r => r.draft.value.body === 'Existing thread reply')?.restoredParent?.id, p2.id);
+
+  // Deleting a reply thread directly (while parent remains alive with reply_thread_id: null) must NOT reconcile to parent
+  const liveParent = { id: 'live-parent', channel_id: general.id, channel_slug: 'general', reply_thread_id: 'thr-deleted' };
+  const reply = ws.reply('home', liveParent, 'thr-deleted');
+  reply.set(value('Lost thread reply'));
+  await reply.flush();
+  ws.removedThread('thr-deleted', ws.capture());
+  ws.observeLiveItems([{ ...liveParent, reply_thread_id: null }]);
+  assert.equal(get(ws.recoveries).find(r => r.draft === reply)?.restoredParent, undefined);
+
+  // Partitioning puts a matching restored reply into thread recovery and avoids duplicating it in main
+  const mainDraft = ws.capture().draft;
+  const rows = get(ws.recoveries);
+  const whenOpen = partitionRecoveries(rows, p2.id, mainDraft);
+  assert.deepEqual(whenOpen.thread.map(r => r.restoredParent?.id), [p2.id]);
+  assert.equal(whenOpen.main.some(r => r.restoredParent?.id === p2.id), false);
+  const whenClosed = partitionRecoveries(rows, undefined, mainDraft);
+  assert.equal(whenClosed.thread.length, 0);
+  assert.equal(whenClosed.main.length, rows.length);
 });

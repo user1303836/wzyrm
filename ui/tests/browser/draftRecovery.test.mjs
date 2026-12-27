@@ -433,3 +433,131 @@ test('a picked target with a prior draft releases the original editor when set a
   assert.equal(await button(recovery(a), 'Resume').count(), 2);
   assert.deepEqual(await posts(b, 'general'), []);
 });
+
+test('#41: restoring a deleted parent post lets the unsent reply resume in the reply drawer and preserves main and independent reply drafts', async t => {
+  const [a, b] = await windows(t);
+  const postTo = async data => (await b.request.post('/api/v1/channels/general/items', { data })).json();
+  const parent = await postTo({ body: 'Parent post' });
+  const thread = await makeThread(b, parent);
+  await postTo({ body: 'Existing reply', thread_id: thread.id });
+
+  // Window A has an independent draft in the main composer
+  await stage(composer(a), 'main');
+
+  // Window A opens parent post's reply drawer and stages plans.txt + Draft plans
+  const cardA = a.locator(`main article[data-item-id="${parent.id}"]`);
+  await cardA.getByRole('button', { name: /1 repl/i }).click();
+  const drawerA = a.locator('[data-wzyrm-part="thread-drawer"]');
+  const drawerComposer = drawerA.locator('[data-wzyrm-part="composer"]');
+  await stage(drawerComposer, 'plans');
+
+  // Window B deletes the parent post -> A closes drawer, preserves main draft, lists Unsent reply
+  const cardB = b.locator(`main article[data-item-id="${parent.id}"]`);
+  await cardB.hover();
+  await cardB.getByRole('button', { name: 'More', exact: true }).click();
+  await b.getByRole('menuitem', { name: 'Delete entire post', exact: true }).click();
+  await drawerA.waitFor({ state: 'detached' });
+  await expectDraft(a, 'main');
+  await recovery(a).getByText('plans.txt').waitFor();
+
+  // While still deleted, clicking Resume keeps the unavailable fallback; Set aside returns to main draft
+  await button(recovery(a), 'Resume').click();
+  await recovery(a).getByText('That thread is unavailable. Choose a channel to save your draft.').waitFor();
+  await button(recovery(a), 'Set aside').click();
+  await expectDraft(a, 'main');
+
+  // Window B restores the parent post from Recently Deleted
+  await b.getByRole('button', { name: /Recently Deleted/ }).first().click();
+  const trashB = b.getByRole('dialog', { name: 'Recently Deleted' });
+  await trashB.getByRole('listitem').filter({ hasText: 'Parent post' }).getByRole('button', { name: 'Restore', exact: true }).click();
+  await cardA.waitFor();
+
+  // Main recovery bar immediately updates from unavailable to Resume in thread
+  await button(recovery(a), 'Resume in thread').waitFor();
+
+  // Window A opens the restored post's replies and types a newer independent reply draft first
+  await cardA.getByRole('button', { name: /1 repl/i }).click();
+  await drawerA.waitFor();
+  await stage(drawerComposer, 'newer');
+
+  // Recovered reply appears in the restored reply drawer (not duplicated in main composer)
+  const drawerRecovery = drawerComposer.getByRole('region', { name: 'Unsent drafts' });
+  await drawerRecovery.getByText('plans.txt').waitFor();
+  assert.equal(await recovery(a).count(), 0);
+
+  // Clicking Resume loads Draft plans + plans.txt into the reply drawer as a separate draft (preserving newer & main)
+  await button(drawerRecovery, 'Resume').click();
+  await drawerRecovery.getByText('Your reply draft is separate.').waitFor();
+  assert.equal(await drawerComposer.locator('textarea').inputValue(), 'Draft plans');
+  assert.deepEqual(
+    await drawerComposer.locator('[data-staged-file]').evaluateAll(nodes => nodes.map(n => n.dataset.stagedFile)),
+    ['plans.txt']
+  );
+  assert.equal(await a.getByText(/That thread is unavailable/).count(), 0);
+  await expectDraft(a, 'main');
+
+  // Submitting posts directly to the original thread, preserving BOTH independent reply draft and main draft
+  const replied = a.waitForResponse(r => r.request().method() === 'POST' && /\/channels\/[^/]+\/items$/.test(r.url()));
+  await drawerComposer.locator('textarea').press('Enter');
+  const replyRes = await replied;
+  assert.equal(replyRes.status(), 201);
+  const postedReply = await replyRes.json();
+  assert.equal(postedReply.thread_id, thread.id);
+  assert.equal(postedReply.body, 'Draft plans');
+  assert.equal(postedReply.attachments.length, 1);
+  assert.equal(postedReply.attachments[0].filename, 'plans.txt');
+  assert.equal(await (await a.request.get(postedReply.attachments[0].content_url)).text(), 'contents of plans');
+
+  // Independent reply draft in drawer and main draft in main composer are both preserved
+  await drawerRecovery.waitFor({ state: 'detached' });
+  assert.equal(await recovery(a).count(), 0);
+  assert.equal(await drawerComposer.locator('textarea').inputValue(), 'Draft newer');
+  assert.deepEqual(
+    await drawerComposer.locator('[data-staged-file]').evaluateAll(nodes => nodes.map(n => n.dataset.stagedFile)),
+    ['newer.txt']
+  );
+  await expectDraft(a, 'main');
+});
+
+test('#41: restoring a parent post with an empty reply drawer rebinds recovered reply directly via Resume in thread', async t => {
+  const [a, b] = await windows(t);
+  const postTo = async data => (await b.request.post('/api/v1/channels/general/items', { data })).json();
+  const parent = await postTo({ body: 'Provisional parent' });
+
+  await stage(composer(a), 'main');
+  const cardA = a.locator(`main article[data-item-id="${parent.id}"]`);
+  await cardA.hover();
+  await cardA.getByRole('button', { name: 'More', exact: true }).click();
+  await a.getByRole('menuitem', { name: 'Reply', exact: true }).click();
+  const drawerA = a.locator('[data-wzyrm-part="thread-drawer"]');
+  const drawerComposer = drawerA.locator('[data-wzyrm-part="composer"]');
+  await stage(drawerComposer, 'plans');
+
+  // Delete and restore parent from Window B
+  assert.ok((await b.request.delete('/api/v1/items/' + parent.id)).ok());
+  await drawerA.waitFor({ state: 'detached' });
+  await recovery(a).getByText('plans.txt').waitFor();
+  assert.ok((await b.request.post('/api/v1/items/' + parent.id + '/restore')).ok());
+  await cardA.waitFor();
+
+  // Clicking Resume in thread from main composer opens parent's reply drawer with Draft plans + plans.txt directly
+  await button(recovery(a), 'Resume in thread').click();
+  await drawerA.waitFor();
+  await recovery(a).waitFor({ state: 'detached' });
+  assert.equal(await drawerComposer.locator('textarea').inputValue(), 'Draft plans');
+  assert.deepEqual(
+    await drawerComposer.locator('[data-staged-file]').evaluateAll(nodes => nodes.map(n => n.dataset.stagedFile)),
+    ['plans.txt']
+  );
+  await expectDraft(a, 'main');
+
+  // Submit directly to parent's thread
+  const replied = a.waitForResponse(r => r.request().method() === 'POST' && /\/channels\/[^/]+\/items$/.test(r.url()));
+  await drawerComposer.locator('textarea').press('Enter');
+  const postedReply = await (await replied).json();
+  assert.ok(postedReply.thread_id, 'reply should create and post into a reply thread');
+  assert.equal(postedReply.body, 'Draft plans');
+  assert.equal(postedReply.attachments[0].filename, 'plans.txt');
+  await expectDraft(a, 'main');
+  assert.deepEqual((await posts(b, 'general')).map(i => i.body), ['Provisional parent']);
+});
