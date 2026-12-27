@@ -8,9 +8,9 @@ set -eu
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 unset CDPATH
 
-release=0.4.36
-arm_sha=4c236aacd5cadcd6208ac7d0ff8751cf791820f1d210e9922b2ee5f84f084827
-intel_sha=53499ec0a62d69fe3a31f13670a9286af613f39d840d9e81fa32846d77f83cf0
+release=0.4.37
+arm_sha=048eb56643c5a24eff1e8b70b09b727b4550b202d50de248850c34bb1632d2ba
+intel_sha=fabbe81afe470516645a5d54797513ac47726b9b83fcc87d472fd4ffeb0f701b
 system_apps=/Applications
 
 fail() {
