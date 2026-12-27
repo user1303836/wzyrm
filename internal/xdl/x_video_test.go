@@ -296,19 +296,29 @@ func TestYtdlpSizeCapStepDownOnlyOnRetry(t *testing.T) {
 	})
 
 	t.Run("Instagram skips redundant 1080 and steps directly to 720", func(t *testing.T) {
-		w, database, _, _ := newTestWorkerEnv(t)
+		w := fixtureWorker(t, func(rw http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/reel/C8xYz12345/" {
+				t.Errorf("unexpected direct download %s", r.URL.Path)
+			}
+			serveBytes(rw, "application/json", `{"media_type":2,"video_url":"https://cdn.example/reel.mp4"}`)
+		})
+		database := w.db
 		setTestFFmpegState(t, w, true)
 		w.ytdlpPath = "/mock/yt-dlp"
 		w.maxDownloadBytes = 10 * 1024 * 1024
 
 		var sortArgs []string
 		w.execCmd = func(ctx context.Context, ytdlpPath string, args []string, outDir string, maxBytes int64) error {
+			items, _ := flagValue(args, "--playlist-items")
+			if _, ok := flagValue(args, "--proxy"); !ok || items != "1" || !slices.Contains(args, "--yes-playlist") {
+				t.Error("Instagram lost its proxy or playlist selection during step-down")
+			}
 			s, _ := flagValue(args, "-S")
 			sortArgs = append(sortArgs, s)
 			if len(sortArgs) == 1 {
 				return errDownloadLimit
 			}
-			return os.WriteFile(filepath.Join(outDir, "reel_1.mp4"), []byte("ig-720p"), 0o644)
+			return os.WriteFile(filepath.Join(outDir, "reel_1.mp4"), []byte(sampleMP4+"ig-720p"), 0o644)
 		}
 
 		ch, _ := database.GetChannel(ctx, "general")

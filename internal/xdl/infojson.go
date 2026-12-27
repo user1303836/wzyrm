@@ -13,13 +13,15 @@ import (
 )
 
 type ytdlpInfoJSON struct {
-	Title       string `json:"title"`
-	FullTitle   string `json:"fulltitle"`
-	Description string `json:"description"`
-	Uploader    string `json:"uploader"`
-	UploaderID  string `json:"uploader_id"`
-	Channel     string `json:"channel"`
-	WebpageURL  string `json:"webpage_url"`
+	Title         string `json:"title"`
+	FullTitle     string `json:"fulltitle"`
+	Description   string `json:"description"`
+	Uploader      string `json:"uploader"`
+	UploaderID    string `json:"uploader_id"`
+	Channel       string `json:"channel"`
+	WebpageURL    string `json:"webpage_url"`
+	PlaylistCount int    `json:"playlist_count"`
+	Entries       int    `json:"n_entries"`
 }
 
 func readYtdlpInfoJSON(tmpDir string, names []string) *ytdlpInfoJSON {

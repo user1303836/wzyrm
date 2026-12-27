@@ -35,7 +35,7 @@ type PlatformSpec struct {
 var SupportedPlatforms = []PlatformSpec{
 	{ID: "x", Label: "X / Twitter", NeedsYtdlp: false, HasFallback: true},
 	{ID: "youtube", Label: "YouTube", NeedsYtdlp: true, HasFallback: false},
-	{ID: "instagram", Label: "Instagram", NeedsYtdlp: true, HasFallback: true},
+	{ID: "instagram", Label: "Instagram", HasFallback: true},
 	{ID: "tiktok", Label: "TikTok", NeedsYtdlp: true, HasFallback: false},
 	{ID: "soundcloud", Label: "SoundCloud", NeedsYtdlp: true, HasFallback: false, AudioOnly: true},
 	{ID: "bandcamp", Label: "Bandcamp", NeedsYtdlp: true, HasFallback: false, AudioOnly: true},
@@ -262,11 +262,8 @@ func ParseMediaURL(raw string) (MediaLink, bool) {
 			return MediaLink{Platform: "youtube", Key: "youtube:" + id, ItemID: id, OriginalURL: raw, CanonicalURL: "https://www.youtube.com/watch?v=" + id}, true
 		}
 
-	case cleanHost == "instagram.com":
-		if len(segs) >= 2 && (segs[0] == "p" || segs[0] == "reel" || segs[0] == "reels" || segs[0] == "tv") {
-			id := segs[1]
-			return MediaLink{Platform: "instagram", Key: "instagram:" + id, ItemID: id, OriginalURL: raw, CanonicalURL: fmt.Sprintf("https://www.instagram.com/%s/%s/", segs[0], id)}, true
-		}
+	case cleanHost == "instagram.com" || cleanHost == "instagr.am" || cleanHost == "ddinstagram.com":
+		return parseInstagramURL(raw, u)
 
 	case cleanHost == "tiktok.com" || cleanHost == "vm.tiktok.com" || cleanHost == "vt.tiktok.com":
 		if (cleanHost == "vm.tiktok.com" || cleanHost == "vt.tiktok.com") && len(segs) >= 1 {

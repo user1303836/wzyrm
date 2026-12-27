@@ -403,7 +403,7 @@ func (w *Worker) needsToolsUpfront(link MediaLink, spec PlatformSpec, ytdlpBin s
 	if link.Platform == "arena" {
 		return false
 	}
-	if ytdlpBin == "" && ((spec.NeedsYtdlp && !spec.HasFallback) || link.Platform == "instagram") {
+	if ytdlpBin == "" && spec.NeedsYtdlp && !spec.HasFallback {
 		return true
 	}
 	if link.Platform == "bilibili" && w.media != nil && !w.media.HasFFmpeg() {
@@ -619,6 +619,9 @@ func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.
 	case "arena":
 		return w.archiveArena(ctx, item, link, existingHashes, maxBytes)
 
+	case "instagram":
+		return w.archiveInstagram(ctx, ytdlpBin, item, link, existingHashes, maxBytes, lazyEnsure)
+
 	case "x":
 		ref := TweetRef{User: link.User, TweetID: link.ItemID, OriginalURL: link.OriginalURL, CanonicalURL: link.CanonicalURL}
 		var tweet *fxTweet
@@ -711,11 +714,6 @@ func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.
 		case "pinterest":
 			prefix, user = "pin", "pin"
 			files = w.fetchPinterestPhotos(ctx, link)
-		case "instagram":
-			prefix, user = "ig", "ig"
-			if imgURL := w.fetchOGImage(ctx, link.CanonicalURL); imgURL != "" {
-				files = []fxMediaItem{{Type: "photo", URL: imgURL}}
-			}
 		case "reddit":
 			if httpErr != nil && httpErr.status == http.StatusForbidden {
 				if imgURL := w.fetchOGImage(ctx, link.CanonicalURL); imgURL != "" {
@@ -964,8 +962,12 @@ func (w *Worker) buildYtdlpArgsWithMaxRes(link MediaLink, outDir string, maxByte
 		maxMB = 1
 	}
 
+	playlist := "--no-playlist"
+	if link.Platform == "instagram" {
+		playlist = "--yes-playlist"
+	}
 	args := []string{
-		"--no-playlist",
+		playlist,
 		"--no-warnings",
 		"--no-progress",
 		"--write-info-json",
@@ -1507,9 +1509,12 @@ func isYtdlpSizeLimitError(err error) bool {
 	return strings.Contains(lower, "larger than max-filesize") || strings.Contains(lower, "exceeds max download size")
 }
 
-func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, link MediaLink, outDir string, maxBytes int64) error {
-	args := w.buildYtdlpArgs(link, outDir, maxBytes)
-	err := w.runYtdlpCommand(ctx, ytdlpPath, args, outDir, maxBytes)
+func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, link MediaLink, outDir string, maxBytes int64, extra ...string) error {
+	run := func(maxRes int) error {
+		args := w.buildYtdlpArgsWithMaxRes(link, outDir, maxBytes, maxRes)
+		return w.runYtdlpCommand(ctx, ytdlpPath, append(extra, args...), outDir, maxBytes)
+	}
+	err := run(0)
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
@@ -1519,8 +1524,7 @@ func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, lin
 		if st, upErr := w.runManagedYtdlpUpdate(ctx); upErr == nil && st.Path != "" {
 			ytdlpPath = st.Path
 			cleanDirEntries(outDir)
-			retryArgs := w.buildYtdlpArgs(link, outDir, maxBytes)
-			err = w.runYtdlpCommand(ctx, ytdlpPath, retryArgs, outDir, maxBytes)
+			err = run(0)
 			if err == nil || ctx.Err() != nil {
 				return err
 			}
@@ -1541,8 +1545,7 @@ func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, lin
 				return ctx.Err()
 			}
 			cleanDirEntries(outDir)
-			retryArgs := w.buildYtdlpArgsWithMaxRes(link, outDir, maxBytes, maxRes)
-			err = w.runYtdlpCommand(ctx, ytdlpPath, retryArgs, outDir, maxBytes)
+			err = run(maxRes)
 			if err == nil || ctx.Err() != nil || !isYtdlpSizeLimitError(err) {
 				return err
 			}
@@ -2502,6 +2505,10 @@ func (w *Worker) attachMediaResponse(ctx context.Context, item *model.Item, resp
 		}
 	}
 
+	return w.attachMediaFile(ctx, item, tmpPath, input, existingHashes)
+}
+
+func (w *Worker) attachMediaFile(ctx context.Context, item *model.Item, tmpPath string, input db.CreateAttachmentInput, existingHashes map[string]bool) (*model.Attachment, error) {
 	defer w.store.BeginIngest()()
 	hash, size, mode, err := w.store.Store.PutFromFile(ctx, tmpPath, false)
 	if err != nil {

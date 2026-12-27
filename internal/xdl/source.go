@@ -31,17 +31,32 @@ func (p *sourcePost) add(raw string) {
 	}
 }
 
+func sourceLinkID(item *model.Item, link MediaLink) string {
+	for _, l := range item.Links {
+		if l.URL == link.OriginalURL {
+			return l.ID
+		}
+	}
+	return ""
+}
+
+func savedSourceAssets(item *model.Item, linkID string) map[string]bool {
+	seen := map[string]bool{}
+	for _, file := range item.Attachments {
+		if linkID != "" && file.Metadata["source_link_id"] == linkID {
+			if key, _ := file.Metadata["source_asset"].(string); key != "" {
+				seen[key] = true
+			}
+		}
+	}
+	return seen
+}
+
 func (w *Worker) archiveSource(ctx context.Context, item *model.Item, link MediaLink, p sourcePost, err error, hashes map[string]bool, maxBytes int64) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	var linkID string
-	for _, l := range item.Links {
-		if l.URL == link.OriginalURL {
-			linkID = l.ID
-			break
-		}
-	}
+	linkID := sourceLinkID(item, link)
 	if linkID != "" && (p.Title != "" || p.Text != "") {
 		u, _ := url.Parse(link.CanonicalURL)
 		byline := join(" · ", p.Creator, p.Detail, p.License, p.Incomplete)
@@ -63,14 +78,7 @@ func (w *Worker) archiveSource(ctx context.Context, item *model.Item, link Media
 		err = errors.New("no public file was available")
 	}
 	if err == nil {
-		seen := map[string]bool{}
-		for _, file := range item.Attachments {
-			if id, _ := file.Metadata["source_link_id"].(string); id != "" && id == linkID {
-				if key, _ := file.Metadata["source_asset"].(string); key != "" {
-					seen[key] = true
-				}
-			}
-		}
+		seen := savedSourceAssets(item, linkID)
 		var missing int
 		for i, file := range p.Files {
 			// A retry after a partial album must skip files already archived.
@@ -165,9 +173,15 @@ func (w *Worker) page(ctx context.Context, raw string) (webPage, error) {
 	p := webPage{meta: map[string]string{}}
 	err := w.fetch(ctx, raw, nil, func(r io.Reader) error {
 		var err error
-		p.doc, err = html.Parse(r)
+		p, err = parseWebPage(r)
 		return err
 	})
+	return p, err
+}
+
+func parseWebPage(r io.Reader) (webPage, error) {
+	doc, err := html.Parse(r)
+	p := webPage{doc: doc, meta: map[string]string{}}
 	if err != nil {
 		return p, err
 	}

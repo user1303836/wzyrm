@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -67,6 +68,10 @@ func (w *Worker) request(ctx context.Context, method, raw string, headers http.H
 }
 
 func (w *Worker) doPublic(req *http.Request, headers http.Header) (*http.Response, error) {
+	return w.doPublicWithin(req, headers, w.client.Timeout)
+}
+
+func (w *Worker) doPublicWithin(req *http.Request, headers http.Header, timeout time.Duration) (*http.Response, error) {
 	ctx := req.Context()
 	if checkPublicURL(req.URL) != nil {
 		return nil, errBlockedURL
@@ -76,6 +81,7 @@ func (w *Worker) doPublic(req *http.Request, headers http.Header) (*http.Respons
 		req.Header[k] = values
 	}
 	client := *w.client
+	client.Timeout = timeout
 	client.CheckRedirect = publicRedirect
 	resp, err := client.Do(req)
 	if err != nil {
@@ -87,6 +93,9 @@ func (w *Worker) doPublic(req *http.Request, headers http.Header) (*http.Respons
 		}
 		// Signed URLs may contain secrets. Do not relay them in error messages.
 		return nil, fmt.Errorf("could not reach %s", req.URL.Hostname())
+	}
+	if resp.Request == nil {
+		resp.Request = req
 	}
 	return resp, nil
 }
@@ -154,13 +163,14 @@ type fileHTTPError struct{ status int }
 func (e *fileHTTPError) Error() string { return fmt.Sprintf("file returned HTTP %d", e.status) }
 
 type remoteFile struct {
-	URL          string
-	Filename     string
-	Want         string
-	Shared       bool
-	DriveID      string
-	Alternatives []string
-	Metadata     map[string]any
+	URL           string
+	Filename      string
+	Want          string
+	Shared        bool
+	DriveID       string
+	Alternatives  []string
+	Metadata      map[string]any
+	Width, Height int
 }
 
 func (w *Worker) downloadFile(ctx context.Context, item *model.Item, f remoteFile, hashes map[string]bool, maxBytes int64) (*model.Attachment, error) {
@@ -256,7 +266,11 @@ func (w *Worker) attachFile(ctx context.Context, item *model.Item, f remoteFile,
 	// Keep the sniffed bytes and the rest of the stream in one size budget.
 	stream := *resp
 	stream.Body = io.NopCloser(reader)
-	return w.attachMediaResponse(ctx, item, &stream, db.CreateAttachmentInput{Filename: name, Kind: kind, MimeType: mt, Metadata: f.Metadata}, hashes, maxBytes)
+	input := db.CreateAttachmentInput{Filename: name, Kind: kind, MimeType: mt, Metadata: f.Metadata}
+	if f.Width > 0 && f.Height > 0 {
+		input.Width, input.Height = &f.Width, &f.Height
+	}
+	return w.attachMediaResponse(ctx, item, &stream, input, hashes, maxBytes)
 }
 
 // Only dedicated sharing services may supply archives and text files.
