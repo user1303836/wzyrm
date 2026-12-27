@@ -77,14 +77,122 @@ func TestArchivePages(t *testing.T) {
 		t.Fatalf("oldest-first saved search: %v, total %d, %v", page, n, err)
 	}
 	pin := true
-	for _, i := range []int{10, 2, 150, 36} {
+	basePinnedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for step, i := range []int{10, 2, 150, 36} {
 		if _, _, err := d.UpdateItem(ctx, ids[i], UpdateItemInput{Pinned: &pin}, "me"); err != nil {
+			t.Fatal(err)
+		}
+		// Assign explicit distinct pinned_at timestamps so coarse OS clocks
+		// (e.g. Windows) do not collapse consecutive writes into equal timestamps.
+		stamp := formatSortableTime(basePinnedAt.Add(time.Duration(step) * time.Second))
+		if _, err := d.sql.ExecContext(ctx, `UPDATE items SET pinned_at = ? WHERE id = ?`, stamp, ids[i]); err != nil {
 			t.Fatal(err)
 		}
 	}
 	p, err := d.ListItemsPage(ctx, ListItemsFilter{Lens: "pinned", BeforeID: ids[150], Limit: 2})
 	if err != nil || len(p.Items) != 2 || p.Items[0].ID != ids[2] || p.Items[1].ID != ids[10] || p.HasOlder || !p.HasNewer {
 		t.Fatal(p, err)
+	}
+}
+
+func TestArchivePagesPinnedEqualTimestampTieBreak(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for i := range 5 {
+		item, _, err := d.CreateItem(ctx, CreateItemInput{
+			ChannelID: ch.ID,
+			Body:      fmt.Sprintf("pinned tiebreak %d", i),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, item.ID)
+	}
+	if !slices.IsSorted(ids) {
+		t.Fatalf("expected monotonic item IDs, got %v", ids)
+	}
+
+	// Pin in non-ID order, then give items 1..4 the exact same pinned_at and item 0
+	// a strictly newer pinned_at. Pinned archive order is pinned_at DESC, id DESC:
+	// [ids[0], ids[4], ids[3], ids[2], ids[1]].
+	pin := true
+	for _, idx := range []int{2, 4, 1, 3, 0} {
+		if _, _, err := d.UpdateItem(ctx, ids[idx], UpdateItemInput{Pinned: &pin}, "me"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tiedStamp := formatSortableTime(time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC))
+	newerStamp := formatSortableTime(time.Date(2026, 1, 2, 12, 0, 1, 0, time.UTC))
+	for _, idx := range []int{1, 2, 3, 4} {
+		if _, err := d.sql.ExecContext(ctx, `UPDATE items SET pinned_at = ? WHERE id = ?`, tiedStamp, ids[idx]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.sql.ExecContext(ctx, `UPDATE items SET pinned_at = ? WHERE id = ?`, newerStamp, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name         string
+		filter       ListItemsFilter
+		want         []string
+		older, newer bool
+	}{
+		{
+			name:   "first_page",
+			filter: ListItemsFilter{Lens: "pinned", Limit: 2},
+			want:   []string{ids[0], ids[4]},
+			older:  true,
+			newer:  false,
+		},
+		{
+			name:   "before_tied_id",
+			filter: ListItemsFilter{Lens: "pinned", BeforeID: ids[4], Limit: 2},
+			want:   []string{ids[3], ids[2]},
+			older:  true,
+			newer:  true,
+		},
+		{
+			name:   "before_tied_tail",
+			filter: ListItemsFilter{Lens: "pinned", BeforeID: ids[2], Limit: 2},
+			want:   []string{ids[1]},
+			older:  false,
+			newer:  true,
+		},
+		{
+			name:   "after_tied_id",
+			filter: ListItemsFilter{Lens: "pinned", AfterID: ids[2], Limit: 2},
+			want:   []string{ids[4], ids[3]},
+			older:  true,
+			newer:  true,
+		},
+		{
+			name:   "around_tied_id",
+			filter: ListItemsFilter{Lens: "pinned", AroundID: ids[3], Limit: 3},
+			want:   []string{ids[4], ids[3], ids[2]},
+			older:  true,
+			newer:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := d.ListItemsPage(ctx, tc.filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, it := range p.Items {
+				got = append(got, it.ID)
+			}
+			if !slices.Equal(got, tc.want) || p.TotalCount != 5 || p.HasOlder != tc.older || p.HasNewer != tc.newer {
+				t.Fatalf("%+v returned %v (older=%t newer=%t total=%d), want %v (older=%t newer=%t total=5)",
+					tc.filter, got, p.HasOlder, p.HasNewer, p.TotalCount, tc.want, tc.older, tc.newer)
+			}
+		})
 	}
 }
 
