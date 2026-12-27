@@ -302,7 +302,7 @@ test('#26 batch delete: partial remote restore offers Undo only for remaining ta
   const { item: dump } = await dumpRes.json();
 
   await clientA.locator(`main article[data-item-id="${dump.id}"]`).press('Enter');
-  await clientA.locator('.dump h1').filter({ hasText: 'Race Tabs' }).waitFor();
+  await clientA.locator('[data-wzyrm-part="header"] h1').filter({ hasText: 'Race Tabs' }).waitFor();
 
   // --- Partial restore (1 of 2 restored while batch delete HTTP 200 is delayed) ---
   await clientA.getByRole('button', { name: 'Select Alpha Tab', exact: true }).click();

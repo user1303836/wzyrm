@@ -3,7 +3,7 @@
   import { articleSource, copyableText } from './lib/article';
   import PairingCode from './components/PairingCode.svelte';
   import { isPairingRoute, isSessionRejection, mergeDiscoveredHubs, pairingArrival, parsePairingLink } from './lib/pairing';
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { autofocus, escape, focusNearest, focusPanel, gridNeighbor, navigationKey, overlayDrag, restoreFocus, showDialog } from './lib/focus';
   import { blocksWorkspaceInput, dismissLayer } from './lib/layerStack';
@@ -264,7 +264,7 @@
     allowedViewModes, fileTypeFilters, fileTypeMatches, filterQuery, matchesType, remapSavedViewModes,
     renameSavedViewMode, semanticSliceKeyFor, typeFilters, utilityActions, viewModeStorageKey, writeSavedViewMode, type UtilityId
   } from './lib/workspace';
-  import ViewSwitcher from './components/ViewSwitcher.svelte';
+  import WorkspaceHeader from './components/WorkspaceHeader.svelte';
   import { fitViewport, phoneLayout, positionActionToast } from './lib/mobile';
   import { inspectedPost, refreshInspection, type Inspection } from './lib/inspector';
   import { ItemWrites, olderItem } from './lib/itemWrites';
@@ -273,8 +273,6 @@
   import RightUtilityRail from './components/RightUtilityRail.svelte';
 
   import Icon from './components/Icon.svelte';
-  import ChannelSymbol from './components/ChannelSymbol.svelte';
-  import { normalizeRowTint } from './lib/symbols';
   import TagLabel from './components/TagLabel.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import StreamWindow from './components/StreamWindow.svelte';
@@ -657,6 +655,11 @@
     return parents;
   });
   let activeTabDumpId = $state<string | null>(null);
+  let subviewHeader = $state.raw<Snippet | null>(null);
+  function setSubviewHeader(next: Snippet | null, prev?: Snippet | null) {
+    if (next !== null) subviewHeader = next;
+    else if (!prev || subviewHeader === prev) subviewHeader = null;
+  }
   let tabDumpRefreshNonce = $state(0);
   let actionsHeight = $state(0);
   let tabDumpRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1151,6 +1154,30 @@
     if (activeNav.kind === 'view') return activeNav.view.name;
     return lenses[activeNav.lens]?.label ?? 'Everything';
   });
+
+  const headerCountText = $derived.by(() => {
+    const loading = semanticView ? semanticLoading || semanticUnsupported : loadingFeed;
+    const failed = semanticView ? semanticError : feedError;
+    if (loading || failed) return null;
+    if (semanticView) {
+      if (!semanticData) return null;
+      return semanticData.truncated
+        ? `${semanticData.item_count.toLocaleString()} of ${semanticData.total_items.toLocaleString()}`
+        : semanticData.total_items.toLocaleString();
+    }
+    if (feedCount !== null) {
+      if (!(feedCount > 0 || hasFilters || libraryView)) return null;
+      return archiveCount !== null && archiveCount !== feedCount
+        ? `${feedCount.toLocaleString()} of ${archiveCount.toLocaleString()}`
+        : feedCount.toLocaleString();
+    }
+    if (libraryView || filteredItems.length === 0) return null;
+    return (browseRef?.count() ?? filteredItems.length).toLocaleString();
+  });
+
+  const headerCountTitle = $derived(
+    libraryView ? 'Matching files' : hasFilters ? 'Matching posts in this archive' : 'Total posts'
+  );
 
   function feedCacheKey(nav: NavTarget, filterType?: string, dateKey?: string): string {
     const parts: string[] = [];
@@ -6777,6 +6804,50 @@
       <button class="exit-quiet" class:awake={quietExitAwake} type="button" title="Exit Quiet Mode (Esc)" onclick={toggleQuietMode}>
         <Icon name="exit-fullscreen" size={14} />Exit Quiet Mode<kbd aria-hidden="true">Esc</kbd>
       </button>
+      {#if tauriMac}
+        <div class="quiet-drag-region" data-tauri-drag-region></div>
+      {/if}
+    {/if}
+    {#if (activeArena || activeTabDumpId) && panels}
+      {#if subviewHeader}
+        {@render subviewHeader()}
+      {:else}
+        <div class="workspace-header main-header" class:mobile={narrowSidebar.current} aria-hidden="true"></div>
+      {/if}
+    {:else}
+      <WorkspaceHeader
+        {activeNav}
+        {activeChannel}
+        {headerTitle}
+        countText={headerCountText}
+        countTitle={headerCountTitle}
+        mobile={narrowSidebar.current}
+        inert={sidebarCoversWorkspace}
+        {tauriMac}
+        {sidebarCollapsed}
+        {mobileSidebarOpen}
+        canBack={navControls.canBack}
+        canForward={navControls.canForward}
+        {hasFilters}
+        filterExpanded={menuAnchor?.hasAttribute('data-filter-trigger') ?? false}
+        viewSwitchExpanded={menuAnchor?.hasAttribute('data-view-switch') ?? false}
+        moreExpanded={menuAnchor?.hasAttribute('data-utility-overflow') ?? false}
+        {audioLens}
+        {viewModes}
+        {viewMode}
+        toggleSidebarCombo={hotkeys.toggle_sidebar}
+        historyBackCombo={hotkeys.history_back}
+        historyForwardCombo={hotkeys.history_forward}
+        quickFindCombo={hotkeys.quick_find}
+        toggleViewCombo={hotkeys.toggle_view}
+        onToggleSidebar={toggleSidebar}
+        onBack={goBack}
+        onForward={() => navigation.go(1)}
+        onOpenQuickFind={() => openQuickFind(null)}
+        onOpenFilters={openFilters}
+        onChangeViewMode={changeViewMode}
+        onOpenMore={openMore}
+      />
     {/if}
     <div class="flex-1 min-h-0 flex overflow-hidden"
       {@attach narrowSidebar.current && !quietMode && !modalActive && !menuAnchor
@@ -6798,7 +6869,6 @@
         collapsed={sidebarCollapsed || quietMode}
         mobile={narrowSidebar.current}
         openedBy={quietMode ? null : mobileSidebar}
-        {tauriMac}
         quickFindCombo={hotkeys.quick_find}
         settingsCombo={hotkeys.open_settings}
         onSelect={selectAndFocusComposer}
@@ -6874,9 +6944,6 @@
       {/snippet}
 
       <main class="flex-1 min-w-0 flex flex-col h-full relative overflow-hidden bg-[var(--bg-canvas)]">
-        {#if quietMode && tauriMac}
-          <div class="quiet-drag-region" data-tauri-drag-region></div>
-        {/if}
         {#if activeArena && panels}
           {#key activeArena.parent.id + activeArena.collection.slug}
             <panels.ArenaCollectionView
@@ -6886,8 +6953,9 @@
               initialFocus={activeArena.initialFocus}
               {channels}
               {shelf}
-              {sidebarCollapsed}
               {tauriMac}
+              headerInert={sidebarCoversWorkspace}
+              onHeader={setSubviewHeader}
               onToggleSidebar={toggleSidebar}
               onOpenMobileSidebar={() => (mobileSidebar = 'action')}
               onBack={goBack}
@@ -6911,6 +6979,8 @@
             {channels}
             {channelRedirects}
             {tauriMac}
+            headerInert={sidebarCoversWorkspace}
+            onHeader={setSubviewHeader}
             refreshNonce={tabDumpRefreshNonce}
             onBack={goBack}
             onToggleSidebar={toggleSidebar}
@@ -6930,83 +7000,6 @@
             onToast={(msg) => showToast(msg)}
           />
         {:else}
-        <header data-wzyrm-part="header" class="workspace-header main-header" class:mobile={narrowSidebar.current}
-          data-tauri-drag-region={tauriMac ? '' : undefined}>
-          <div class="flex items-center min-w-0 gap-0.5 @sm/toolbar:gap-1" data-tauri-drag-region>
-            <button type="button" class="header-button" onclick={toggleSidebar}
-              aria-label={narrowSidebar.current ? 'Open channels' : 'Toggle sidebar'}
-              aria-expanded={narrowSidebar.current ? mobileSidebarOpen : !sidebarCollapsed}
-              data-shortcut={formatComboDisplay(hotkeys.toggle_sidebar)}>
-              <Icon name={narrowSidebar.current ? 'menu' : 'sidebar'} />
-            </button>
-            <div class="history-controls flex shrink-0">
-              <button type="button" class="history-button" aria-label="Back" disabled={!navControls.canBack}
-                data-shortcut={formatComboDisplay(hotkeys.history_back)} onclick={goBack}>
-                <Icon name="chevron-left" size={16} />
-              </button>
-              <button type="button" class="history-button" aria-label="Forward" disabled={!navControls.canForward}
-                data-shortcut={formatComboDisplay(hotkeys.history_forward)} onclick={() => navigation.go(1)}>
-                <Icon name="chevron-right" size={16} />
-              </button>
-            </div>
-            {#if sidebarCollapsed || narrowSidebar.current}
-              <button type="button" class="header-button find" aria-label="Quick Find" onclick={() => openQuickFind(null)}
-                data-shortcut={formatComboDisplay(hotkeys.quick_find)}>
-                <Icon name="search" />
-              </button>
-            {/if}
-            <div data-tauri-drag-region class="min-w-0 flex items-center gap-1.5 ml-1">
-              {#if activeNav.kind === 'channel'}
-                {@const activeTint = normalizeRowTint(activeChannel?.tint)}
-                <span class="header-channel-symbol hidden @[300px]/toolbar:inline-grid" data-row-tint={activeTint ?? undefined}>
-                  <ChannelSymbol channel={activeChannel ?? { slug: activeNav.slug }} size={15} />
-                </span>
-              {:else if activeNav.kind === 'view'}
-                <Icon name="bookmark" size={15} class="hidden @[300px]/toolbar:block text-[var(--ink-muted)]" />
-              {/if}
-              <h1 data-tauri-drag-region title={headerTitle} class="text-[14.5px] font-semibold tracking-[-0.015em] truncate">
-                {headerTitle}
-              </h1>
-              {#if activeChannel?.kind === 'scratchpad' && activeChannel.default_ttl_sec}
-                <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] shrink-0" title="Unpinned saves expire after this time">
-                  {formatTTL(activeChannel.default_ttl_sec)}
-                </span>
-              {/if}
-              {#if !(semanticView ? semanticLoading || semanticUnsupported : loadingFeed) && !(semanticView ? semanticError : feedError) && (semanticView ? semanticData !== null : feedCount !== null ? (feedCount > 0 || hasFilters || libraryView) : !libraryView && filteredItems.length > 0)}
-                <span data-tauri-drag-region data-feed-count class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden @[340px]/toolbar:inline shrink-0 ml-0.5"
-                  title={libraryView ? 'Matching files' : hasFilters ? 'Matching posts in this archive' : 'Total posts'}>
-                  {#if semanticView && semanticData}
-                    {semanticData.truncated ? `${semanticData.item_count.toLocaleString()} of ${semanticData.total_items.toLocaleString()}` : semanticData.total_items.toLocaleString()}
-                  {:else}
-                    {feedCount !== null
-                      ? (archiveCount !== null && archiveCount !== feedCount ? `${feedCount.toLocaleString()} of ${archiveCount.toLocaleString()}` : feedCount.toLocaleString())
-                      : (browseRef?.count() ?? filteredItems.length).toLocaleString()}
-                  {/if}
-                </span>
-              {/if}
-            </div>
-          </div>
-          <div class="header-actions flex items-center gap-1 @[440px]/toolbar:gap-2 shrink-0">
-            <button type="button" class="header-button" class:active={hasFilters} aria-label="Filter"
-              data-filter-trigger aria-haspopup="menu" aria-expanded={menuAnchor?.hasAttribute('data-filter-trigger') ?? false}
-              onclick={(e) => openFilters(e.currentTarget)} data-tip>
-              <Icon name="filter" /><span class="hidden @[390px]/toolbar:inline">Filter</span>
-            </button>
-            {#if !audioLens}
-              <ViewSwitcher modes={viewModes} current={viewMode} mobile={narrowSidebar.current}
-                expanded={menuAnchor?.hasAttribute('data-view-switch') ?? false}
-                shortcut={formatComboDisplay(hotkeys.toggle_view)} onChange={changeViewMode} />
-            {/if}
-            {#if narrowSidebar.current}
-              <button type="button" class="header-button" data-tip aria-label="More" aria-haspopup="menu"
-                data-utility-overflow aria-expanded={menuAnchor?.hasAttribute('data-utility-overflow') ?? false}
-                onclick={(e) => openMore(e.currentTarget)}>
-                <Icon name="more" /><span class="hidden @[490px]/toolbar:inline">More</span>
-              </button>
-            {/if}
-          </div>
-        </header>
-
         {#if dateTarget && panels}
           <panels.DateFilterPopover trigger={dateTarget} value={dateFilter} today={localDay}
             activeDates={new Set(filteredItems.map((item) => localYMDFromISO(item.created_at)))}
@@ -8172,27 +8165,4 @@
     box-shadow: var(--shadow-toolbar);
   }
   .jump-latest:hover { background: var(--bg-hover); color: var(--ink-primary); }
-  .history-button {
-    display: grid;
-    place-items: center;
-    width: 24px;
-    height: 28px;
-    border-radius: var(--radius-control);
-    color: var(--ink-secondary);
-    cursor: pointer;
-  }
-  .history-button:hover:enabled { background: var(--bg-hover); color: var(--ink-primary); }
-  .history-button:disabled { color: var(--ink-faint); cursor: default; }
-  .header-channel-symbol {
-    place-items: center;
-    flex: none;
-    color: var(--ink-muted);
-  }
-  .header-channel-symbol[data-row-tint] {
-    width: 22px;
-    height: 22px;
-    border-radius: var(--radius-control);
-    background: var(--r-bg);
-    color: var(--r-ink);
-  }
 </style>

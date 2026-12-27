@@ -53,7 +53,6 @@
     collapsed = false,
     mobile = false,
     openedBy = null,
-    tauriMac = false,
     quickFindCombo = 'Mod+K',
     settingsCombo = 'Mod+,',
     onSelect,
@@ -93,7 +92,6 @@
     collapsed?: boolean;
     mobile?: boolean;
     openedBy?: 'action' | 'swipe' | null;
-    tauriMac?: boolean;
     quickFindCombo?: string;
     settingsCombo?: string;
     onSelect: (nav: NavTarget) => void;
@@ -1257,11 +1255,6 @@
       title={compact ? 'Drag right or double-click to expand.' : 'Drag to resize or show icons only. Double-click to reset.'}
       ondblclick={() => compact ? setCompact(false) : save({ width: sidebarWidth.default })} onkeydown={resizeKey}></div>
   {/if}
-  <!-- macOS Tauri Overlay Titlebar safe strip -->
-  {#if tauriMac}
-    <div data-tauri-drag-region class="titlebar h-[var(--titlebar-height)] shrink-0 w-full"></div>
-  {/if}
-
   {#if compact}
     <div class="rail-tools">
       <button type="button" data-tip aria-label="Expand sidebar" bind:this={configureButton} onclick={(e) => setCompact(false, e)}>
@@ -1273,7 +1266,7 @@
       </button>
     </div>
   {:else}
-    <div data-tauri-drag-region={tauriMac ? '' : undefined} class="h-11 px-3 flex items-center justify-between shrink-0">
+    <div class="h-11 px-3 flex items-center justify-between shrink-0">
       <div class="flex items-center gap-2">
         <span class="brand-mark size-6" aria-hidden="true"></span>
         <span class="font-semibold tracking-[-0.015em] text-[14px] text-[var(--ink-primary)]">wzyrm</span>
@@ -1358,7 +1351,7 @@
     <nav aria-label="Views" data-wzyrm-part="lenses">
       {#each rows as row, i}
         {@const wide = row.length === 1}
-        <div class="lens-row" class:pair={row.length === 2}>
+        <div class="lens-row">
           {#each row as id, j (id)}
             {@const tile = lensTile(id, wide, libraryCount, freshDevices)}
             <button type="button" class="lens" class:wide={wide && !compact} data-lens={id}
@@ -1368,9 +1361,9 @@
               title={compact ? undefined : tile.description ?? (tile.caption !== tile.label ? tile.label : undefined)}
               onkeydowncapture={(e) => lensKey(e, i, j)}
               onclick={() => { clearChannelSelection(); onSelect({ kind: 'lens', lens: id }); onCloseMobile(); }}>
-              <Icon name={tile.icon} size={compact ? 16 : wide ? 17 : 19} />
+              <Icon name={tile.icon} size={compact ? 16 : wide ? 16 : 14} />
               {#if !compact}
-                <span>{tile.caption}</span>
+                <span class="truncate">{tile.caption}</span>
                 {#if tile.count}<span class="lens-count font-mono-meta">{tile.count}</span>{/if}
               {/if}
               {#if tile.fresh}<span class="arrival" class:indicator={compact} aria-hidden="true"></span>{/if}
@@ -1673,7 +1666,6 @@
   @media (height < 32rem) {
     aside.mobile { overflow-y: auto; }
     aside.mobile [data-workspace-rail] { flex: none; overflow: visible; }
-    aside.mobile .lens { height: 48px; gap: 3px; }
   }
   aside.mobile[inert] { transform: translate3d(-100%, 0, 0); }
   [data-sidebar-backdrop][inert] { opacity: 0; }
@@ -1709,42 +1701,40 @@
   }
   .resize:focus-visible { outline: none !important; color: var(--accent); }
   .resize:focus-visible::before { border-color: currentColor; }
-  .compact:has(> .titlebar) .resize { top: var(--titlebar-height); }
   nav, .lens-row {
     display: grid;
-    gap: 5px;
+    gap: 2px;
   }
   .lens-row {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     scroll-margin-block: 4px;
   }
-  .lens-row.pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lens {
     position: relative;
     display: flex;
-    flex-direction: column;
+    flex-direction: row;
     align-items: center;
-    justify-content: center;
-    gap: 6px;
+    justify-content: flex-start;
+    gap: 5px;
     min-width: 0;
-    height: 65px;
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--radius-card);
-    background: var(--bg-subtle);
+    height: 28px;
+    padding-inline: 7px 5px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    background: transparent;
     color: var(--ink-secondary);
-    font-size: 11.5px;
-    font-weight: 500;
+    font-size: 12px;
+    font-weight: 450;
     line-height: 1.3;
     letter-spacing: -0.005em;
     cursor: pointer;
-    transition: background-color 90ms, border-color 90ms;
+    transition: background-color 90ms, border-color 90ms, color 90ms;
   }
+  .lens :global(svg) { flex: none; }
   .lens.wide {
     grid-column: 1 / -1;
-    flex-direction: row;
-    justify-content: start;
-    height: 35px;
-    padding-inline: 10px;
+    height: 30px;
+    padding-inline: 7px;
     gap: 10px;
     font-size: 13px;
     font-weight: 400;
@@ -1758,27 +1748,28 @@
   aside:not(.compact) .lens:not(:hover, [aria-current]) :is(:global(svg), .lens-count) { color: var(--ink-muted); }
   .lens:hover {
     background: var(--bg-hover);
-    border-color: var(--border-strong);
+    border-color: transparent;
     color: var(--ink-primary);
   }
   .lens[aria-current] {
     background: var(--accent-soft);
     border-color: var(--lens-active-border);
     color: var(--accent-hover-ink);
-    font-weight: 550;
+    font-weight: 500;
   }
   .lens[aria-current]:hover { background: var(--accent-soft-hover); }
+  .lens:focus-visible { --focus-offset: 0px; }
   .arrival {
-    position: absolute;
-    inset: 6px 6px auto auto;
+    flex: none;
+    margin-left: auto;
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--accent);
   }
-  .wide .arrival { position: static; margin-left: auto; }
   @media (pointer: coarse), (width < 48rem) {
-    .lens.wide { height: 44px; }
+    .lens { height: 38px; }
+    .lens.wide { height: 40px; }
   }
   @media (forced-colors: active) {
     .lens[aria-current] { border: 2px solid Highlight; }
@@ -2216,6 +2207,7 @@
     scrollbar-width: none;
   }
   .rail-list::-webkit-scrollbar { display: none; }
+  .rail-list nav { gap: 5px; }
   .rail-list .lens-row { grid-template-columns: 32px; justify-content: center; }
   .rail-tools button, .rail-list :is(.lens, .destination, .category-btn, .more-channels, [data-sidebar-thread]) {
     display: grid;
@@ -2238,7 +2230,7 @@
   .rail-tools button :global(svg), .rail-list .destination > :global(svg) { color: inherit; }
   .rail-tools button:hover, .rail-list .lens:hover { color: var(--ink-primary); background: var(--bg-hover); }
   .rail-list .lens[aria-current] { color: var(--accent); background: var(--accent-soft); }
-  .rail-list .indicator { inset: 5px 5px auto auto; width: 4px; height: 4px; }
+  .rail-list .indicator { position: absolute; margin-left: 0; inset: 5px 5px auto auto; width: 4px; height: 4px; }
   .rail-divider, .rail-list > section::before, .rail-scratch::before, .rail-list .category-block::before {
     content: '';
     display: block;

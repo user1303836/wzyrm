@@ -163,7 +163,7 @@
     data-channel-drop-id={parentItem.channel_id}
     class="workspace-drawer w-[380px] lg:w-[400px]"
   >
-    <div class="workspace-header px-3.5" data-tauri-drag-region>
+    <div class="workspace-header px-3.5">
       <div class="flex items-center gap-2 min-w-0">
         <Icon name="reply" size={14} class="text-[var(--ink-secondary)]" />
         <span class="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">Thread</span>

@@ -21,19 +21,24 @@
   let open = $state(false);
   let query = $state('');
   let index = $state(0);
-  let maxHeight = $state<number>();
+  let pickerStyle = $state<{ bottom: number; right: number; maxHeight: number }>();
   const matches = $derived(filterChannels(channels, query));
   const label = $derived(channel ? channelLabel(channel) : 'Choose channel');
 
   function updateBounds() {
     if (!root) return;
     const { top } = visualViewportBounds(root);
-    maxHeight = Math.max(0, Math.floor(root.getBoundingClientRect().top - 8 - (top + 8)));
+    const rect = root.getBoundingClientRect();
+    pickerStyle = {
+      bottom: Math.max(8, window.innerHeight - rect.top + 8),
+      right: Math.max(8, window.innerWidth - rect.right),
+      maxHeight: Math.max(0, Math.floor(rect.top - 8 - (top + 8)))
+    };
   }
 
   $effect(() => {
     if (!open) {
-      maxHeight = undefined;
+      pickerStyle = undefined;
       return;
     }
     updateBounds();
@@ -105,7 +110,9 @@
   </button>
   {#if open}
     <div class="picker" data-wzyrm-part="channel-picker" use:escape={close}
-      style:max-height={maxHeight !== undefined ? `${maxHeight}px` : undefined}>
+      style:bottom={pickerStyle ? `${pickerStyle.bottom}px` : undefined}
+      style:right={pickerStyle ? `${pickerStyle.right}px` : undefined}
+      style:max-height={pickerStyle ? `${pickerStyle.maxHeight}px` : undefined}>
       <div class="filter">
         <Icon name="search" size={14} />
         <input use:autofocus aria-label="Find a channel" placeholder="Find a channel..." role="combobox"
@@ -155,9 +162,7 @@
     .pill::after { content: ''; position: absolute; inset: 0; }
   }
   .picker {
-    position: absolute;
-    bottom: calc(100% + 8px);
-    right: 0;
+    position: fixed;
     z-index: 45;
     display: flex;
     flex-direction: column;

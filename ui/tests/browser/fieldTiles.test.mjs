@@ -78,7 +78,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       if (width === 390) await tile.tap();
       else await tile.click();
       await page.waitForURL('**/#lens/' + id);
-      assert.equal(await page.locator('main h1').innerText(), names[i]);
+      assert.equal(await page.locator('[data-wzyrm-part="header"] h1').innerText(), names[i]);
       await page.locator(`main ${selector}[data-item-id="${item.id}"]`).waitFor();
       if (width === 390) await rail.and(page.locator('[inert]')).waitFor({ state: 'attached' });
       await reveal();
@@ -104,8 +104,8 @@ test('keyboard focus follows tile rows, preserves history and returns to channel
   await step('ArrowRight', 'Media');
   await page.keyboard.press('Enter');
   await current('Media');
-  await step('ArrowDown', 'Files');
-  await step('ArrowRight', 'Pinned');
+  await step('ArrowDown', 'Links');
+  await step('ArrowDown', 'Pinned');
   await step('ArrowLeft', 'Files');
   await page.locator('[data-sheet-cell] [data-preview-id]').first().hover();
   await page.keyboard.press('Space');
@@ -127,8 +127,9 @@ test('Home and arrows reveal complete outlines in a scrolled sidebar', async t =
   await rail.locator('[data-channel-drop-slug="_"]').press('End');
   assert.ok(await nav.evaluate(node => node.parentElement.scrollTop > 0));
   for (const [key, name] of [
-    ['Home', 'Everything'], ['ArrowDown', 'From devices'], ['ArrowDown', 'Links'],
-    ['ArrowRight', 'Files'], ['ArrowUp', 'Media'], ['ArrowUp', 'Everything']
+    ['Home', 'Everything'], ['ArrowDown', 'From devices'], ['ArrowDown', 'Audio'],
+    ['ArrowRight', 'Links'], ['ArrowDown', 'Pinned'], ['ArrowUp', 'Links'],
+    ['ArrowUp', 'Media'], ['ArrowUp', 'Everything']
   ]) {
     await page.keyboard.press(key);
     assert.ok(await button(nav, name).evaluate(focusFits), key + '/' + name);
@@ -227,30 +228,39 @@ test('a lone Devices lens spans the rail and resetting restores the default grid
   assert.deepEqual(await nav.locator('button').evaluateAll(nodes => nodes.map(node => node.ariaLabel)), names);
   await devices.locator('.arrival').waitFor();
   assert.equal(await devices.innerText(), 'Devices');
+  assert.deepEqual(await nav.evaluate(measureTiles), [], '196px with arrival dot');
 });
 
 function measureTiles(nav) {
   const buttons = [...nav.querySelectorAll('button')];
   const box = nav.getBoundingClientRect();
   const faults = [];
-  const near = (a, b) => Math.abs(a - b) < 0.1;
+  const near = (a, b) => Math.abs(a - b) < 0.15;
   const touch = matchMedia('(pointer: coarse), (width < 48rem)').matches;
-  const wideHeight = touch ? 44 : 35;
-  const width = (box.width - 10) / 3;
+  const wideHeight = touch ? 40 : 30;
+  const rowHeight = touch ? 38 : 28;
+  const gap = 2;
+  const width = (box.width - gap) / 2;
   for (const [index, button] of buttons.entries()) {
     const r = button.getBoundingClientRect(), css = getComputedStyle(button);
     const check = (ok, reason) => { if (!ok) faults.push(button.ariaLabel + ' ' + reason); };
-    const x = index ? (index - 1) % 3 * (width + 5) : 0;
-    const y = index ? wideHeight + 5 + (index > 3 ? 70 : 0) : 0;
+    const col = index ? (index - 1) % 2 : 0;
+    const row = index ? Math.floor((index - 1) / 2) : 0;
+    const x = index ? col * (width + gap) : 0;
+    const y = index ? wideHeight + gap + row * (rowHeight + gap) : 0;
     check(near(r.x - box.x, x) && near(r.y - box.y, y), 'position');
-    check(near(r.height, index ? 65 : wideHeight) && near(r.width, index ? width : box.width), 'size');
-    check(css.borderWidth === '1px' && css.borderRadius === '8px', 'edge');
+    check(near(r.height, index ? rowHeight : wideHeight) && near(r.width, index ? width : box.width), 'size');
+    check(css.borderWidth === '1px' && css.borderRadius === '6px', 'edge');
     check(button.scrollWidth <= button.clientWidth && button.scrollHeight <= button.clientHeight, 'overflow');
-    const [icon, label, count] = [...button.children].filter(el => !el.hidden).map(el => el.getBoundingClientRect());
-    check(icon.width === (index ? 19 : 17), 'icon');
-    check(index ? near(icon.bottom + 6, label.top) && near(icon.left + icon.width / 2, label.left + label.width / 2)
-      : near(icon.right + 10, label.left) && (!count || label.right + 9 <= count.left), 'alignment');
-    for (const child of [icon, label, count].filter(Boolean)) {
+    const children = [...button.children].filter(el => !el.hidden);
+    const [iconEl, labelEl, tailEl] = children;
+    const [icon, label, tail] = children.map(el => el.getBoundingClientRect());
+    check(icon.width === (index ? 14 : 16), 'icon');
+    check(labelEl.scrollWidth <= labelEl.clientWidth + 0.5, 'truncated label');
+    check(near(icon.right + (index ? 5 : 10), label.left) &&
+      Math.abs((icon.top + icon.height / 2) - (label.top + label.height / 2)) <= 1.5 &&
+      (!tail || label.right + 4 <= tail.left), 'alignment');
+    for (const child of [icon, label, tail].filter(Boolean)) {
       check(child.left >= r.left && child.right <= r.right && child.top > r.top && child.bottom < r.bottom, 'clipped child');
     }
     check(button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)), 'obscured');
@@ -322,6 +332,7 @@ function contrast(tile) {
   const edge = luminance(...fills, style.borderTopColor);
   const ink = selector => ratio(bg, luminance(...fills, getComputedStyle(tile.querySelector(selector)).color));
   return {
+    bg,
     text: ink('span'), icon: ink('svg'), count: tile.querySelector('.lens-count') && ink('.lens-count'),
     focus: ratio(luminance(rail), luminance(rail, style.outlineColor)),
     border: Math.min(ratio(bg, edge), ratio(luminance(rail), edge)),
@@ -344,21 +355,20 @@ test('tile labels, controls, selection and focus meet contrast targets over the 
     await page.keyboard.press('Tab');
     await target.focus();
     const active = await target.getAttribute('aria-current') === 'page';
-    let restingBorder;
+    let restingBg;
     for (const hovered of [false, true]) {
       if (hovered) await target.hover();
-      const values = await target.evaluate(contrast);
+      const { bg, ...values } = await target.evaluate(contrast);
+      if (!active) {
+        if (hovered) assert.notEqual(bg, restingBg, theme + ' hover should shift flat row fill');
+        else restingBg = bg;
+      }
       for (const [part, value] of Object.entries(values)) {
         if (value === null) continue;
-        const key = part === 'border' && !active ? 'hairline' : part;
-        if (key === 'hairline') {
-          if (hovered) assert.ok(value > restingBorder, theme + ' hover should strengthen the decorative edge');
-          else restingBorder = value;
-        } else {
-          const required = ['text', 'count'].includes(part) ? 4.5 : 3;
-          assert.ok(value >= required, [theme, name, hovered, part, value].join('/'));
-        }
-        minima[key] = Math.min(minima[key] ?? Infinity, value);
+        if (part === 'border' && !active) continue;
+        const required = ['text', 'count'].includes(part) ? 4.5 : 3;
+        assert.ok(value >= required, [theme, name, hovered, part, value].join('/'));
+        minima[part] = Math.min(minima[part] ?? Infinity, value);
       }
     }
   }
@@ -401,7 +411,7 @@ test('the narrowest sidebar fits empty, single, and large totals without shiftin
 });
 
 test('custom theme CSS reaches the rail, individual lenses, and current page', async t => {
-  const css = `[data-wzyrm-part="rail"] { --radius-card: 11px; }
+  const css = `[data-wzyrm-part="rail"] { --radius-control: 11px; }
     [data-wzyrm-part="rail"] [data-wzyrm-part="lenses"] [data-lens="media"][aria-current="page"] { --custom-selection: yes; }`;
   const response = await api.post('/api/v1/themes', { data: { id: 'studio', css } });
   assert.ok(response.ok());

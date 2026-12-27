@@ -278,17 +278,29 @@ test('compact state syncs between tabs, while a narrow drawer always shows the f
   assert.equal((await prefs(page)).compact, false);
 });
 
-test('the Mac overlay keeps a clear draggable strip and shares the zoomed traffic-light inset with the rail', async t => {
+test('the Mac overlay spans full width, keeps traffic-light inset invariant, and aligns both rails below it', async t => {
   const page = await fixture(t, { mac: true });
+  const header = page.locator('[data-wzyrm-part="header"]');
+  const rightRail = page.locator('[data-wzyrm-part="utility-rail"]');
   const toggle = button(page, 'Toggle sidebar');
-  assert.equal((await toggle.boundingBox()).x, 256);
+  const headerBox = await header.boundingBox();
+  assert.equal(headerBox.x, 0);
+  assert.equal(headerBox.width, page.viewportSize().width);
+  assert.ok(Math.abs(headerBox.height - 44) < 0.1);
+  assert.ok(Math.abs((await toggle.boundingBox()).x - 88) < 0.1);
+  assert.ok((await sidebar(page).boundingBox()).y >= headerBox.y + headerBox.height - 0.5);
+  assert.ok((await rightRail.boundingBox()).y >= headerBox.y + headerBox.height - 0.5);
   await compact(page);
   for (const zoom of [0.7, 0.8, 1, 1.25, 1.5]) {
     await page.locator('.mac').first().evaluate((el, value) => el.style.setProperty('--window-zoom', value), zoom);
-    const strip = sidebar(page).locator(':scope > [data-tauri-drag-region]');
-    assert.ok(Math.abs((await strip.boundingBox()).height * zoom - 44) < 0.1);
+    const bar = await header.boundingBox();
+    assert.ok(await header.evaluate(el => el.hasAttribute('data-tauri-drag-region')));
+    assert.ok(Math.abs(bar.height * zoom - 44) < 0.1);
     assert.ok((await slider(page).boundingBox()).y * zoom >= 43.9);
-    assert.ok((await button(sidebar(page), 'Expand sidebar').boundingBox()).y * zoom >= 44);
+    const expandBox = await button(sidebar(page), 'Expand sidebar').boundingBox();
+    const pinnedBox = await rightRail.locator('button').first().boundingBox();
+    assert.ok(expandBox.y * zoom >= 44);
+    assert.ok(Math.abs(expandBox.y - pinnedBox.y) < 0.5, `left/right rail top alignment mismatch at zoom ${zoom}: ${expandBox.y} vs ${pinnedBox.y}`);
     assert.ok(Math.abs((await toggle.boundingBox()).x * zoom - 88) < 0.1);
     await toggle.click();
     await sidebar(page).waitFor({ state: 'hidden' });

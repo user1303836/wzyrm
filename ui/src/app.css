@@ -939,7 +939,7 @@ kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
   display: none;
 }
 .quiet-drawer .workspace > main { visibility: visible; }
-.quiet-drag-region { flex: 0 0 var(--titlebar-height); }
+.quiet-drag-region { flex: 0 0 var(--titlebar-height); width: 100%; }
 
 .exit-quiet {
   position: fixed;
@@ -999,19 +999,11 @@ kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
   container: toolbar / inline-size;
   gap: 4px;
   padding-inline: 12px;
-  background: var(--bg-canvas);
+  background: var(--bg-sidebar);
 }
 
 @media (width >= 40rem) {
   .main-header { padding-inline: 16px; }
-}
-
-.mac .main-header { padding-left: var(--traffic-light-inset); }
-@media (width >= 48rem) {
-  .mac [data-wzyrm-part="rail"][data-compact] ~ .with-sidebar {
-    --rail-inset: calc(var(--traffic-light-inset) - var(--utility-width));
-  }
-  .mac .with-sidebar [data-wzyrm-part="header"] { padding-left: max(16px, var(--rail-inset, 0px)); }
 }
 
 .header-button, .filter-row button {
@@ -1078,6 +1070,10 @@ svg[data-icon="play"] { margin-left: 0; }
   height: 48px;
   padding-inline: 4px;
   gap: 0;
+}
+.mac .main-header,
+.mac .main-header.mobile {
+  padding-left: var(--traffic-light-inset);
 }
 .main-header.mobile > div { gap: 0; }
 .main-header.mobile > div:first-child { flex: 1; }
@@ -1168,10 +1164,6 @@ svg[data-icon="play"] { margin-left: 0; }
     max-width: none;
     z-index: 40;
     border-left: 0;
-  }
-  .mac .workspace-drawer .workspace-header { padding-left: var(--traffic-light-inset); }
-  @media (width >= 48rem) {
-    .mac .with-sidebar .workspace-drawer .workspace-header { padding-left: max(14px, var(--rail-inset, 0px)); }
   }
 }
 

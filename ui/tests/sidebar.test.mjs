@@ -7,9 +7,9 @@ import {
   sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, trackSidebarResize, trackThreadNavigation
 } from '../src/lib/sidebar.ts';
 
-test('Field tiles show one wide anchor and two rows with stable names and icons', () => {
+test('Field tiles show one wide anchor and three two-column rows with stable names and icons', () => {
   const rows = lensRows(sidebarPrefs(null).order);
-  assert.deepEqual(rows, [['everything'], ['recent', 'media', 'audio'], ['link', 'file', 'pinned']]);
+  assert.deepEqual(rows, [['everything'], ['recent', 'media'], ['audio', 'link'], ['file', 'pinned']]);
   const tiles = rows.flatMap(row => row.map(id => lensTile(id, row.length === 1, 148, false)));
   assert.deepEqual(tiles.map(t => t.label), ['Everything', 'From devices', 'Media', 'Audio', 'Links', 'Files', 'Pinned']);
   assert.deepEqual(tiles.map(t => t.caption), ['Everything', 'Devices', 'Media', 'Audio', 'Links', 'Files', 'Pinned']);
@@ -18,16 +18,17 @@ test('Field tiles show one wide anchor and two rows with stable names and icons'
   assert.ok(tiles.every(t => !t.fresh));
 });
 
-test('moving or hiding lenses keeps the chosen order and balances partial rows', () => {
+test('moving or hiding lenses keeps the chosen order and pairs rows into two columns', () => {
   const order = moveLens(sidebarPrefs(null).order, 'recent', -1);
-  assert.deepEqual(lensRows(order), [['recent'], ['everything'], ['media', 'audio', 'link'], ['file', 'pinned']]);
+  assert.deepEqual(lensRows(order), [['recent'], ['everything'], ['media', 'audio'], ['link', 'file'], ['pinned']]);
   assert.deepEqual(lensRows(['audio', 'pinned', 'file', 'recent']), [['audio', 'pinned'], ['file', 'recent']]);
+  assert.deepEqual(lensRows(['media', 'audio', 'link']), [['media', 'audio'], ['link']]);
   assert.deepEqual(lensRows(['everything']), [['everything']]);
   for (let mask = 1; mask < 1 << order.length; mask++) {
     const visible = order.filter((_, i) => mask & (1 << i));
     const rows = lensRows(visible);
     assert.deepEqual(rows.flat(), visible);
-    assert.ok(rows.every(row => row.length <= 3 && (row.length === 1 || !row.includes('everything'))));
+    assert.ok(rows.every(row => row.length <= 2 && (row.length === 1 || !row.includes('everything'))));
   }
 });
 

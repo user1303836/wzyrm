@@ -33,9 +33,11 @@ export interface SidebarPrefs {
 // A saved order can put other lenses on either side of Everything.
 export function lensRows(visible: GlobalLens[]): GlobalLens[][] {
   function group(ids: GlobalLens[]) {
-    if (ids.length <= 3) return ids.length ? [ids] : [];
-    const split = Math.ceil(ids.length / 2);
-    return [ids.slice(0, split), ids.slice(split)];
+    const out: GlobalLens[][] = [];
+    for (let i = 0; i < ids.length; i += 2) {
+      out.push(ids.slice(i, i + 2));
+    }
+    return out;
   }
   const anchor = visible.indexOf('everything');
   if (anchor < 0) return group(visible);

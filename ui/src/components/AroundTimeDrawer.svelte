@@ -183,13 +183,13 @@
 
 {#snippet timeline()}
   <div class="timeline" class:compact={page && rows.length < 6} style:--rows={rows.length}>
-    <header class:workspace-header={inline} data-tauri-drag-region>
+    <header class:workspace-header={inline} data-tauri-drag-region={inline ? undefined : ''}>
       {#if pivot.id !== anchor.id}
         <button title="Return to original anchor" aria-label="Return to original anchor" onclick={() => pivot = anchor}><Icon name="arrow-left" /></button>
       {/if}
-      <div class="heading" data-tauri-drag-region>
-        <h2 id={inline ? undefined : "around-title"} data-tauri-drag-region>Saved around this time</h2>
-        <time datetime={current.created_at} title={formatTimeExact(current.created_at)} data-tauri-drag-region>{localDate(current.created_at)} · {localTime(current.created_at)}</time>
+      <div class="heading" data-tauri-drag-region={inline ? undefined : ''}>
+        <h2 id={inline ? undefined : "around-title"} data-tauri-drag-region={inline ? undefined : ''}>Saved around this time</h2>
+        <time datetime={current.created_at} title={formatTimeExact(current.created_at)} data-tauri-drag-region={inline ? undefined : ''}>{localDate(current.created_at)} · {localTime(current.created_at)}</time>
       </div>
       {#if !inline}{@render ranges()}{/if}
       <button class="close" data-tip={floating ? 'Back to Quick Find' : 'Close timeline'} data-shortcut="Esc" aria-label="Close timeline" onclick={onClose}>

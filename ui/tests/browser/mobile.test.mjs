@@ -99,7 +99,7 @@ for (const native of [true, false]) {
         const result = await card.evaluate(async (article, theme) => {
           document.documentElement.dataset.theme = theme;
           await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
-          const bar = document.querySelector('main header');
+          const bar = document.querySelector('[data-wzyrm-part="header"]');
           const title = bar.querySelector('h1');
           const status = document.querySelector('[data-wzyrm-part="status-strip"]');
           const feed = document.querySelector('[data-wzyrm-part="feed"]');
@@ -189,7 +189,7 @@ test('mobile composer keeps editable text, Save and destination above the keyboa
       await Promise.all(save.getAnimations().map(a => a.finished));
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const box = el => el.getBoundingClientRect().toJSON();
-      const head = box(document.querySelector('main header'));
+      const head = box(document.querySelector('[data-wzyrm-part="header"]'));
       const status = box(document.querySelector('[data-wzyrm-part="status-strip"]'));
       const textarea = document.querySelector('main textarea');
       const dest = document.querySelector('[data-wzyrm-part="composer"] .destination button.pill');
@@ -850,7 +850,7 @@ test('pulling at the top of a long or short feed leaves the page and touch scrol
   await page.waitForFunction(feed => document.querySelector(feed).scrollTop > 0, feed);
   await page.getByRole('button', { name: 'Open channels' }).tap();
   await page.locator('[data-channel-drop-slug="fieldwork"]').tap();
-  await page.locator('main h1').getByText('fieldwork').waitFor();
+  await page.locator('[data-wzyrm-part="header"] h1').getByText('fieldwork').waitFor();
   assert.ok(await scroll.evaluate(el => el.scrollHeight === el.clientHeight));
   await swipe(cdp, 90, 130, 3, 200);
   await swipe(cdp, 90, 180, 180);

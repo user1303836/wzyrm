@@ -5,7 +5,7 @@
   import { ensureLinkMediaCached, resolvedLinkEmbed } from '../lib/articleMedia.svelte';
   import RichText from './RichText.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
-  import { tick } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
   import type { TabDumpHistory, TabGroupMode as GroupMode } from '../lib/navHistory';
   import type { Attachment, Channel, ChannelRedirects, Item, LinkEmbed, TabDumpDetailResponse } from '../lib/types';
   import { channelLabel, channelIndex } from '../lib/channels';
@@ -49,7 +49,9 @@
     channels,
     channelRedirects,
     tauriMac = false,
+    headerInert = false,
     refreshNonce = 0,
+    onHeader,
     onBack,
     onToggleSidebar,
     onOpenMobileSidebar,
@@ -70,7 +72,9 @@
     channels: Channel[];
     channelRedirects?: ChannelRedirects;
     tauriMac?: boolean;
+    headerInert?: boolean;
     refreshNonce?: number;
+    onHeader?: (header: Snippet | null, prev?: Snippet | null) => void;
     onBack: () => void;
     onToggleSidebar: () => void;
     onOpenMobileSidebar: () => void;
@@ -655,24 +659,23 @@
     { id: 'tag', label: 'By Tag' },
     { id: 'type', label: 'By Type' }
   ];
+  const dragRegion = $derived(tauriMac ? '' : undefined);
+
+  $effect.pre(() => {
+    if (!onHeader) return;
+    onHeader(topHeader);
+    return () => onHeader(null, topHeader);
+  });
 </script>
 
-{#snippet openIndicator(url: string)}
-  {#if openTabs?.has(normalizeTabUrl(url))}
-    <span data-tab-open class="inline-flex items-center gap-1 text-[11px] text-[var(--ink-secondary)] shrink-0" title="Already open in a browser window">
-      <Icon name="browser-tabs" size={12} /> Open
-    </span>
-  {/if}
-{/snippet}
-
-<div data-wzyrm-part="tab-dump" class="dump flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--bg-canvas)] relative">
-  <!-- Full-canvas header matching App.svelte height + macOS traffic-light clearance -->
+{#snippet topHeader()}
   <header
     data-wzyrm-part="header"
-    data-tauri-drag-region={tauriMac ? '' : undefined}
-    class="workspace-header main-header"
+    data-tauri-drag-region={dragRegion}
+    inert={headerInert || undefined}
+    class="workspace-header main-header dump-header"
   >
-    <div class="dump-path flex items-center gap-1.5 min-w-0 overflow-hidden">
+    <div data-tauri-drag-region={dragRegion} class="dump-path flex items-center gap-1.5 min-w-0 overflow-hidden">
       <button
         type="button"
         onclick={onOpenMobileSidebar}
@@ -703,18 +706,18 @@
         <span class="hidden @[660px]/toolbar:inline">Back</span>
       </button>
 
-      <span class="hidden @[660px]/toolbar:inline text-[var(--border-strong)] shrink-0">/</span>
+      <span data-tauri-drag-region={dragRegion} class="hidden @[660px]/toolbar:inline text-[var(--border-strong)] shrink-0">/</span>
 
-      <h1 oncontextmenu={(e) => parent && onItemContextMenu(e, parent)} class="text-[14px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
+      <h1 data-tauri-drag-region={dragRegion} oncontextmenu={(e) => parent && onItemContextMenu(e, parent)} class="text-[14px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
         {dumpTitle}
       </h1>
 
-      <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden sm:inline shrink-0 tabular-nums">
+      <span data-tauri-drag-region={dragRegion} class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden sm:inline shrink-0 tabular-nums">
         {tabs.length}{stats.total > tabs.length ? `/${stats.total}` : ''}
       </span>
 
       {#if stats.pending > 0}
-        <span class="hidden @[810px]/toolbar:inline-flex items-center gap-1 font-mono-meta text-[10.5px] text-[var(--ink-muted)] shrink-0">
+        <span data-tauri-drag-region={dragRegion} class="hidden @[810px]/toolbar:inline-flex items-center gap-1 font-mono-meta text-[10.5px] text-[var(--ink-muted)] shrink-0">
           <svg class="w-3 h-3 wzyrm-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
             <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -759,6 +762,18 @@
       </button>
     </div>
   </header>
+{/snippet}
+
+{#snippet openIndicator(url: string)}
+  {#if openTabs?.has(normalizeTabUrl(url))}
+    <span data-tab-open class="inline-flex items-center gap-1 text-[11px] text-[var(--ink-secondary)] shrink-0" title="Already open in a browser window">
+      <Icon name="browser-tabs" size={12} /> Open
+    </span>
+  {/if}
+{/snippet}
+
+<div data-wzyrm-part="tab-dump" class="dump flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--bg-canvas)] relative">
+  {#if !onHeader}{@render topHeader()}{/if}
 
   <!-- Sub-toolbar: Group By pills + instant filter + select all -->
   <div class="px-3 sm:px-6 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2 flex-wrap shrink-0">
@@ -1513,8 +1528,8 @@
     .tab-actions button { padding: 8px; }
   }
 
-  @container dump (max-width: 545px) {
-    .dump header {
+  @media (max-width: 545px) {
+    header.dump-header {
       height: auto;
       flex-wrap: wrap;
       row-gap: 0;

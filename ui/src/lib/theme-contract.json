@@ -2352,12 +2352,6 @@
       "source": "ui/src/app.css"
     },
     {
-      "name": "--rail-inset",
-      "classification": "contextual",
-      "description": "Computed header clearance beside the compact icon rail on macOS.",
-      "source": "ui/src/app.css"
-    },
-    {
       "name": "--rim",
       "classification": "contextual",
       "description": "Device-pixel hairline width on .brand-mark::before.",
@@ -2659,9 +2653,9 @@
       "description": "Top workspace, collection, or tab-dump header bar.",
       "occurrences": 3,
       "sites": [
-        "ui/src/App.svelte",
         "ui/src/components/ArenaCollectionView.svelte",
-        "ui/src/components/TabDumpView.svelte"
+        "ui/src/components/TabDumpView.svelte",
+        "ui/src/components/WorkspaceHeader.svelte"
       ]
     },
     {
@@ -3053,7 +3047,7 @@
   "stats": {
     "publicTokenCount": 153,
     "optionalOverrideCount": 5,
-    "internalTokenCount": 25,
+    "internalTokenCount": 24,
     "partCount": 69,
     "partOccurrenceCount": 86
   }

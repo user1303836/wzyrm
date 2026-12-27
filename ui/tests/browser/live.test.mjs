@@ -1238,7 +1238,7 @@ test('tag results drop a post when another client removes the tag', async t => {
   await loaded;
   await card.waitFor();
   await page.getByRole('button', { name: 'Remove tag trackme filter' }).waitFor();
-  assert.equal(await page.locator('main h1').textContent(), 'Everything');
+  assert.equal(await page.locator('[data-wzyrm-part="header"] h1').textContent(), 'Everything');
   const response = await page.request.post('/api/v1/items/' + post.id + '/tags', { data: { remove: ['trackme'] } });
   assert.equal(response.status(), 200);
   await card.waitFor({ state: 'detached' });
@@ -2621,7 +2621,7 @@ test('renamed general keeps staged captures on the local, live and fresh clients
   await dropImage(fresh);
   for (const page of [local, remote, fresh]) {
     await page.getByRole('button', { name: 'Destination #kpop' }).waitFor();
-    assert.equal(await page.locator('main h1').textContent(), 'kpop');
+    assert.equal(await page.locator('[data-wzyrm-part="header"] h1').textContent(), 'kpop');
     const post = await submitImage(page, general.id);
     assert.equal(post.body, page === fresh ? '' : 'Before rename');
     assert.equal(post.channel_slug, 'kpop');
@@ -2633,7 +2633,7 @@ test('a legacy display-only rename shows the same destination as the sidebar and
   const general = await renameableGeneral(t);
   await general.update('kpop', 'general');
   const page = await openPage(t);
-  assert.equal(await page.locator('main h1').textContent(), 'kpop');
+  assert.equal(await page.locator('[data-wzyrm-part="header"] h1').textContent(), 'kpop');
   await dropImage(page);
   assert.equal(await page.locator('main [aria-label^="Destination "]').innerText(), '#kpop');
   await submitImage(page, general.id);
@@ -3490,7 +3490,7 @@ async function openDragPage(t) {
     } } };
   });
   const page = await openPage(t, context);
-  await page.locator('main [data-wzyrm-part="header"]').waitFor();
+  await page.locator('[data-wzyrm-part="header"]').waitFor();
   return page;
 }
 
@@ -4828,7 +4828,7 @@ test('Retry all leaves a refused file in Transfers and each routed save can be u
   const returned = page.locator('main article:not([data-item-id^="queued-"])');
   await returned.getByText(names[2], { exact: true }).waitFor();
   await toast.getByText('Undone').waitFor();
-  await page.locator('main h1').click();
+  await page.locator('[data-wzyrm-part="header"] h1').click();
   await page.keyboard.press('Control+z');
   await returned.getByText(names[1], { exact: true }).waitFor();
   const rows = await (await page.request.get('/api/v1/channels/general/items')).json();
@@ -5116,8 +5116,8 @@ test('Tab Dump Back from Everything Grid does not promise a return to its source
   for (const width of [1024, 390]) {
     await page.setViewportSize({ width, height: 700 });
     await tile.click();
-    await page.locator('.dump h1').filter({ hasText: 'Dock studies' }).waitFor();
-    const back = page.locator('.dump').getByRole('button', { name: /^Back/ });
+    await page.locator('[data-wzyrm-part="header"] h1').filter({ hasText: 'Dock studies' }).waitFor();
+    const back = page.locator('[data-wzyrm-part="header"]').getByRole('button', { name: /^Back/ });
     assert.equal(await back.getAttribute('aria-label'), 'Back');
     assert.equal(await back.getAttribute('title'), 'Back');
     assert.doesNotMatch(await back.textContent(), /general/);

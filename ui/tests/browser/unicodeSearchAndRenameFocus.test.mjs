@@ -302,8 +302,8 @@ test('Issue #43: Sidebar inline channel and category rename preserves focus, scr
     // Non-focusable pointer target outside sidebar must not pull focus back into sidebar
     const input2 = await openChannelRename(ch12);
     await input2.fill('Blur Main');
-    const headerBox = await page.locator('main header').boundingBox();
-    assert.ok(headerBox, 'expected main header');
+    const headerBox = await page.locator('[data-wzyrm-part="header"]').boundingBox();
+    assert.ok(headerBox, 'expected workspace header');
     await page.mouse.click(headerBox.x + headerBox.width / 2, headerBox.y + headerBox.height / 2);
     await rail.locator(`button.destination[data-channel-drop-id="${ch12.id}"]`, { hasText: 'Blur Main' }).waitFor();
     const afterBgClick = await activeMeta();

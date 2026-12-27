@@ -1,7 +1,7 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
   import { articlePreview, articleSource } from '../lib/article';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, type Snippet } from 'svelte';
   import type { Attachment, Channel, Item, LinkEmbed } from '../lib/types';
   import { arenaFilters, arenaURL, blockMatches, blockTitle, blockURL, type ArenaCollection, type ArenaFilter } from '../lib/arena';
   import { fetchChannelItems } from '../lib/api';
@@ -20,7 +20,7 @@
   import Icon from './Icon.svelte';
 
   let {
-    parent, collection, initialFocus, channels, shelf, sidebarCollapsed, tauriMac, onToggleSidebar,
+    parent, collection, initialFocus, channels, shelf, tauriMac, headerInert = false, onHeader, onToggleSidebar,
     onOpenMobileSidebar, onBack, onOpenLightbox, onOpenReader, onInspect, onBrowse, onMove, onToast,
     onItemContextMenu, onAttachmentContextMenu, onRetry
   }: {
@@ -29,8 +29,9 @@
     initialFocus?: string;
     channels: Channel[];
     shelf: ShelfStore;
-    sidebarCollapsed: boolean;
     tauriMac: boolean;
+    headerInert?: boolean;
+    onHeader?: (header: Snippet | null, prev?: Snippet | null) => void;
     onToggleSidebar: () => void;
     onOpenMobileSidebar: () => void;
     onBack: () => void;
@@ -266,20 +267,27 @@
       moving = false;
     }
   }
+  const dragRegion = $derived(tauriMac ? '' : undefined);
+
+  $effect.pre(() => {
+    if (!onHeader) return;
+    onHeader(topHeader);
+    return () => onHeader(null, topHeader);
+  });
 </script>
 
-<section class="workspace" data-wzyrm-part="arena-collection" aria-label="Are.na collection">
-  <header data-wzyrm-part="header" data-tauri-drag-region={tauriMac ? '' : undefined} class:inset={tauriMac && sidebarCollapsed}>
+{#snippet topHeader()}
+  <header data-wzyrm-part="header" class="workspace-header main-header arena-header" inert={headerInert || undefined} data-tauri-drag-region={dragRegion}>
     <button class="mobile" type="button" onclick={onOpenMobileSidebar} aria-label="Open channels"><Icon name="menu" /></button>
     <button class="desktop" type="button" onclick={onToggleSidebar} aria-label="Toggle sidebar"><Icon name="sidebar" /></button>
     <button type="button" class="back" onclick={onBack} aria-label="Back from collection">
       <Icon name="arrow-left" size={14} /><span class="truncate">{channelLabel(parent.channel_slug)}</span>
     </button>
-    <span class="divider"></span>
+    <span class="divider" data-tauri-drag-region={dragRegion}></span>
     <Icon name="arena" size={20} />
-    <h1 class="truncate" oncontextmenu={(e) => onItemContextMenu(e, parent, () => onInspect(parent))}>{collection.title}</h1>
-    <span class="owner truncate">@{collection.owner}</span>
-    <span class="count font-mono-meta" aria-live="polite">
+    <h1 class="truncate" data-tauri-drag-region={dragRegion} oncontextmenu={(e) => onItemContextMenu(e, parent, () => onInspect(parent))}>{collection.title}</h1>
+    <span class="owner truncate" data-tauri-drag-region={dragRegion}>@{collection.owner}</span>
+    <span class="count font-mono-meta" data-tauri-drag-region={dragRegion} aria-live="polite">
       {#if pending}
         Archiving {collection.archived_blocks} / {collection.total_blocks}
       {:else}
@@ -299,6 +307,10 @@
       {/each}
     </div>
   </header>
+{/snippet}
+
+<section class="workspace" data-wzyrm-part="arena-collection" aria-label="Are.na collection">
+  {#if !onHeader}{@render topHeader()}{/if}
 
   <div class="toolbar">
     <div class="filters" role="group" aria-label="Filter by type">
@@ -458,12 +470,8 @@
   button:hover, a:hover { color: var(--ink-primary); background: var(--bg-hover); }
   button:disabled { color: var(--ink-muted); cursor: default; background: none; }
   button:focus-visible, a:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  header, .toolbar, .notice { flex: none; padding: 0 16px; border-bottom: 1px solid var(--border-hairline); }
-  header { height: var(--titlebar-height); border-top: 1px solid transparent; white-space: nowrap; }
-  header.inset { padding-left: var(--traffic-light-inset); }
-  @media (width < 48rem) {
-    header[data-tauri-drag-region] { padding-left: var(--traffic-light-inset); }
-  }
+  .toolbar, .notice { flex: none; padding: 0 16px; border-bottom: 1px solid var(--border-hairline); }
+  header.arena-header { justify-content: flex-start; gap: 6px; white-space: nowrap; font-size: 12px; color: var(--ink-primary); }
   .mobile { display: none; }
   .back { max-width: 18%; }
   .divider { width: 1px; height: 15px; margin: 0 6px; background: var(--border-subtle); }
@@ -569,17 +577,23 @@
     .actions :is(button, select) { min-width: 44px; min-height: 44px; justify-content: center; }
   }
   @media (max-width: 767px) { .desktop { display: none; } .mobile { display: flex; } }
+  @container toolbar (max-width: 710px) {
+    .owner, .modes span { display: none; }
+  }
+  @container toolbar (max-width: 490px) {
+    .back span, .count, .divider { display: none; }
+  }
   @container (max-width: 710px) {
-    .owner, .modes span, .domain { display: none; }
+    .domain { display: none; }
     .search { flex: 1; margin-left: 0; }
     .filters { width: 100%; }
-    .toolbar, header { padding-inline: 10px; }
+    .toolbar { padding-inline: 10px; }
     .scroll { padding: 12px 12px 110px; }
     .blocks { grid-template-columns: repeat(auto-fill, minmax(min(140px, 100%), 1fr)); gap: 10px; }
     .excerpt span { line-clamp: 4; -webkit-line-clamp: 4; }
   }
   @container (max-width: 490px) {
-    .back span, .count, .size, .divider { display: none; }
+    .size { display: none; }
     .list article, .list .target { gap: 8px; }
     .filters button { padding-inline: 5px; }
   }
