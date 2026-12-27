@@ -8,16 +8,19 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -640,6 +643,80 @@ type apiRoundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f apiRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+var (
+	apiTestExecMu    sync.Mutex
+	apiTestExecCache = map[string][]byte{}
+)
+
+// buildTestExecutable compiles a tiny native pure-Go executable that prints
+// output to stdout and exits 0. Payloads are cached per output string for the
+// lifetime of the test process so subtests and -count=N runs reuse the binary.
+func buildTestExecutable(t testing.TB, output string) []byte {
+	t.Helper()
+
+	apiTestExecMu.Lock()
+	if cached, ok := apiTestExecCache[output]; ok {
+		apiTestExecMu.Unlock()
+		return append([]byte(nil), cached...)
+	}
+	apiTestExecMu.Unlock()
+
+	buildDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(buildDir, "go.mod"), []byte("module teststub\n\ngo 1.21\n"), 0o600); err != nil {
+		t.Fatalf("write stub go.mod: %v", err)
+	}
+	src := fmt.Sprintf("package main\n\nimport \"os\"\n\nfunc main() {\n\t_, _ = os.Stdout.WriteString(%q)\n}\n", output)
+	if err := os.WriteFile(filepath.Join(buildDir, "main.go"), []byte(src), 0o600); err != nil {
+		t.Fatalf("write stub main.go: %v", err)
+	}
+
+	outName := "stub"
+	if runtime.GOOS == "windows" {
+		outName += ".exe"
+	}
+	outPath := filepath.Join(buildDir, outName)
+
+	goBin := "go"
+	if goroot := os.Getenv("GOROOT"); goroot != "" {
+		cand := filepath.Join(goroot, "bin", "go")
+		if runtime.GOOS == "windows" {
+			cand += ".exe"
+		}
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			goBin = cand
+		}
+	}
+
+	cmd := exec.Command(goBin, "build", "-trimpath", "-ldflags=-s -w", "-o", outPath, ".")
+	cmd.Dir = buildDir
+	cmd.Env = append(os.Environ(),
+		"GOOS="+runtime.GOOS,
+		"GOARCH="+runtime.GOARCH,
+		"CGO_ENABLED=0",
+		"GO111MODULE=on",
+		"GOTOOLCHAIN=local",
+		"GOWORK=off",
+		"GOFLAGS=",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build test executable: %v\n%s", err, out)
+	}
+
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read test executable: %v", err)
+	}
+	if len(raw) == 0 {
+		t.Fatal("compiled test executable is empty")
+	}
+
+	apiTestExecMu.Lock()
+	apiTestExecCache[output] = append([]byte(nil), raw...)
+	apiTestExecMu.Unlock()
+
+	return raw
+}
+
 func TestWave2ManagedYtdlpInstallAndRetryMedia(t *testing.T) {
 	t.Run("default", func(t *testing.T) { testManagedYtdlpInstall(t, "") })
 	t.Run("missing override", func(t *testing.T) { testManagedYtdlpInstall(t, filepath.Join(t.TempDir(), "missing")) })
@@ -652,9 +729,9 @@ func testManagedYtdlpInstall(t *testing.T, configured string) {
 		return model.TailscaleStatus{Mode: "serve"}
 	})
 
-	// Mock official GitHub Release download serving a real tiny shell script printing a version
-	script := []byte("#!/bin/sh\necho 2026.05.12\n")
-	sum := sha256.Sum256(script)
+	// Mock official GitHub Release download serving a tiny native executable printing a version
+	fixtureBin := buildTestExecutable(t, "2026.05.12\n")
+	sum := sha256.Sum256(fixtureBin)
 	sumHex := hex.EncodeToString(sum[:])
 	asset := tools.AssetName(runtime.GOOS, runtime.GOARCH)
 
@@ -671,7 +748,7 @@ func testManagedYtdlpInstall(t *testing.T, configured string) {
 			}
 			return &http.Response{
 				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(bytes.NewReader(script)),
+				Body:       io.NopCloser(bytes.NewReader(fixtureBin)),
 				Header:     make(http.Header),
 			}, nil
 		}),

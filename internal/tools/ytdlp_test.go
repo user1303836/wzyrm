@@ -5,15 +5,92 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 )
+
+var (
+	testExecMu    sync.Mutex
+	testExecCache = map[string][]byte{}
+)
+
+// buildTestExecutable compiles a tiny native pure-Go executable that prints
+// output to stdout and exits 0. Payloads are cached per output string for the
+// lifetime of the test process so repeated runs reuse the compiled bytes.
+func buildTestExecutable(t testing.TB, output string) []byte {
+	t.Helper()
+
+	testExecMu.Lock()
+	if cached, ok := testExecCache[output]; ok {
+		testExecMu.Unlock()
+		return append([]byte(nil), cached...)
+	}
+	testExecMu.Unlock()
+
+	buildDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(buildDir, "go.mod"), []byte("module teststub\n\ngo 1.21\n"), 0o600); err != nil {
+		t.Fatalf("write stub go.mod: %v", err)
+	}
+	src := fmt.Sprintf("package main\n\nimport \"os\"\n\nfunc main() {\n\t_, _ = os.Stdout.WriteString(%q)\n}\n", output)
+	if err := os.WriteFile(filepath.Join(buildDir, "main.go"), []byte(src), 0o600); err != nil {
+		t.Fatalf("write stub main.go: %v", err)
+	}
+
+	outName := "stub"
+	if runtime.GOOS == "windows" {
+		outName += ".exe"
+	}
+	outPath := filepath.Join(buildDir, outName)
+
+	goBin := "go"
+	if goroot := os.Getenv("GOROOT"); goroot != "" {
+		cand := filepath.Join(goroot, "bin", "go")
+		if runtime.GOOS == "windows" {
+			cand += ".exe"
+		}
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			goBin = cand
+		}
+	}
+
+	cmd := exec.Command(goBin, "build", "-trimpath", "-ldflags=-s -w", "-o", outPath, ".")
+	cmd.Dir = buildDir
+	cmd.Env = append(os.Environ(),
+		"GOOS="+runtime.GOOS,
+		"GOARCH="+runtime.GOARCH,
+		"CGO_ENABLED=0",
+		"GO111MODULE=on",
+		"GOTOOLCHAIN=local",
+		"GOWORK=off",
+		"GOFLAGS=",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build test executable: %v\n%s", err, out)
+	}
+
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read test executable: %v", err)
+	}
+	if len(raw) == 0 {
+		t.Fatal("compiled test executable is empty")
+	}
+
+	testExecMu.Lock()
+	testExecCache[output] = append([]byte(nil), raw...)
+	testExecMu.Unlock()
+
+	return raw
+}
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
@@ -47,7 +124,7 @@ func TestInstallOrUpdateVerifiesSHA256AndSingleFlight(t *testing.T) {
 	mgr := NewManager(dataDir, "")
 	mgr.SetReleaseBaseURL("https://releases.test/yt-dlp")
 
-	binaryPayload := []byte("#!/bin/sh\necho 2026.05.01\n")
+	binaryPayload := buildTestExecutable(t, "2026.05.01\n")
 	sum := sha256.Sum256(binaryPayload)
 	sumHex := hex.EncodeToString(sum[:])
 	asset := AssetName(mgr.goos, mgr.goarch)
@@ -79,9 +156,6 @@ func TestInstallOrUpdateVerifiesSHA256AndSingleFlight(t *testing.T) {
 			}
 		}),
 	})
-	mgr.versionProbe = func(ctx context.Context, binPath string) string {
-		return "2026.05.01"
-	}
 
 	var wg sync.WaitGroup
 	results := make([]ToolStatus, 3)
@@ -103,8 +177,8 @@ func TestInstallOrUpdateVerifiesSHA256AndSingleFlight(t *testing.T) {
 			t.Fatalf("unexpected result[%d]: %+v", i, results[i])
 		}
 	}
-	if assetDownloads.Load() > 3 {
-		t.Fatalf("unexpected download count %d", assetDownloads.Load())
+	if downloads := assetDownloads.Load(); downloads < 1 || downloads > 3 {
+		t.Fatalf("unexpected download count %d", downloads)
 	}
 
 	wantPath := mgr.ManagedPath()
@@ -112,13 +186,28 @@ func TestInstallOrUpdateVerifiesSHA256AndSingleFlight(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected installed binary at %s: %v", wantPath, err)
 	}
-	if info.Mode()&0o111 == 0 {
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		t.Fatalf("expected non-empty regular file at %s, got mode=%o size=%d", wantPath, info.Mode(), info.Size())
+	}
+	if runtime.GOOS == "windows" {
+		if !strings.HasSuffix(strings.ToLower(wantPath), ".exe") {
+			t.Fatalf("expected .exe managed path on Windows, got %q", wantPath)
+		}
+	} else if info.Mode()&0o111 == 0 {
 		t.Fatalf("expected executable mode on %s, got %o", wantPath, info.Mode())
+	}
+	if out, err := exec.CommandContext(context.Background(), wantPath, "--version").Output(); err != nil {
+		t.Fatalf("execute installed binary %s --version: %v", wantPath, err)
+	} else if got := strings.TrimSpace(string(out)); got != "2026.05.01" {
+		t.Fatalf("%s --version = %q, want %q", wantPath, got, "2026.05.01")
 	}
 
 	gotPath, managed := mgr.Resolve()
 	if gotPath != wantPath || !managed {
 		t.Fatalf("Resolve() = (%q, %v), want (%q, true)", gotPath, managed, wantPath)
+	}
+	if st := mgr.Status(context.Background()); !st.Installed || !st.Managed || st.Path != wantPath || st.Version != "2026.05.01" {
+		t.Fatalf("Status() = %+v, want installed managed version 2026.05.01 at %q", st, wantPath)
 	}
 }
 

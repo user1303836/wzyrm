@@ -391,7 +391,12 @@ func TestFindJSRuntimesCrossPlatformAndWindowsPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	unixRTs := findJSRuntimesForOS(filepath.Join(unixRoot, "data"), "darwin", unixHome, nil, nil, isExecutableForOS)
+	// On Windows NTFS, os.WriteFile(..., 0o755) does not set POSIX execute bits,
+	// so evaluate file executability using host OS semantics while exercising the
+	// darwin candidate lookup paths.
+	unixRTs := findJSRuntimesForOS(filepath.Join(unixRoot, "data"), "darwin", unixHome, nil, nil, func(p, _ string) bool {
+		return isExecutableForOS(p, runtime.GOOS)
+	})
 	if len(unixRTs) != 2 || unixRTs[0].Path != unixDeno || unixRTs[1].Path != unixBun {
 		t.Fatalf("unexpected Unix runtimes: %+v", unixRTs)
 	}
