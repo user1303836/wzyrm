@@ -22,7 +22,9 @@ func doReqRemote(h http.Handler, method, path, remoteAddr string, body []byte, h
 	}
 	req := httptest.NewRequest(method, path, rBody)
 	req.RemoteAddr = remoteAddr
-	req.Host = "127.0.0.1:7433"
+	if !req.URL.IsAbs() {
+		req.Host = "127.0.0.1:7433"
+	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}

@@ -6,9 +6,9 @@ data_dir = "~/.wzyrm"
 [server]
 # Default loopback listen address (pair with `tailscale serve --bg http://127.0.0.1:7433`)
 listen = "127.0.0.1:7433"
-# Optional public/tailnet base URL for link generation. Also allows its hostname for local access.
+# Optional hub URL for links. Only use a hostname you control, since it also allows local owner access.
 base_url = ""
-# Optional origin for read-only /s/ links, e.g. https://share.example.com
+# Optional origin for read-only /s/ links, e.g. https://share.example.com. Grants no additional access.
 share_base_url = ""
 # Max single-request multipart upload size (chunked uploads have no hard cap)
 max_direct_upload_mb = 64

@@ -212,20 +212,20 @@ func TestDNSRebindingHostCheck(t *testing.T) {
 
 	for _, host := range []string{
 		"rebind.example:7433", "rebind.example.:7433", "localhost.rebind.example:7433", "127.0.0.1.rebind.example:7433",
-		"studio.tail99.ts.net.rebind.example", "",
+		"studio.tail99.ts.net.rebind.example", "studio.other.ts.net", "wzyrm.other.ts.net", "stash.example.com.evil.test", "",
 	} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			for name, headers := range map[string]map[string]string{
 				"direct":       nil,
 				"forged login": {"Tailscale-User-Login": "forged"},
+				"forwarded":    {"X-Forwarded-Host": "studio.tail99.ts.net"},
 				"forged proxy": {"X-Forwarded-Host": "127.0.0.1:7433", "X-Forwarded-For": "127.0.0.1", "Tailscale-User-Login": "forged"},
 			} {
-				if code := do(method, host, loopback, headers); code != http.StatusUnauthorized && code != http.StatusForbidden {
-					t.Errorf("%s %s with Host %q = %d, want 401 or 403", name, method, host, code)
+				for _, remote := range []string{loopback, tailnet} {
+					if code := do(method, host, remote, headers); code != http.StatusUnauthorized && code != http.StatusForbidden {
+						t.Errorf("%s %s from %s with Host %q = %d, want 401 or 403", name, method, remote, host, code)
+					}
 				}
-			}
-			if code := do(method, host, tailnet, nil); code != http.StatusUnauthorized && code != http.StatusForbidden {
-				t.Errorf("tailnet %s with Host %q = %d, want 401 or 403", method, host, code)
 			}
 		}
 		if code := do(http.MethodGet, host, loopback, map[string]string{"Authorization": "Bearer " + token}); code != http.StatusOK {
@@ -234,7 +234,9 @@ func TestDNSRebindingHostCheck(t *testing.T) {
 	}
 
 	for _, host := range []string{
-		"127.0.0.1:7433", "localhost:7433", "LOCALHOST:7433", "[::1]:7433", "stash.example.com", "studio.tail99.ts.net", "studio.tail99.ts.net.", "studio",
+		"localhost", "localhost.", "localhost:7433", "LOCALHOST:7433", "127.0.0.1", "127.0.0.1:7433",
+		"[::1]", "[::1]:7433", "[fd7a:115c:a1e0::1]:443", "192.168.1.4:7433", "stash.example.com", "Stash.Example.com.:443",
+		"studio.tail99.ts.net", "studio.tail99.ts.net.", "studio", "STUDIO.:443",
 	} {
 		if code := do(http.MethodGet, host, loopback, nil); code != http.StatusOK {
 			t.Errorf("local GET with Host %q = %d, want 200", host, code)
@@ -249,14 +251,19 @@ func TestDNSRebindingHostCheck(t *testing.T) {
 		}
 	}
 
-	ts := httptest.NewServer(h)
-	defer ts.Close()
-	_, resp, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/v1/events", &websocket.DialOptions{
-		Host:       "rebind.example:7433",
-		HTTPHeader: http.Header{"Origin": []string{"http://rebind.example:7433"}},
-	})
-	if err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("rebound WebSocket: resp=%v err=%v, want 401", resp, err)
+	for _, remote := range []string{loopback, tailnet} {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.RemoteAddr = remote
+			h.ServeHTTP(w, r)
+		}))
+		defer ts.Close()
+		headers := http.Header{"Origin": {"http://rebind.example:7433"}}
+		checkEventsUpgrade(t, ts, "rebind.example:7433", headers, 401)
+		headers.Set("Tailscale-User-Login", "peer@example.com")
+		headers.Set("X-Forwarded-Host", "studio.tail99.ts.net")
+		checkEventsUpgrade(t, ts, "rebind.example:7433", headers, 401)
+		headers.Set("Origin", "https://studio.tail99.ts.net")
+		checkEventsUpgrade(t, ts, "studio.tail99.ts.net", headers, 101)
 	}
 }
 
@@ -297,7 +304,11 @@ func TestCORSAllowlistAndWebSocketOriginCheck(t *testing.T) {
 	}
 
 	// Trusted origins receive proper CORS headers.
-	for _, origin := range []string{"tauri://localhost", "http://localhost:5173", "http://127.0.0.1:7433", "chrome-extension://abcdefghijklmnop"} {
+	origins := []string{
+		"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:5173",
+		"http://127.0.0.1:7433", "http://[::1]:5173", "chrome-extension://abcdefghijklmnop",
+	}
+	for _, origin := range origins {
 		rec := doReq(h, http.MethodGet, "/api/v1/items", nil, map[string]string{"Origin": origin})
 		if rec.Header().Get("Access-Control-Allow-Origin") != origin {
 			t.Fatalf("trusted origin %q got ACAO=%q", origin, rec.Header().Get("Access-Control-Allow-Origin"))
@@ -322,13 +333,9 @@ func TestCORSAllowlistAndWebSocketOriginCheck(t *testing.T) {
 		t.Fatalf("expected 403 on untrusted WS Origin, got resp=%v err=%v", resp, err)
 	}
 
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
-		HTTPHeader: http.Header{"Origin": []string{"tauri://localhost"}},
-	})
-	if err != nil {
-		t.Fatalf("expected trusted WS Origin tauri://localhost to connect: %v", err)
+	for _, origin := range origins {
+		checkEventsUpgrade(t, ts, "127.0.0.1:7433", http.Header{"Origin": {origin}}, 101)
 	}
-	_ = conn.Close(websocket.StatusNormalClosure, "ok")
 }
 
 func TestShareDeletedItemBlockAndSecurityHeaders(t *testing.T) {
@@ -872,7 +879,11 @@ func TestUploadCompletionIsRetryableAfterDisconnect(t *testing.T) {
 	defer cancel()
 	req := httptest.NewRequestWithContext(disconnectAfterMove{ctx, tmp, cancel}, "POST", path, nil)
 	req.RemoteAddr = "127.0.0.1:55555"
+	req.Host = "localhost"
 	h.ServeHTTP(httptest.NewRecorder(), req)
+	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+		t.Fatal("first upload attempt did not consume the staging file")
+	}
 	retry := doReq(h, "POST", path, nil, nil)
 	if retry.Code != http.StatusOK || json.Unmarshal(retry.Body.Bytes(), sess) != nil || sess.Status != "complete" || sess.SHA256 == "" {
 		t.Fatalf("completion retry failed: %d %s", retry.Code, retry.Body)

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -86,11 +88,14 @@ type Server struct {
 	resolver   IdentityResolver
 	mux        *http.ServeMux
 	startedAt  time.Time
+
 	tsMu       sync.Mutex
 	tsProbe    TailscaleStatusProbe
+	tsProbing  chan struct{}
 	tsCacheTTL time.Duration
-	tsCachedAt  time.Time
-	tsCached          model.TailscaleStatus
+	tsCachedAt time.Time
+	tsCached   model.TailscaleStatus
+
 	remoteAccess      *tailscale.RemoteAccessManager
 	tsEnableServeFn   func(ctx context.Context, listenAddr string) (string, error)
 	tsDisableServeFn  func(ctx context.Context) (string, error)
@@ -255,6 +260,7 @@ func (s *Server) SetTailscaleProbe(fn TailscaleStatusProbe) {
 	defer s.tsMu.Unlock()
 	s.tsProbe = fn
 	s.tsCachedAt = time.Time{}
+	s.tsProbing = nil
 }
 
 // SetTailscaleCacheTTL overrides the short Tailscale status probe cache TTL.
@@ -263,6 +269,7 @@ func (s *Server) SetTailscaleCacheTTL(ttl time.Duration) {
 	defer s.tsMu.Unlock()
 	s.tsCacheTTL = ttl
 	s.tsCachedAt = time.Time{}
+	s.tsProbing = nil
 }
 
 func (s *Server) SetXDownloader(w *xdl.Worker) {
@@ -316,15 +323,36 @@ func (s *Server) mediaSettings(ctx context.Context) xdl.MediaSettings {
 	return xdl.EffectiveSettings(ctx, s.db, s.cfg)
 }
 
+func (s *Server) cachedTailscaleLocked() (model.TailscaleStatus, bool) {
+	if s.tsCachedAt.IsZero() || time.Since(s.tsCachedAt) >= s.tsCacheTTL {
+		return model.TailscaleStatus{}, false
+	}
+	return s.tsCached, true
+}
+
 func (s *Server) probeTailscale(ctx context.Context, refresh bool) model.TailscaleStatus {
 	s.tsMu.Lock()
-	probe := s.tsProbe
-	ttl := s.tsCacheTTL
-	if !refresh && ttl > 0 && !s.tsCachedAt.IsZero() && time.Since(s.tsCachedAt) < ttl {
-		cached := s.tsCached
+	// Share cold misses, including failures, without holding tsMu during CLI calls.
+	for !refresh && s.tsCacheTTL > 0 {
+		if cached, ok := s.cachedTailscaleLocked(); ok {
+			s.tsMu.Unlock()
+			return cached
+		}
+		if s.tsProbing == nil {
+			break
+		}
+		done := s.tsProbing
 		s.tsMu.Unlock()
-		return cached
+		select {
+		case <-done:
+			s.tsMu.Lock()
+		case <-ctx.Done():
+			return model.TailscaleStatus{}
+		}
 	}
+	probe := s.tsProbe
+	done := make(chan struct{})
+	s.tsProbing = done
 	s.tsMu.Unlock()
 
 	var st model.TailscaleStatus
@@ -342,8 +370,17 @@ func (s *Server) probeTailscale(ctx context.Context, refresh bool) model.Tailsca
 	}
 
 	s.tsMu.Lock()
-	s.tsCached = st
-	s.tsCachedAt = time.Now()
+	// A forced refresh or probe change supersedes any older result.
+	if s.tsProbing == done {
+		s.tsProbing = nil
+		if ctx.Err() == nil {
+			s.tsCached = st
+			s.tsCachedAt = time.Now()
+		}
+	} else if !refresh && s.tsCacheTTL > 0 {
+		st, _ = s.cachedTailscaleLocked()
+	}
+	close(done)
 	s.tsMu.Unlock()
 	return st
 }
@@ -662,152 +699,178 @@ func isPublicAPIPath(method, cleanPath string) bool {
 	return false
 }
 
+// An empty host signals a malformed authority. Port zero means no explicit port.
+func splitAuthority(raw string) (string, uint16) {
+	host := raw
+	var port uint16
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		host = raw[1 : len(raw)-1]
+	} else if strings.Contains(raw, ":") {
+		h, p, err := net.SplitHostPort(raw)
+		if err != nil {
+			return "", 0
+		}
+		n, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || n == 0 {
+			return "", 0
+		}
+		host, port = h, uint16(n)
+	}
+	if strings.HasPrefix(raw, "[") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return "", 0
+		}
+		return ip.String(), port
+	}
+	return dnsHostname(host), port
+}
+
+func dnsHostname(name string) string {
+	name = strings.TrimSuffix(name, ".")
+	if name == "" || len(name) > 253 {
+		return ""
+	}
+	for label := range strings.SplitSeq(name, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return ""
+		}
+		for _, c := range label {
+			if c == '-' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+				continue
+			}
+			return ""
+		}
+	}
+	return strings.ToLower(name)
+}
+
+func hubURLHostname(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+		return ""
+	}
+	host, _ := splitAuthority(u.Host)
+	return host
+}
+
 func (s *Server) isTrustedOrigin(origin string, r *http.Request) bool {
 	u, err := url.Parse(origin)
-	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(origin, "#") {
 		return false
 	}
 	if u.Path != "" && u.Path != "/" {
 		return false
 	}
-
-	scheme := strings.ToLower(u.Scheme)
-	hostname := strings.ToLower(u.Hostname())
-
-	switch scheme {
+	hostname, port := splitAuthority(u.Host)
+	if hostname == "" {
+		return false
+	}
+	switch u.Scheme {
 	case "tauri":
 		return hostname == "localhost"
 	case "chrome-extension", "moz-extension", "safari-web-extension":
-		return hostname != ""
+		return true
 	case "http", "https":
 		if hostname == "localhost" || hostname == "127.0.0.1" || hostname == "::1" || hostname == "tauri.localhost" {
 			return true
 		}
-		if sameOriginHost(u, r.Host) {
+		sameOriginHost := func(raw string) bool {
+			h, p := splitAuthority(raw)
+			return h == hostname && effectivePort(u.Scheme, p) == effectivePort(u.Scheme, port)
+		}
+		if sameOriginHost(r.Host) {
 			return true
 		}
-		if isLoopbackAddr(r.RemoteAddr) && s.cfg.Tailscale.TrustServeHeaders {
-			if fwdHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwdHost != "" && sameOriginHost(u, fwdHost) {
+		if isLoopbackRequest(r) && s.cfg.Tailscale.TrustServeHeaders {
+			if hosts := r.Header.Values("X-Forwarded-Host"); len(hosts) == 1 && sameOriginHost(strings.TrimSpace(hosts[0])) {
 				return true
 			}
 		}
-		return s.isTrustedTailscaleHost(hostname)
+		s.tsMu.Lock()
+		ts, _ := s.cachedTailscaleLocked()
+		s.tsMu.Unlock()
+		return s.isTrustedTailscaleHost(hostname, ts)
 	default:
 		return false
 	}
 }
 
-func sameOriginHost(u *url.URL, reqHost string) bool {
-	reqHost = strings.TrimSpace(reqHost)
-	if reqHost == "" {
-		return false
+func effectivePort(scheme string, port uint16) uint16 {
+	if port != 0 {
+		return port
 	}
-	return normalizeHostPort(u.Scheme, u.Host) == normalizeHostPort(u.Scheme, reqHost)
+	if scheme == "https" {
+		return 443
+	}
+	return 80
 }
 
-func normalizeHostPort(scheme, hostport string) string {
-	hostport = strings.ToLower(strings.TrimSpace(hostport))
-	h, p, err := net.SplitHostPort(hostport)
-	if err != nil {
-		h = strings.Trim(hostport, "[]")
-		switch strings.ToLower(scheme) {
-		case "https":
-			p = "443"
-		case "http":
-			p = "80"
-		}
-	}
-	return net.JoinHostPort(h, p)
-}
-
-func (s *Server) isTrustedTailscaleHost(hostname string) bool {
-	if hostname == "" {
+func (s *Server) isTrustedTailscaleHost(host string, ts model.TailscaleStatus) bool {
+	if host == "" {
 		return false
 	}
-	s.tsMu.Lock()
-	dnsName := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s.tsCached.DNSName), "."))
-	serveURL := strings.TrimSpace(s.tsCached.ServeURL)
-	s.tsMu.Unlock()
-
-	if dnsName != "" && hostname == dnsName {
-		return true
-	}
-	if serveURL != "" {
-		if su, err := url.Parse(serveURL); err == nil && strings.EqualFold(su.Hostname(), hostname) {
+	if ts.EmbeddedActive || strings.EqualFold(strings.TrimSpace(s.cfg.Tailscale.Mode), "tsnet") {
+		if host == dnsHostname(strings.TrimSpace(s.cfg.Tailscale.Hostname)) {
 			return true
 		}
 	}
-	if cfgHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s.cfg.Tailscale.Hostname), ".")); cfgHost != "" {
-		if hostname == cfgHost || (strings.HasSuffix(hostname, ".ts.net") && strings.HasPrefix(hostname, cfgHost+".")) {
-			return true
-		}
+	if !ts.Connected {
+		return false
 	}
-	return false
+	dns := dnsHostname(strings.TrimSpace(ts.DNSName))
+	short, _, _ := strings.Cut(dns, ".")
+	return host == dns || host == short || ts.ServeActive && host == hubURLHostname(ts.ServeURL)
 }
 
-// isTrustedHost blocks DNS rebinding. Browsers keep sending the page's domain as Host
-// after it resolves to this hub, and an IP literal can't be rebound.
+// A forwarded name can further restrict implicit access, never replace Host.
 func (s *Server) isTrustedHost(r *http.Request) bool {
-	u, err := url.Parse("http://" + r.Host)
-	if err != nil || u.Hostname() == "" {
+	if !s.trustedAuthority(r.Context(), r.Host) {
 		return false
 	}
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	if host == "localhost" || net.ParseIP(host) != nil {
-		return true
-	}
-	if base, err := url.Parse(strings.TrimSpace(s.cfg.Server.BaseURL)); err == nil && strings.EqualFold(base.Hostname(), host) {
-		return true
-	}
-	if s.isTrustedTailscaleHost(host) {
-		return true
-	}
-	// The cached name may be missing or stale just after startup or a rename.
-	// An aborted request must not cache a failed probe.
-	st := s.probeTailscale(context.WithoutCancel(r.Context()), false)
-	short, _, _ := strings.Cut(strings.ToLower(st.DNSName), ".")
-	return host == short || s.isTrustedTailscaleHost(host)
+	hosts := r.Header.Values("X-Forwarded-Host")
+	return len(hosts) == 0 || len(hosts) == 1 && s.trustedAuthority(r.Context(), strings.TrimSpace(hosts[0]))
 }
 
-func (s *Server) wsOriginPatterns(r *http.Request) []string {
-	patterns := []string{
-		"tauri://localhost",
-		"http://tauri.localhost",
-		"https://tauri.localhost",
-		"http://localhost",
-		"http://localhost:*",
-		"https://localhost",
-		"https://localhost:*",
-		"http://127.0.0.1",
-		"http://127.0.0.1:*",
-		"https://127.0.0.1",
-		"https://127.0.0.1:*",
-		"http://[::1]",
-		"http://[::1]:*",
-		"https://[::1]",
-		"https://[::1]:*",
-		"chrome-extension://*",
-		"moz-extension://*",
-		"safari-web-extension://*",
+func (s *Server) trustedAuthority(ctx context.Context, raw string) bool {
+	host, _ := splitAuthority(raw)
+	if host == "" {
+		return false
 	}
+	if _, err := netip.ParseAddr(host); err == nil || host == "localhost" {
+		return true
+	}
+	if host == hubURLHostname(s.cfg.Server.BaseURL) {
+		return true
+	}
+
 	s.tsMu.Lock()
-	dnsName := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s.tsCached.DNSName), "."))
-	serveURL := strings.TrimSpace(s.tsCached.ServeURL)
+	ts, fresh := s.cachedTailscaleLocked()
 	s.tsMu.Unlock()
-	if dnsName != "" {
-		patterns = append(patterns, "https://"+dnsName, "https://"+dnsName+":*", "http://"+dnsName, "http://"+dnsName+":*")
+	if s.isTrustedTailscaleHost(host, ts) {
+		return true
 	}
-	if serveURL != "" {
-		if su, err := url.Parse(serveURL); err == nil && su.Host != "" {
-			patterns = append(patterns, su.Scheme+"://"+su.Host)
-		}
+	if fresh {
+		return false
 	}
-	if isLoopbackAddr(r.RemoteAddr) && s.cfg.Tailscale.TrustServeHeaders {
-		if fwdHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwdHost != "" {
-			patterns = append(patterns, "https://"+fwdHost, "http://"+fwdHost)
-		}
+	// An aborted request must not cancel the shared status probe.
+	ts = s.probeTailscale(context.WithoutCancel(ctx), false)
+	return s.isTrustedTailscaleHost(host, ts)
+}
+
+func (s *Server) wsOriginPatterns(r *http.Request) ([]string, bool) {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return nil, true
 	}
-	return patterns
+	if !s.isTrustedOrigin(origin, r) {
+		return nil, false
+	}
+	// coder/websocket uses path.Match. Quote the IPv6 bracket in the validated origin.
+	return []string{strings.ReplaceAll(strings.TrimSuffix(origin, "/"), "[", "\\[")}, true
 }
 
 type authFailure struct {
@@ -873,8 +936,7 @@ func (s *Server) authenticate(r *http.Request) (AuthInfo, *authFailure) {
 		return AuthInfo{}, &authFailure{http.StatusUnauthorized, "pairing_required"}
 	}
 
-	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
-	loopback := isLoopbackAddr(r.RemoteAddr) && (local == nil || isLoopbackAddr(local.String()))
+	loopback := isLoopbackRequest(r)
 	if loopback && !forwardedRequest(r) {
 		return AuthInfo{ActorID: "local-owner", LocalOwner: true, Scopes: []string{"*"}}, nil
 	}
@@ -989,6 +1051,11 @@ func requireAnyItemWriteScope(w http.ResponseWriter, r *http.Request) (AuthInfo,
 	}
 	writeError(w, http.StatusForbidden, "missing required scope: items:write")
 	return a, false
+}
+
+func isLoopbackRequest(r *http.Request) bool {
+	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	return isLoopbackAddr(r.RemoteAddr) && (local == nil || isLoopbackAddr(local.String()))
 }
 
 func isLoopbackAddr(remoteAddr string) bool {

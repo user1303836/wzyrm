@@ -357,6 +357,12 @@ func TestShareOrigins(t *testing.T) {
 	if sh.URL != "https://share.example.org/s/"+sh.Token {
 		t.Fatal(sh.URL)
 	}
+	if rec := doReq(h, "GET", sh.URL, nil, nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), "shared") {
+		t.Fatalf("public share on share_base_url returned %d", rec.Code)
+	}
+	if rec := doReq(h, "GET", "https://share.example.org/api/v1/items", nil, nil); rec.Code != 401 {
+		t.Fatalf("private API on share_base_url returned %d, want 401", rec.Code)
+	}
 	for _, invalid := range []string{"https://user:password@example.org", "http://127.0.0.1:7433", "http://localhost", "file:///tmp", "https://example.com/?key=secret"} {
 		s.cfg.Server.ShareBaseURL = invalid
 		if s.shareBaseURL() != "" {

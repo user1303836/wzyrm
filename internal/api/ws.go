@@ -57,7 +57,8 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if origin := r.Header.Get("Origin"); origin != "" && !s.isTrustedOrigin(origin, r) {
+	patterns, ok := s.wsOriginPatterns(r)
+	if !ok {
 		writeError(w, http.StatusForbidden, "origin not allowed")
 		return
 	}
@@ -109,7 +110,7 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		OriginPatterns: s.wsOriginPatterns(r),
+		OriginPatterns: patterns,
 	})
 	if err != nil {
 		return

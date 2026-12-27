@@ -1162,10 +1162,14 @@ func TestTakeRound2F13ColdStoreBudgetCancellationAndCache(t *testing.T) {
 		defer cancel()
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/take/lookup", strings.NewReader(`{"sha256":"`+seedHash+`"}`)).WithContext(reqCtx)
 		req.RemoteAddr = "127.0.0.1:55555"
+		req.Host = "localhost"
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 
+		if rec.Code != http.StatusOK {
+			t.Fatalf("take lookup = %d, want 200", rec.Code)
+		}
 		if after := cold.opensAfterCancel.Load(); after != 0 {
 			t.Fatalf("issued %d Open calls after context cancellation, want 0", after)
 		}

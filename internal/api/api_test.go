@@ -59,7 +59,9 @@ func newTestServerAt(t testing.TB, tmp string) (*Server, *db.DB) {
 func doReq(h http.Handler, method, target string, body io.Reader, headers map[string]string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, body)
 	req.RemoteAddr = "127.0.0.1:55555"
-	req.Host = "127.0.0.1:7433"
+	if !req.URL.IsAbs() {
+		req.Host = "127.0.0.1:7433"
+	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
