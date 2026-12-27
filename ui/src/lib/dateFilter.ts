@@ -24,6 +24,10 @@ export function toLocalYMD(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+export function localDayKey(now = new Date()): string {
+  return toLocalYMD(now);
+}
+
 export function localYMDFromISO(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
@@ -39,6 +43,23 @@ function parseYMD(ymd: string): Date | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd) || ymd.startsWith('0000')) return null;
   const date = new Date(`${ymd}T12:00:00`);
   return toLocalYMD(date) === ymd ? date : null;
+}
+
+export function localDayDate(day: string, fallback = new Date()): Date {
+  return parseYMD(day) ?? fallback;
+}
+
+function asLocalDate(now: Date | string = new Date()): Date {
+  return typeof now === 'string' ? localDayDate(now) : now;
+}
+
+export function msUntilNextLocalDay(now = new Date()): number {
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+  return Math.max(1, next.getTime() - now.getTime());
+}
+
+export function isRelativeDatePreset(value: unknown): value is DateFilterPreset {
+  return value === 'today' || value === '7d' || value === '30d' || value === 'month';
 }
 
 export function parseDateInput(input: string, now = new Date()): string | null {
@@ -115,10 +136,10 @@ export function localDayEndISO(ymd: string): string | undefined {
   return date.toISOString();
 }
 
-function formatShortYMD(ymd: string): string {
+function formatShortYMD(ymd: string, now = new Date()): string {
   const d = parseYMD(ymd);
   if (!d) return ymd;
-  const curYear = new Date().getFullYear();
+  const curYear = now.getFullYear();
   return d.toLocaleDateString(undefined, {
     month: 'short',
     day: 'numeric',
@@ -135,58 +156,75 @@ export function buildPresetDateFilter(preset: DateFilterPreset, now = new Date()
   return { mode: 'range', from, to: today, preset };
 }
 
-export function resolveDateFilterParams(filter: DateFilterValue | null): ResolvedDateParams | null {
-  if (!filter) return null;
+export function refreshDateFilter(
+  filter: DateFilterValue | null,
+  now: Date | string = new Date()
+): DateFilterValue | null {
+  if (!filter || !isRelativeDatePreset(filter.preset)) return filter;
+  const next = buildPresetDateFilter(filter.preset, asLocalDate(now));
+  if (next.mode === filter.mode && next.from === filter.from && next.to === filter.to && next.preset === filter.preset) {
+    return filter;
+  }
+  return next;
+}
 
-  if (filter.mode === 'exact' && filter.from) {
-    const after = localDayStartISO(filter.from);
-    const before = localDayEndISO(filter.from);
+export function resolveDateFilterParams(
+  filter: DateFilterValue | null,
+  now: Date | string = new Date()
+): ResolvedDateParams | null {
+  if (!filter) return null;
+  const ref = asLocalDate(now);
+  const active = isRelativeDatePreset(filter.preset) ? buildPresetDateFilter(filter.preset, ref) : filter;
+
+  if (active.mode === 'exact' && active.from) {
+    const after = localDayStartISO(active.from);
+    const before = localDayEndISO(active.from);
     if (!after || !before) return null;
-    const today = toLocalYMD(new Date());
-    const label = filter.from === today ? 'Today' : formatShortYMD(filter.from);
+    const today = toLocalYMD(ref);
+    const label = active.from === today ? 'Today' : formatShortYMD(active.from, ref);
     return {
       after,
       before,
-      cacheKey: `exact:${filter.from}`,
+      cacheKey: `exact:${active.from}`,
       searchExpr: `after:${after} before:${before}`,
       label
     };
   }
 
-  if (filter.mode === 'after' && filter.from) {
-    const after = localDayStartISO(filter.from);
+  if (active.mode === 'after' && active.from) {
+    const after = localDayStartISO(active.from);
     if (!after) return null;
     return {
       after,
-      cacheKey: `after:${filter.from}`,
+      cacheKey: `after:${active.from}`,
       searchExpr: `after:${after}`,
-      label: `After ${formatShortYMD(filter.from)}`
+      label: `After ${formatShortYMD(active.from, ref)}`
     };
   }
 
-  if (filter.mode === 'before' && filter.to) {
-    const before = localDayEndISO(filter.to);
+  if (active.mode === 'before' && active.to) {
+    const before = localDayEndISO(active.to);
     if (!before) return null;
     return {
       before,
-      cacheKey: `before:${filter.to}`,
+      cacheKey: `before:${active.to}`,
       searchExpr: `before:${before}`,
-      label: `Before ${formatShortYMD(filter.to)}`
+      label: `Before ${formatShortYMD(active.to, ref)}`
     };
   }
 
-  if (filter.mode === 'range' && (filter.from || filter.to)) {
-    const [from, to] = orderedRange(filter.from || '', filter.to || '');
+  if (active.mode === 'range' && (active.from || active.to)) {
+    const [from, to] = orderedRange(active.from || '', active.to || '');
     const after = from ? localDayStartISO(from) : undefined;
     const before = to ? localDayEndISO(to) : undefined;
     if ((from && !after) || (to && !before)) return null;
     let label = '';
-    if (filter.preset === '7d') label = 'Last 7d';
-    else if (filter.preset === '30d') label = 'Last 30d';
-    else if (filter.preset === 'month') label = 'This month';
-    else if (from && to) label = `${formatShortYMD(from)} – ${formatShortYMD(to)}`;
-    else if (from) label = `After ${formatShortYMD(from)}`;
-    else label = `Before ${formatShortYMD(to)}`;
+    if (active.preset === '7d') label = 'Last 7d';
+    else if (active.preset === '30d') label = 'Last 30d';
+    else if (active.preset === 'month') label = 'This month';
+    else if (from && to) label = `${formatShortYMD(from, ref)} – ${formatShortYMD(to, ref)}`;
+    else if (from) label = `After ${formatShortYMD(from, ref)}`;
+    else label = `Before ${formatShortYMD(to, ref)}`;
 
     const exprParts: string[] = [];
     if (after) exprParts.push(`after:${after}`);
@@ -202,4 +240,138 @@ export function resolveDateFilterParams(filter: DateFilterValue | null): Resolve
   }
 
   return null;
+}
+
+export function matchesDateFilter(
+  iso: string,
+  params: Pick<ResolvedDateParams, 'after' | 'before'> | null
+): boolean {
+  if (!params) return true;
+  const saved = Date.parse(iso);
+  return !((params.after && saved < Date.parse(params.after)) || (params.before && saved > Date.parse(params.before)));
+}
+
+export interface WatchLocalDayTarget {
+  addEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
+  removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
+}
+
+export interface WatchLocalDayOptions {
+  now?: () => Date;
+  targetWindow?: (WatchLocalDayTarget & {
+    setTimeout?: (cb: () => void, ms: number) => ReturnType<typeof setTimeout> | number;
+    clearTimeout?: (id: number | undefined) => void;
+  }) | null;
+  targetDocument?: (WatchLocalDayTarget & { hidden?: boolean }) | null;
+  maxTimerMs?: number;
+}
+
+const DEFAULT_MAX_DAY_TIMER_MS = 3_600_000;
+const EARLY_WAKE_FLOOR_MS = 50;
+
+export function watchLocalDay(
+  onRollover: (day: string, at: Date) => void,
+  options: WatchLocalDayOptions = {}
+): () => void {
+  const now = options.now ?? (() => new Date());
+  const win = options.targetWindow !== undefined
+    ? options.targetWindow
+    : (typeof window !== 'undefined' ? window : null);
+  const doc = options.targetDocument !== undefined
+    ? options.targetDocument
+    : (typeof document !== 'undefined' ? document : null);
+  const maxTimerMs = Math.max(EARLY_WAKE_FLOOR_MS, options.maxTimerMs ?? DEFAULT_MAX_DAY_TIMER_MS);
+  const schedule = (fn: () => void, ms: number): ReturnType<typeof setTimeout> | number => (
+    win?.setTimeout ? win.setTimeout(fn, ms) : globalThis.setTimeout(fn, ms)
+  );
+  const cancel = (id: ReturnType<typeof setTimeout> | number) => {
+    if (win?.clearTimeout) win.clearTimeout(id as number);
+    else globalThis.clearTimeout(id as ReturnType<typeof setTimeout>);
+  };
+
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | number | undefined;
+  let lastDay = localDayKey(now());
+
+  const clear = () => {
+    if (timer !== undefined) {
+      cancel(timer);
+      timer = undefined;
+    }
+  };
+
+  const arm = (current: Date, fromEarlyWake = false) => {
+    clear();
+    if (stopped) return;
+    const remaining = msUntilNextLocalDay(current);
+    const delay = Math.min(maxTimerMs, fromEarlyWake && remaining < EARLY_WAKE_FLOOR_MS ? EARLY_WAKE_FLOOR_MS : remaining);
+    timer = schedule(onTimer, delay);
+  };
+
+  const check = (fromTimer = false) => {
+    if (stopped) return;
+    clear();
+    const current = now();
+    const nextDay = localDayKey(current);
+    let rolledOver = false;
+    try {
+      if (nextDay !== lastDay) {
+        lastDay = nextDay;
+        rolledOver = true;
+        onRollover(nextDay, current);
+      }
+    } finally {
+      if (!stopped) arm(now(), fromTimer && !rolledOver);
+    }
+  };
+
+  const onTimer = () => check(true);
+  const onWake = () => check(false);
+  const onVisibility = () => {
+    if (!doc?.hidden) check(false);
+  };
+
+  win?.addEventListener('focus', onWake);
+  win?.addEventListener('pageshow', onWake);
+  win?.addEventListener('online', onWake);
+  doc?.addEventListener('visibilitychange', onVisibility);
+  arm(now());
+
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    clear();
+    win?.removeEventListener('focus', onWake);
+    win?.removeEventListener('pageshow', onWake);
+    win?.removeEventListener('online', onWake);
+    doc?.removeEventListener('visibilitychange', onVisibility);
+  };
+}
+
+export interface LocalDayRolloverOptions {
+  getDay: () => string;
+  setDay: (day: string) => void;
+  getDateFilter: () => DateFilterValue | null;
+  onDateFilterRollover: (next: DateFilterValue, resolved: ResolvedDateParams | null, at: Date) => void;
+  onDayRollover?: (day: string, at: Date) => void;
+}
+
+export function createLocalDayRollover(opts: LocalDayRolloverOptions, watchOpts?: WatchLocalDayOptions) {
+  function sync(at = watchOpts?.now?.() ?? new Date()): boolean {
+    const day = localDayKey(at);
+    if (day === opts.getDay()) return false;
+    opts.setDay(day);
+    opts.onDayRollover?.(day, at);
+    const current = opts.getDateFilter();
+    const next = refreshDateFilter(current, at);
+    if (next && next !== current) {
+      opts.onDateFilterRollover(next, resolveDateFilterParams(next, at), at);
+    }
+    return true;
+  }
+
+  return {
+    sync,
+    start: () => watchLocalDay((_, at) => sync(at), watchOpts)
+  };
 }

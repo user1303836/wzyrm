@@ -1,9 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildDateFilter, buildPresetDateFilter, localDayEndISO, localDayStartISO, localYMDFromISO,
-  monthGrid, orderedRange, parseDateInput, resolveDateFilterParams, shiftDays, shiftMonths, toLocalYMD
+  buildDateFilter, buildPresetDateFilter, createLocalDayRollover, localDayDate, localDayKey,
+  localDayEndISO, localDayStartISO, localYMDFromISO, matchesDateFilter, monthGrid,
+  msUntilNextLocalDay, orderedRange, parseDateInput, refreshDateFilter, resolveDateFilterParams,
+  shiftDays, shiftMonths, toLocalYMD, watchLocalDay
 } from '../src/lib/dateFilter.ts';
+import { formatDateDivider } from '../src/lib/format.ts';
+import { stackDays } from '../src/lib/duplicateStacks.ts';
+import { matchFeedItem } from '../src/lib/feed.ts';
 
 const now = new Date(2026, 11, 14, 0, 15);
 
@@ -126,6 +131,303 @@ test('presets cover the requested number of local calendar days including today'
   ]) {
     const value = buildPresetDateFilter(preset, date);
     assert.deepEqual(value, { mode: 'range', from, to: '2026-01-03', preset });
-    assert.equal(resolveDateFilterParams(value).label, label);
+    assert.equal(resolveDateFilterParams(value, date).label, label);
   }
+});
+
+test('localDayKey and msUntilNextLocalDay compute exact local midnight boundaries', () => {
+  const beforeMidnight = new Date(2026, 11, 27, 23, 59, 39, 0);
+  assert.equal(localDayKey(beforeMidnight), '2026-12-27');
+  assert.equal(msUntilNextLocalDay(beforeMidnight), 21_000);
+
+  const exactMidnight = new Date(2026, 11, 28, 0, 0, 0, 0);
+  assert.equal(localDayKey(exactMidnight), '2026-12-28');
+  assert.equal(msUntilNextLocalDay(exactMidnight), 86_400_000);
+
+  const nyeHalfSec = new Date(2026, 11, 31, 23, 59, 59, 500);
+  assert.equal(localDayKey(nyeHalfSec), '2026-12-31');
+  assert.equal(msUntilNextLocalDay(nyeHalfSec), 500);
+
+  const leapEve = new Date(2024, 1, 28, 23, 59, 0, 0);
+  assert.equal(localDayKey(leapEve), '2024-02-28');
+  assert.equal(msUntilNextLocalDay(leapEve), 60_000);
+  assert.equal(toLocalYMD(localDayDate('2024-02-29')), '2024-02-29');
+});
+
+function createFakeHost(initialDate) {
+  let current = initialDate;
+  let nextId = 1;
+  const timers = new Map();
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const add = (map, type, fn) => {
+    if (!map.has(type)) map.set(type, new Set());
+    map.get(type).add(fn);
+  };
+  const remove = (map, type, fn) => {
+    map.get(type)?.delete(fn);
+  };
+  const emit = (map, type) => {
+    for (const fn of [...(map.get(type) ?? [])]) fn();
+  };
+  const targetWindow = {
+    addEventListener: (type, fn) => add(winListeners, type, fn),
+    removeEventListener: (type, fn) => remove(winListeners, type, fn),
+    setTimeout: (cb, ms) => {
+      const id = nextId++;
+      timers.set(id, { cb, ms });
+      return id;
+    },
+    clearTimeout: (id) => { timers.delete(id); }
+  };
+  const targetDocument = {
+    hidden: false,
+    addEventListener: (type, fn) => add(docListeners, type, fn),
+    removeEventListener: (type, fn) => remove(docListeners, type, fn)
+  };
+  return {
+    now: () => current,
+    setNow: (d) => { current = d; },
+    targetWindow,
+    targetDocument,
+    timers,
+    winListeners,
+    docListeners,
+    emitWin: (type) => emit(winListeners, type),
+    emitDoc: (type) => emit(docListeners, type),
+    fireTimer: () => {
+      const [id, entry] = [...timers.entries()][0] ?? [];
+      assert.ok(entry, 'expected an armed timer');
+      timers.delete(id);
+      entry.cb();
+    },
+    activeTimerDelay: () => [...timers.values()][0]?.ms,
+    listenerCount: () =>
+      [...winListeners.values(), ...docListeners.values()].reduce((sum, set) => sum + set.size, 0)
+  };
+}
+
+test('watchLocalDay rolls over at midnight, handles early wake without spinning, and cleans up completely', () => {
+  const host = createFakeHost(new Date(2026, 11, 27, 23, 59, 39, 0));
+  const seen = [];
+  const stop = watchLocalDay((day, at) => seen.push([day, at.getTime()]), {
+    now: host.now,
+    targetWindow: host.targetWindow,
+    targetDocument: host.targetDocument,
+    maxTimerMs: 3_600_000
+  });
+
+  assert.equal(host.timers.size, 1);
+  assert.equal(host.activeTimerDelay(), 21_000);
+  assert.equal(host.listenerCount(), 4);
+
+  // Early timer wakeup 2ms before midnight does not trigger rollover and applies early-wake floor.
+  host.setNow(new Date(2026, 11, 27, 23, 59, 59, 998));
+  host.fireTimer();
+  assert.deepEqual(seen, []);
+  assert.equal(host.activeTimerDelay(), 50);
+
+  // Crossing local midnight triggers rollover and arms bounded timer for the new day.
+  const midnight = new Date(2026, 11, 28, 0, 0, 0, 40);
+  host.setNow(midnight);
+  host.fireTimer();
+  assert.deepEqual(seen, [['2026-12-28', midnight.getTime()]]);
+  assert.equal(host.activeTimerDelay(), 3_600_000);
+
+  // Teardown cancels timer and removes every listener.
+  stop();
+  stop();
+  assert.equal(host.timers.size, 0);
+  assert.equal(host.listenerCount(), 0);
+});
+
+test('watchLocalDay detects rollover on visibilitychange, focus, pageshow, and online resume', () => {
+  for (const trigger of ['visibilitychange', 'focus', 'pageshow', 'online']) {
+    const host = createFakeHost(new Date(2026, 11, 27, 22, 0, 0));
+    const seen = [];
+    const stop = watchLocalDay((day) => seen.push(day), {
+      now: host.now,
+      targetWindow: host.targetWindow,
+      targetDocument: host.targetDocument
+    });
+
+    // Hidden tab visibilitychange does not fire rollover yet.
+    host.setNow(new Date(2026, 11, 28, 8, 15, 0));
+    if (trigger === 'visibilitychange') {
+      host.targetDocument.hidden = true;
+      host.emitDoc('visibilitychange');
+      assert.deepEqual(seen, []);
+      host.targetDocument.hidden = false;
+      host.emitDoc('visibilitychange');
+    } else {
+      host.emitWin(trigger);
+    }
+    assert.deepEqual(seen, ['2026-12-28'], trigger);
+
+    // Repeated wake events on the same day do not duplicate rollover.
+    host.emitWin('focus');
+    host.emitWin('online');
+    host.emitDoc('visibilitychange');
+    assert.deepEqual(seen, ['2026-12-28'], trigger);
+
+    stop();
+    assert.equal(host.timers.size, 0);
+    assert.equal(host.listenerCount(), 0);
+  }
+});
+
+test('watchLocalDay supports stopping inside onRollover without leaking a follow-up timer', () => {
+  const host = createFakeHost(new Date(2026, 11, 27, 23, 59, 50));
+  let stop;
+  let calls = 0;
+  stop = watchLocalDay(() => {
+    calls++;
+    stop();
+  }, {
+    now: host.now,
+    targetWindow: host.targetWindow,
+    targetDocument: host.targetDocument
+  });
+
+  host.setNow(new Date(2026, 11, 28, 0, 0, 1));
+  host.fireTimer();
+  assert.equal(calls, 1);
+  assert.equal(host.timers.size, 0);
+  assert.equal(host.listenerCount(), 0);
+});
+
+test('relative presets roll over cleanly while explicit fixed dates and custom ranges stay pinned', () => {
+  const day1 = new Date(2026, 11, 31, 23, 59, 39);
+  const day2 = new Date(2027, 0, 1, 0, 0, 5);
+
+  // All relative presets advance bounds across midnight & year/month boundary.
+  for (const [preset, expectedFrom, expectedTo, label] of [
+    ['today', '2027-01-01', undefined, 'Today'],
+    ['7d', '2026-12-26', '2027-01-01', 'Last 7d'],
+    ['30d', '2026-12-03', '2027-01-01', 'Last 30d'],
+    ['month', '2027-01-01', '2027-01-01', 'This month']
+  ]) {
+    const before = buildPresetDateFilter(preset, day1);
+    assert.equal(refreshDateFilter(before, day1), before);
+    const after = refreshDateFilter(before, day2);
+    assert.notEqual(after, before);
+    assert.equal(after.preset, preset);
+    assert.equal(after.from, expectedFrom);
+    assert.equal(after.to, expectedTo);
+    const resolved = resolveDateFilterParams(before, day2);
+    assert.equal(resolved.label, label);
+    assert.equal(resolved.after, localDayStartISO(expectedFrom));
+    assert.equal(resolved.before, localDayEndISO(expectedTo ?? expectedFrom));
+  }
+
+  // Fixed exact date stays pinned to Dec 31, 2026 across midnight while its label stops claiming Today.
+  const fixedExact = buildDateFilter('exact', '2026-12-31');
+  assert.equal(refreshDateFilter(fixedExact, day2), fixedExact);
+  const fixedDay1 = resolveDateFilterParams(fixedExact, day1);
+  const fixedDay2 = resolveDateFilterParams(fixedExact, day2);
+  assert.equal(fixedDay1.label, 'Today');
+  assert.notEqual(fixedDay2.label, 'Today');
+  assert.equal(fixedDay2.after, fixedDay1.after);
+  assert.equal(fixedDay2.before, fixedDay1.before);
+  assert.equal(fixedDay2.cacheKey, 'exact:2026-12-31');
+
+  // Fixed custom range, after, and before remain completely pinned.
+  for (const fixed of [
+    buildDateFilter('range', '2026-12-25', '2026-12-31'),
+    buildDateFilter('after', '2026-12-20'),
+    buildDateFilter('before', '2026-12-31')
+  ]) {
+    assert.equal(refreshDateFilter(fixed, day2), fixed);
+    assert.equal(resolveDateFilterParams(fixed, day2).after, resolveDateFilterParams(fixed, day1).after);
+    assert.equal(resolveDateFilterParams(fixed, day2).before, resolveDateFilterParams(fixed, day1).before);
+    assert.equal(resolveDateFilterParams(fixed, day2).cacheKey, resolveDateFilterParams(fixed, day1).cacheKey);
+  }
+});
+
+test('createLocalDayRollover refreshes active relative filters, preserves fixed dates, and matches live items', () => {
+  const day1 = new Date(2026, 11, 27, 23, 59, 39);
+  const day2 = new Date(2026, 11, 28, 0, 0, 5);
+  const host = createFakeHost(day1);
+
+  let localDay = localDayKey(day1);
+  let dateFilter = buildPresetDateFilter('today', day1);
+  const dayEvents = [];
+  const filterEvents = [];
+
+  const controller = createLocalDayRollover({
+    getDay: () => localDay,
+    setDay: (day) => { localDay = day; },
+    getDateFilter: () => dateFilter,
+    onDayRollover: (day) => dayEvents.push(day),
+    onDateFilterRollover: (next, resolved) => {
+      dateFilter = next;
+      filterEvents.push({ next, resolved });
+    }
+  }, {
+    now: host.now,
+    targetWindow: host.targetWindow,
+    targetDocument: host.targetDocument
+  });
+
+  const stop = controller.start();
+  assert.equal(controller.sync(day1), false);
+
+  const nav = { kind: 'channel', slug: 'general', threadId: null };
+  const preMidnightNote = {
+    id: 'pre', channel_id: 'ch1', channel_slug: 'general', thread_id: null,
+    body: 'before midnight', created_at: new Date(2026, 11, 27, 23, 59, 35).toISOString()
+  };
+  const remotePostMidnight = {
+    id: 'remote', channel_id: 'ch1', channel_slug: 'general', thread_id: null,
+    body: 'remote after midnight', created_at: new Date(2026, 11, 28, 0, 0, 2).toISOString()
+  };
+  const localPostMidnight = {
+    id: 'local', channel_id: 'ch1', channel_slug: 'general', thread_id: null,
+    body: 'local after midnight', created_at: new Date(2026, 11, 28, 0, 0, 4).toISOString()
+  };
+
+  // Before midnight, pre-midnight note matches Today.
+  const day1Params = resolveDateFilterParams(dateFilter, localDay);
+  assert.ok(matchFeedItem(preMidnightNote, nav, { typeFilter: 'all', dateFilter: day1Params, activeChannelId: 'ch1', device: { name: 'mac' } }));
+
+  // Cross midnight: timer triggers rollover to Dec 28.
+  host.setNow(day2);
+  host.fireTimer();
+  assert.equal(localDay, '2026-12-28');
+  assert.deepEqual(dayEvents, ['2026-12-28']);
+  assert.equal(filterEvents.length, 1);
+  assert.deepEqual(dateFilter, { mode: 'exact', from: '2026-12-28', preset: 'today' });
+
+  const day2Params = resolveDateFilterParams(dateFilter, localDay);
+  assert.equal(matchesDateFilter(preMidnightNote.created_at, day2Params), false);
+  assert.equal(matchFeedItem(preMidnightNote, nav, { typeFilter: 'all', dateFilter: day2Params, activeChannelId: 'ch1', device: { name: 'mac' } }), null);
+  assert.ok(matchFeedItem(remotePostMidnight, nav, { typeFilter: 'all', dateFilter: day2Params, activeChannelId: 'ch1', device: { name: 'mac' } }));
+  assert.ok(matchFeedItem(localPostMidnight, nav, { typeFilter: 'all', dateFilter: day2Params, activeChannelId: 'ch1', device: { name: 'mac' } }));
+
+  // Switch to a fixed date and cross another midnight: day updates, filter does NOT roll over.
+  dateFilter = buildDateFilter('exact', '2026-12-28');
+  const day3 = new Date(2026, 11, 29, 0, 0, 5);
+  host.setNow(day3);
+  host.emitWin('focus');
+  assert.equal(localDay, '2026-12-29');
+  assert.deepEqual(dayEvents, ['2026-12-28', '2026-12-29']);
+  assert.equal(filterEvents.length, 1);
+  assert.deepEqual(dateFilter, { mode: 'exact', from: '2026-12-28' });
+  const pinnedParams = resolveDateFilterParams(dateFilter, localDay);
+  assert.equal(pinnedParams.cacheKey, 'exact:2026-12-28');
+  assert.equal(matchesDateFilter(localPostMidnight.created_at, pinnedParams), true);
+  assert.equal(matchesDateFilter(new Date(2026, 11, 29, 0, 0, 2).toISOString(), pinnedParams), false);
+
+  stop();
+});
+
+test('date dividers and grid day groups update reactively across local midnight', () => {
+  const preMidnightISO = new Date(2026, 11, 27, 23, 59, 35).toISOString();
+  assert.equal(formatDateDivider(preMidnightISO, '2026-12-27'), 'Today');
+  assert.equal(formatDateDivider(preMidnightISO, '2026-12-28'), 'Yesterday');
+  assert.notEqual(formatDateDivider(preMidnightISO, '2026-12-29'), 'Yesterday');
+
+  const tile = { kind: 'note', key: 'n1', item: { id: 'n1', created_at: preMidnightISO, body: 'hi' } };
+  assert.equal(stackDays([tile], true, false, undefined, '2026-12-27').days[0].label, 'Today');
+  assert.equal(stackDays([tile], true, false, undefined, '2026-12-28').days[0].label, 'Yesterday');
 });

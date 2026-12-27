@@ -26,7 +26,7 @@
   import { filesStorageKey, selectVisible, type FileSort } from './lib/filesView';
   import type { LibraryHistory, LibraryPage, LibraryScope } from './lib/library';
   import { rememberOpened, remapRecentSearches } from './lib/exploreMemory';
-  import { matchedAttachments, taggedItem, type SelectionTagEditor } from './lib/tags';
+  import { matchedAttachments, type SelectionTagEditor } from './lib/tags';
   import type {
     Attachment,
     BackupStatus,
@@ -175,7 +175,7 @@
   import type { Draft } from './lib/drafts';
   import { rememberChannel, remapRecentChannels } from './lib/destinations';
   import { clipboardFiles, type CapturePost } from './lib/stagedFiles';
-  import { localYMDFromISO, resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
+  import { createLocalDayRollover, localDayKey, localYMDFromISO, matchesDateFilter, refreshDateFilter, resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
   import {
     BUILTIN_THEMES,
     createThemeSyncController,
@@ -255,11 +255,11 @@
   import { parseSearchFilters } from './lib/searchFilters';
   import { applyTimelineChange, compareCaptures, includeJumpTarget } from './lib/aroundTime';
   import { closeContextMenu, installLongPress, moreLikeThisAction, openButtonMenu, openContextMenu, renameFileAction, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
-  import { continuesCapture, sameFeedData } from './lib/feed';
+  import { continuesCapture, matchFeedItem, sameFeedData } from './lib/feed';
   import { lenses, remapSidebarFavorites, sidebarStorageKey } from './lib/sidebar';
   import {
     allowedViewModes, fileTypeFilters, fileTypeMatches, filterQuery, matchesType, remapSavedViewModes,
-    renameSavedViewMode, typeFilters, utilityActions, viewModeStorageKey, writeSavedViewMode, type UtilityId
+    renameSavedViewMode, semanticSliceKeyFor, typeFilters, utilityActions, viewModeStorageKey, writeSavedViewMode, type UtilityId
   } from './lib/workspace';
   import ViewSwitcher from './components/ViewSwitcher.svelte';
   import { fitViewport, phoneLayout, positionActionToast } from './lib/mobile';
@@ -298,7 +298,7 @@
   import { dropAction, selectionEntries, selectionFiles, type Destination, type WorkspaceSource } from './lib/dragTargets';
   import { provideShelfMembership } from './lib/shelfMembership.svelte';
   import { addedMessage, hasShelfSource, shelfEntry, shelfSources, ShelfStore, type ShelfTarget } from './lib/shelf';
-  import { acceptsHandoffs, fromOtherDevice, handoffSetting, liveArrival, type DeviceIdentity } from './lib/transfers';
+  import { acceptsHandoffs, handoffSetting, liveArrival, type DeviceIdentity } from './lib/transfers';
   import IncomingDeviceToast from './components/IncomingDeviceToast.svelte';
   import RecentDevices from './components/RecentDevices.svelte';
   import ShareDialog from './components/ShareDialog.svelte';
@@ -438,6 +438,7 @@
   let semanticSliceKey = '';
   let semanticLibraryId: string | null = null;
   let typeFilter = $state<TypeFilter>(initialWorkspace.typeFilter);
+  let localDay = $state(localDayKey());
   let dateFilter = $state<DateFilterValue | null>(initialWorkspace.dateFilter);
   let sort = $state<WorkspaceState['sort']>(initialWorkspace.sort);
   let gridDensity = $state<WorkspaceState['gridDensity']>(initialWorkspace.gridDensity);
@@ -747,7 +748,20 @@
 
   let disconnectWS: (() => void) | null = null;
 
-  const resolvedDateFilter = $derived(resolveDateFilterParams(dateFilter));
+  const resolvedDateFilter = $derived(resolveDateFilterParams(dateFilter, localDay));
+  const localDayRollover = createLocalDayRollover({
+    getDay: () => localDay,
+    setDay: (day) => localDay = day,
+    getDateFilter: () => dateFilter,
+    onDayRollover: (_, at) => navigation.rewrite((snap) => ({ ...snap, dateFilter: refreshDateFilter(snap.dateFilter, at) })),
+    onDateFilterRollover: (next, resolved) => {
+      dateFilter = next;
+      items = items.filter((it) => matchesDateFilter(it.created_at, resolved));
+      invalidateFeeds();
+      if (!auxiliaryWindow && !isPairRoute && !browserNeedsPairing) void loadFeed(activeNav);
+    }
+  });
+  onMount(() => (auxiliaryWindow || isPairRoute ? undefined : localDayRollover.start()));
 
   const inspectedItem = $derived(inspectedTarget && inspectedPost(inspectedTarget, items, semanticItems, pinnedItems, threadReplies));
 
@@ -970,7 +984,7 @@
   }));
 
   const streamItems = $derived(sort === 'newest' ? [...filteredItems].reverse() : filteredItems);
-  const streamDays = $derived(streamItems.map((it) => formatDateDivider(it.created_at)));
+  const streamDays = $derived(streamItems.map((it) => formatDateDivider(it.created_at, localDay)));
   const latestAtTop = $derived(viewMode === 'grid' ? sort !== 'oldest' : recentView);
   let arrivals = $state.raw<string[]>([]);
   const newItemCount = $derived.by(() => {
@@ -3687,16 +3701,7 @@
   }
 
   function semanticSliceId(nav: NavTarget, mode: SemanticGridMode): string {
-    const dateKey = resolvedDateFilter?.cacheKey ?? '';
-    const base =
-      nav.kind === 'channel'
-        ? `ch:${nav.slug}:${nav.threadId ?? ''}`
-        : nav.kind === 'lens'
-          ? `lens:${nav.lens}`
-          : nav.kind === 'tag'
-            ? `tag:${nav.tag}`
-            : `view:${nav.view.id}:${nav.view.query}`;
-    return [base, typeFilter, dateKey, mode].join('|');
+    return semanticSliceKeyFor(nav, typeFilter, resolvedDateFilter?.cacheKey ?? '', mode);
   }
 
   function semanticScopeKey(nav: NavTarget, mode: SemanticGridMode): string {
@@ -4062,6 +4067,7 @@
   }
 
   function showCalendar(button: HTMLButtonElement) {
+    localDayRollover.sync();
     revealFeed();
     dateTarget = button;
   }
@@ -4172,7 +4178,8 @@
 
   function handleChangeDateFilter(next: DateFilterValue | null) {
     const before = captureNavigation();
-    dateFilter = next;
+    localDay = localDayKey();
+    dateFilter = refreshDateFilter(next, localDay);
     if (!semanticView) loadingFeed = true;
     feedError = null;
     items = [];
@@ -4426,7 +4433,9 @@
 
   function applyWorkspace(state: WorkspaceState) {
     libraryRestore = state.library;
-    ({ viewMode, typeFilter, dateFilter, sort, gridDensity, sheet, filesSort } = state);
+    localDay = localDayKey();
+    ({ viewMode, typeFilter, sort, gridDensity, sheet, filesSort } = state);
+    dateFilter = refreshDateFilter(state.dateFilter, localDay);
   }
 
   function saveStreamPosition(snap: NavSnapshot | null) {
@@ -4891,31 +4900,7 @@
   }
 
   function itemForFeed(it: Item, nav: Exclude<NavTarget, { kind: 'view' }>): Item | null {
-    if (!matchesType(it, typeFilter)) return null;
-    if (resolvedDateFilter) {
-      const { after, before } = resolvedDateFilter;
-      const saved = Date.parse(it.created_at);
-      if ((after && saved < Date.parse(after)) || (before && saved > Date.parse(before))) return null;
-    }
-    if (nav.kind === 'channel') {
-      return (it.channel_slug === nav.slug || it.channel_id === activeChannel?.id) &&
-        (it.thread_id ?? null) === (nav.threadId ?? null) ? it : null;
-    }
-    if (nav.kind === 'tag') {
-      const kinds = typeFilter === 'file' ? ['document', 'file']
-        : ['image', 'video', 'audio'].includes(typeFilter) ? [typeFilter] : [];
-      return taggedItem(it, [nav.tag], kinds);
-    }
-    const archivedBlock = Boolean(it.thread_id && it.actor_id === 'system:arena');
-    switch (nav.lens) {
-      case 'everything': return !archivedBlock ? it : null;
-      case 'recent': return !archivedBlock && fromOtherDevice(it.source_device, it.actor_id, device) ? it : null;
-      case 'pinned': return it.pinned ? it : null;
-      case 'media': return it.attachments?.some((a) => a.kind === 'image' || a.kind === 'video') ? it : null;
-      case 'audio': return it.attachments?.some((a) => a.kind === 'audio') ? it : null;
-      case 'file': return it.attachments?.length ? it : null;
-      case 'link': return it.links?.length ? it : null;
-    }
+    return matchFeedItem(it, nav, { typeFilter, dateFilter: resolvedDateFilter, activeChannelId: activeChannel?.id, device });
   }
 
   function scheduleSavedViewRefresh() {
@@ -4936,6 +4921,7 @@
   }
 
   function upsertLocalItem(it: Item) {
+    localDayRollover.sync();
     if (trashSync.isItemDeleted(it)) return false;
     if (inspectedPost({ item: it }, items, semanticItems, pinnedItems, threadReplies) !== it ||
         (inspectedItem?.id === it.id && olderItem(it, inspectedItem)) ||
@@ -5617,6 +5603,7 @@
         ev.type === 'attachment.deleted' ||
         ev.type === 'link.ready')
     ) {
+      localDayRollover.sync();
       scheduleSemanticRefresh();
       if (activeTabDumpId) {
         scheduleTabDumpRefresh();
@@ -7028,7 +7015,7 @@
         </header>
 
         {#if dateTarget && panels}
-          <panels.DateFilterPopover trigger={dateTarget} value={dateFilter}
+          <panels.DateFilterPopover trigger={dateTarget} value={dateFilter} today={localDay}
             activeDates={new Set(filteredItems.map((item) => localYMDFromISO(item.created_at)))}
             onClose={() => dateTarget = null} onChange={handleChangeDateFilter} />
         {/if}
@@ -7412,7 +7399,7 @@
                   {onLibraryPage}
                   inspection={visibleInspection}
                   preferences={sheet}
-                  {quietMode}
+                  {quietMode} today={localDay}
                   onPreferences={changeSheet}
                   sort={filesSort}
                   onSort={changeFilesSort}

@@ -4,8 +4,8 @@
   import { dismissLayer } from '../lib/layerStack';
   import { untrack } from 'svelte';
   import {
-    buildDateFilter, buildPresetDateFilter, monthNames, orderedRange, parseDateInput,
-    resolveDateFilterParams, toLocalYMD,
+    buildDateFilter, buildPresetDateFilter, localDayDate, localDayKey, monthNames, orderedRange,
+    parseDateInput, resolveDateFilterParams, watchLocalDay,
     type DateFilterMode, type DateFilterPreset, type DateFilterValue
   } from '../lib/dateFilter';
   import CalendarMonth from './CalendarMonth.svelte';
@@ -15,12 +15,14 @@
     trigger,
     onClose,
     activeDates,
+    today: todayProp,
     onChange
   }: {
     value: DateFilterValue | null;
     trigger: HTMLButtonElement;
     onClose: () => void;
     activeDates?: Set<string>;
+    today?: string;
     onChange: (next: DateFilterValue | null) => void;
   } = $props();
 
@@ -35,8 +37,13 @@
 
   const initial = untrack(() => value);
   let calendar = $state<CalendarMonth>();
-  const now = new Date();
-  const today = toLocalYMD(now);
+  let trackedDay = $state(localDayKey());
+  $effect(() => {
+    if (todayProp !== undefined) return;
+    return watchLocalDay((day) => { trackedDay = day; });
+  });
+  const today = $derived(todayProp ?? trackedDay);
+  const now = $derived(localDayDate(today));
   let mode = $state<DateFilterMode>(initial?.mode ?? 'range');
   let fields = $state([
     dateText(initial?.mode === 'before' ? initial.to : initial?.from),
@@ -44,11 +51,36 @@
   ]);
   let editing = $state<number | null>(null);
   let showError = $state(false);
-  let cursor = $state(initial?.to ?? initial?.from ?? today);
+  let cursor = $state(initial?.to ?? initial?.from ?? untrack(() => today));
   let preview = $state('');
   let pickerYear = $state<number | null>(null);
 
-  const resolved = $derived(resolveDateFilterParams(value));
+  let syncedValue = untrack(() => value);
+  $effect(() => {
+    const next = value;
+    if (!next?.preset || !syncedValue?.preset || next.preset !== syncedValue.preset) {
+      syncedValue = next;
+      return;
+    }
+    if (next.from === syncedValue.from && next.to === syncedValue.to) return;
+    const prev = syncedValue;
+    syncedValue = next;
+    untrack(() => {
+      if (mode !== prev.mode) return;
+      const prevFields = [
+        dateText(prev.mode === 'before' ? prev.to : prev.from),
+        dateText(prev.mode === 'range' ? prev.to : '')
+      ];
+      if (fields[0] !== prevFields[0] || fields[1] !== prevFields[1]) return;
+      fields = [
+        dateText(next.mode === 'before' ? next.to : next.from),
+        dateText(next.mode === 'range' ? next.to : '')
+      ];
+      if (cursor === (prev.to ?? prev.from)) cursor = next.to ?? next.from ?? today;
+    });
+  });
+
+  const resolved = $derived(resolveDateFilterParams(value, now));
   const first = $derived(parseDateInput(fields[0], now));
   const second = $derived(mode === 'range' ? parseDateInput(fields[1], now) : null);
   const invalid = $derived([!!fields[0].trim() && !first, mode === 'range' && !!fields[1].trim() && !second]);

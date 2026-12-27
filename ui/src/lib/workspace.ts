@@ -1,8 +1,24 @@
 import type { IconName } from '../components/Icon.svelte';
-import type { Item, NavTarget, TypeFilter } from './types';
+import type { Item, NavTarget, SemanticGridMode, TypeFilter } from './types';
 import { matchedAttachments } from './tags.ts';
 
 export type ViewMode = 'stream' | 'grid' | 'list' | 'semantic';
+
+export function semanticSliceKeyFor(
+  nav: NavTarget,
+  typeFilter: TypeFilter,
+  dateKey: string,
+  mode: SemanticGridMode
+): string {
+  const base = nav.kind === 'channel'
+    ? `ch:${nav.slug}:${nav.threadId ?? ''}`
+    : nav.kind === 'lens'
+      ? `lens:${nav.lens}`
+      : nav.kind === 'tag'
+        ? `tag:${nav.tag}`
+        : `view:${nav.view.id}:${nav.view.query}`;
+  return [base, typeFilter, dateKey, mode].join('|');
+}
 
 export const viewModeStorageKey = (library: string | null) => `wzyrm_view_modes_v1:${library ?? 'local'}`;
 

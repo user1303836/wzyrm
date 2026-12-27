@@ -186,7 +186,8 @@ function packRun(run: Stacked<Tile>[], width: number, prefs: SheetPreferences) {
 
 export function stackDays<T extends Tile & { item: { created_at: string } }>(
   tiles: T[], groupByDate: boolean, stacking: boolean,
-  signatures = stacking ? imageSignatures(tiles) : undefined
+  signatures = stacking ? imageSignatures(tiles) : undefined,
+  today?: Date | string
 ) {
   const byDay = new Map<string, T[]>();
   for (const tile of tiles) {
@@ -197,7 +198,7 @@ export function stackDays<T extends Tile & { item: { created_at: string } }>(
   let stackCount = 0;
   const days: Day<T>[] = [];
   for (const [key, originals] of byDay) {
-    const label = groupByDate ? formatDateDivider(originals[0].item.created_at) : '';
+    const label = groupByDate ? formatDateDivider(originals[0].item.created_at, today) : '';
     const members: Stacked<T>[] = [];
     if (stacking) {
       for (const cluster of duplicateStacks(originals, signatures)) {

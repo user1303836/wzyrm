@@ -42,6 +42,7 @@
   let {
     items,
     quietMode,
+    today,
     preferences,
     onPreferences,
     inspection,
@@ -73,6 +74,7 @@
   }: {
     items: Item[];
     quietMode: boolean;
+    today?: string;
     selectedIds?: Set<string>;
     selectedPosts?: Item[];
     selectedAttachments?: Attachment[];
@@ -326,7 +328,7 @@
     return () => controller.abort();
   });
 
-  const grouped = $derived(stackDays(tiles, groupByDate, stacking, signatures));
+  const grouped = $derived(stackDays(tiles, groupByDate, stacking, signatures, today));
   const sheet = $derived(layoutStacks(grouped, collapsed, expanded, width, preferences));
   const frames = $derived(new Map(sheet.groups.flatMap(group => group.frames.map(frame => [frame.stack.lead, frame] as const))));
   const covers = $derived.by(() => {

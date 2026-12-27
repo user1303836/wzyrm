@@ -87,9 +87,12 @@ export function fileExtension(filename: string): string {
   return filename.slice(idx + 1).toUpperCase().slice(0, 5);
 }
 
-export function formatDateDivider(iso: string): string {
+export function formatDateDivider(iso: string, now: Date | string = new Date()): string {
   const d = new Date(iso);
-  const today = new Date();
+  const parsed = typeof now === 'string'
+    ? (/^\d{4}-\d{2}-\d{2}$/.test(now) ? new Date(`${now}T12:00:00`) : new Date(now))
+    : now;
+  const today = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
   const day = d.toDateString();
   if (day === today.toDateString()) return 'Today';
   const yesterday = new Date(today);

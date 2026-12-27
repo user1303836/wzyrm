@@ -1,4 +1,43 @@
-import type { Attachment, Item } from './types';
+import type { Attachment, Item, NavTarget, TypeFilter } from './types';
+import { matchesDateFilter, type ResolvedDateParams } from './dateFilter.ts';
+import { taggedItem } from './tags.ts';
+import { fromOtherDevice, type DeviceIdentity } from './transfers.ts';
+import { matchesType } from './workspace.ts';
+
+export interface FeedMatchContext {
+  typeFilter: TypeFilter;
+  dateFilter: Pick<ResolvedDateParams, 'after' | 'before'> | null;
+  activeChannelId?: string;
+  device: DeviceIdentity;
+}
+
+export function matchFeedItem(
+  it: Item,
+  nav: Exclude<NavTarget, { kind: 'view' }>,
+  ctx: FeedMatchContext
+): Item | null {
+  if (!matchesType(it, ctx.typeFilter)) return null;
+  if (!matchesDateFilter(it.created_at, ctx.dateFilter)) return null;
+  if (nav.kind === 'channel') {
+    return (it.channel_slug === nav.slug || it.channel_id === ctx.activeChannelId) &&
+      (it.thread_id ?? null) === (nav.threadId ?? null) ? it : null;
+  }
+  if (nav.kind === 'tag') {
+    const kinds = ctx.typeFilter === 'file' ? ['document', 'file']
+      : ['image', 'video', 'audio'].includes(ctx.typeFilter) ? [ctx.typeFilter] : [];
+    return taggedItem(it, [nav.tag], kinds);
+  }
+  const archivedBlock = Boolean(it.thread_id && it.actor_id === 'system:arena');
+  switch (nav.lens) {
+    case 'everything': return !archivedBlock ? it : null;
+    case 'recent': return !archivedBlock && fromOtherDevice(it.source_device, it.actor_id, ctx.device) ? it : null;
+    case 'pinned': return it.pinned ? it : null;
+    case 'media': return it.attachments?.some((a) => a.kind === 'image' || a.kind === 'video') ? it : null;
+    case 'audio': return it.attachments?.some((a) => a.kind === 'audio') ? it : null;
+    case 'file': return it.attachments?.length ? it : null;
+    case 'link': return it.links?.length ? it : null;
+  }
+}
 
 function standalone(item: Item) {
   return !item.pinned && !item.expires_at && !item._queued && !item.reply_thread_id && !item.reply_count &&
