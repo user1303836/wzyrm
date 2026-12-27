@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { get } from 'svelte/store';
 import {
-  checkInterval, compareVersions, composeUpdate, createUpdates, githubUpdate, hubUpdateNotice, releaseNotes, releasesUrl
+  androidUpdateEvent, checkInterval, compareVersions, composeUpdate, createUpdates,
+  detectAndroidEnvironment, effectiveCurrentVersion, expectedAndroidApkUrl, extractVerifiedAndroidApk,
+  githubUpdate, hubUpdateNotice, parseAndroidUpdateEvent, releaseNotes, releasesUrl, resolveUpdateAction
 } from '../src/lib/updates.ts';
 
 const info = { current_version: '0.3.1', platform: 'macos', arch: 'aarch64', can_install: true, reason: null };
@@ -301,4 +303,254 @@ test('teardown aborts the browser request and prevents further checks', async t 
   assert.equal(mock.mock.callCount(), 1);
   assert.equal(mock.mock.calls[0].arguments[1].signal.aborted, true);
   assert.equal(get(updates).error, '');
+});
+
+const apkSha = 'A'.repeat(32) + 'b'.repeat(32);
+const apkUrl0433 = `${releasesUrl}/download/v0.4.33/wzyrm-android-v0.4.33.apk`;
+const release0433 = {
+  tag_name: 'v0.4.33',
+  published_at: '2026-12-26T18:00:00Z',
+  body: '### Fixed\n\n- Mobile updates.',
+  assets: [
+    { name: 'wzyrm-macos.dmg', browser_download_url: `${releasesUrl}/download/v0.4.33/wzyrm-macos.dmg` },
+    { name: 'wzyrm-android-v0.4.33.apk', browser_download_url: apkUrl0433, digest: `sha256:${apkSha}` }
+  ]
+};
+
+test('Android APK asset extraction enforces exact GitHub release URL and normalizes valid sha256 digests', () => {
+  assert.equal(expectedAndroidApkUrl('v0.4.33'), apkUrl0433);
+  assert.equal(expectedAndroidApkUrl('bad'), null);
+  assert.deepEqual(extractVerifiedAndroidApk('0.4.33', release0433.assets), {
+    url: apkUrl0433,
+    sha256: apkSha.toLowerCase()
+  });
+  assert.deepEqual(extractVerifiedAndroidApk('0.4.33', [{ browser_download_url: apkUrl0433 }]), {
+    url: apkUrl0433
+  });
+  assert.deepEqual(
+    extractVerifiedAndroidApk('0.4.33', [{ browser_download_url: apkUrl0433, digest: 'sha512:' + 'a'.repeat(128) }]),
+    { url: apkUrl0433 }
+  );
+  assert.deepEqual(
+    extractVerifiedAndroidApk('0.4.33', [{ browser_download_url: apkUrl0433, digest: 'sha256:short' }]),
+    { url: apkUrl0433 }
+  );
+  for (const badUrl of [
+    'http://github.com/user1303836/wzyrm/releases/download/v0.4.33/wzyrm-android-v0.4.33.apk',
+    'https://evil.example/user1303836/wzyrm/releases/download/v0.4.33/wzyrm-android-v0.4.33.apk',
+    'https://github.com/other/wzyrm/releases/download/v0.4.33/wzyrm-android-v0.4.33.apk',
+    `${releasesUrl}/download/v0.4.32/wzyrm-android-v0.4.32.apk`,
+    `${releasesUrl}/download/v0.4.33/wzyrm-android-v0.4.32.apk`,
+    `${releasesUrl}/download/v0.4.33/../v0.4.33/wzyrm-android-v0.4.33.apk`,
+    `${apkUrl0433}?evil=1`,
+    `${apkUrl0433}#frag`
+  ]) {
+    assert.equal(extractVerifiedAndroidApk('0.4.33', [{ browser_download_url: badUrl, digest: `sha256:${apkSha}` }]), null);
+  }
+  const update = githubUpdate('0.4.32', release0433);
+  assert.equal(update.status, 'available');
+  assert.equal(update.android_apk_url, apkUrl0433);
+  assert.equal(update.android_apk_sha256, apkSha.toLowerCase());
+});
+
+test('Android environment detection covers native bridge, legacy v0.4.32/v0.4.33 APKs, Android Chrome, and web', () => {
+  const androidUa = 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/156.0 Mobile Safari/537.36';
+  const nativeEnv = detectAndroidEnvironment({
+    userAgent: `${androidUa} wzyrm-android/0.4.32`,
+    bridge: { getAppVersion: () => '0.4.34', installUpdate: () => true }
+  });
+  assert.equal(nativeEnv.isAndroidApp, true);
+  assert.equal(nativeEnv.isAndroidBrowser, false);
+  assert.equal(nativeEnv.appVersion, '0.4.34');
+  assert.equal(nativeEnv.canNativeInstall, true);
+
+  const legacyEnv = detectAndroidEnvironment({
+    userAgent: `${androidUa} wzyrm-android/0.4.32`,
+    bridge: { openHubSettings: () => {}, onThemeChanged: () => {} }
+  });
+  assert.equal(legacyEnv.isAndroidApp, true);
+  assert.equal(legacyEnv.isAndroidBrowser, false);
+  assert.equal(legacyEnv.appVersion, '0.4.32');
+  assert.equal(legacyEnv.canNativeInstall, false);
+
+  const throwingBridge = detectAndroidEnvironment({
+    userAgent: `${androidUa} wzyrm-android/0.4.33-debug`,
+    bridge: { getAppVersion: () => { throw new Error('bridge error'); } }
+  });
+  assert.equal(throwingBridge.appVersion, '0.4.33-debug');
+
+  const testUa = detectAndroidEnvironment({ userAgent: `${androidUa} wzyrm-android/test`, bridge: null });
+  assert.equal(testUa.isAndroidApp, true);
+  assert.equal(testUa.appVersion, '');
+
+  const chromeEnv = detectAndroidEnvironment({ userAgent: androidUa, bridge: null });
+  assert.equal(chromeEnv.isAndroidApp, false);
+  assert.equal(chromeEnv.isAndroidBrowser, true);
+  assert.equal(chromeEnv.canNativeInstall, false);
+
+  const webEnv = detectAndroidEnvironment({
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) AppleWebKit/605.1.15 Safari/605.1.15',
+    bridge: null
+  });
+  assert.equal(webEnv.isAndroidApp, false);
+  assert.equal(webEnv.isAndroidBrowser, false);
+});
+
+test('effectiveCurrentVersion and Android updates compare both Android app and Hub versions', async t => {
+  assert.equal(effectiveCurrentVersion('0.4.32', '0.4.32'), '0.4.32');
+  assert.equal(effectiveCurrentVersion('0.4.32', '0.4.33'), '0.4.32');
+  assert.equal(effectiveCurrentVersion('0.4.33', '0.4.32'), '0.4.32');
+  assert.equal(effectiveCurrentVersion('0.4.33', '0.4.33'), '0.4.33');
+  assert.equal(effectiveCurrentVersion('0.4.32', 'dev'), '0.4.32');
+  assert.equal(effectiveCurrentVersion('', '0.4.32'), '0.4.32');
+  assert.equal(effectiveCurrentVersion('', 'dev'), '');
+
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(Response.json(release0433)));
+
+  // Android app v0.4.32 connected to already-updated Hub v0.4.33 still sees v0.4.33 available.
+  const behindApp = createUpdates(undefined, {
+    storage: preferences(),
+    android: { isAndroidApp: true, isAndroidBrowser: false, appVersion: '0.4.32', canNativeInstall: false }
+  });
+  behindApp.setHubVersion('0.4.33');
+  assert.equal(get(behindApp).current, '0.4.32');
+  assert.equal(get(behindApp).hubVersion, '0.4.33');
+  await behindApp.check();
+  assert.equal(get(behindApp).result.status, 'available');
+  assert.equal(get(behindApp).result.version, '0.4.33');
+  assert.equal(get(behindApp).reminder, '0.4.33');
+
+  // Android app v0.4.32 connected to a dev hub still checks updates via Android app version.
+  const devHub = createUpdates(undefined, {
+    storage: preferences(),
+    android: { isAndroidApp: true, isAndroidBrowser: false, appVersion: '0.4.32', canNativeInstall: false }
+  });
+  devHub.setHubVersion('dev');
+  await devHub.check();
+  assert.equal(get(devHub).result.status, 'available');
+
+  // Android app v0.4.33 checks before hub version loads, then learns Hub is v0.4.32 -> reminder appears without re-fetch.
+  const behindHub = createUpdates(undefined, {
+    storage: preferences(),
+    android: { isAndroidApp: true, isAndroidBrowser: false, appVersion: '0.4.33', canNativeInstall: false }
+  });
+  await behindHub.check();
+  assert.equal(get(behindHub).result.status, 'up_to_date');
+  assert.equal(get(behindHub).reminder, '');
+  behindHub.setHubVersion('0.4.32');
+  assert.equal(get(behindHub).current, '0.4.32');
+  assert.equal(get(behindHub).reminder, '0.4.33');
+});
+
+test('resolveUpdateAction selects the right primary control across desktop, Android app, legacy APK, and browsers', () => {
+  const withApk = githubUpdate('0.4.32', release0433);
+  const withoutApk = githubUpdate('0.4.32', { tag_name: 'v0.4.33', assets: [] });
+
+  assert.deepEqual(
+    resolveUpdateAction({ ...withApk, can_install: true, update_id: 1, download_url: apkUrl0433 },
+      { isAndroidApp: false, isAndroidBrowser: false, canAndroidInstall: false, androidAppVersion: '' }, true),
+    { kind: 'desktop-install' }
+  );
+  assert.deepEqual(
+    resolveUpdateAction(withApk,
+      { isAndroidApp: false, isAndroidBrowser: false, canAndroidInstall: false, androidAppVersion: '' }, true),
+    { kind: 'link', label: 'Download Release', href: `${releasesUrl}/tag/v0.4.33` }
+  );
+  assert.deepEqual(
+    resolveUpdateAction(withApk,
+      { isAndroidApp: true, isAndroidBrowser: false, canAndroidInstall: true, androidAppVersion: '0.4.32' }, false),
+    { kind: 'android-native-install', label: 'Update Android app' }
+  );
+  assert.deepEqual(
+    resolveUpdateAction(withoutApk,
+      { isAndroidApp: true, isAndroidBrowser: false, canAndroidInstall: true, androidAppVersion: '0.4.32' }, false),
+    { kind: 'link', label: 'Download v0.4.33', href: `${releasesUrl}/tag/v0.4.33` }
+  );
+  assert.deepEqual(
+    resolveUpdateAction(withApk,
+      { isAndroidApp: true, isAndroidBrowser: false, canAndroidInstall: false, androidAppVersion: '0.4.32' }, false),
+    { kind: 'link', label: 'Download Android APK', href: apkUrl0433 }
+  );
+  assert.deepEqual(
+    resolveUpdateAction(withApk,
+      { isAndroidApp: true, isAndroidBrowser: false, canAndroidInstall: true, androidAppVersion: '0.4.33' }, false),
+    { kind: 'link', label: 'Download v0.4.33', href: `${releasesUrl}/tag/v0.4.33` }
+  );
+  assert.deepEqual(
+    resolveUpdateAction(withApk,
+      { isAndroidApp: false, isAndroidBrowser: true, canAndroidInstall: false, androidAppVersion: '' }, false),
+    { kind: 'link', label: 'Download Android APK', href: apkUrl0433 }
+  );
+  assert.deepEqual(
+    resolveUpdateAction(withoutApk,
+      { isAndroidApp: false, isAndroidBrowser: true, canAndroidInstall: false, androidAppVersion: '' }, false),
+    { kind: 'link', label: 'Download v0.4.33', href: `${releasesUrl}/tag/v0.4.33` }
+  );
+  assert.deepEqual(
+    resolveUpdateAction(withApk,
+      { isAndroidApp: false, isAndroidBrowser: false, canAndroidInstall: false, androidAppVersion: '' }, false),
+    { kind: 'link', label: 'Download v0.4.33', href: `${releasesUrl}/tag/v0.4.33` }
+  );
+});
+
+test('Android native install invokes bridge with verified APK metadata and tracks wzyrm:android-update lifecycle', async t => {
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(Response.json(release0433)));
+  const calls = [];
+  let accept = true;
+  const target = new EventTarget();
+  const emit = detail => target.dispatchEvent(new CustomEvent(androidUpdateEvent, { detail }));
+  const bridge = {
+    getAppVersion: () => '0.4.32',
+    installUpdate: (url, version, sha256) => {
+      calls.push([url, version, sha256]);
+      return accept;
+    }
+  };
+  const updates = createUpdates(undefined, {
+    storage: preferences(),
+    android: detectAndroidEnvironment({ userAgent: 'wzyrm-android/0.4.32', bridge }),
+    eventTarget: target
+  });
+  updates.setHubVersion('0.4.33');
+  await updates.check();
+  await updates.install();
+  await updates.install(); // deduplicated while active
+  assert.deepEqual(calls, [[apkUrl0433, '0.4.33', apkSha.toLowerCase()]]);
+  assert.deepEqual(get(updates).progress, { stage: 'downloading', downloaded_bytes: 0, total_bytes: null, percent: null });
+
+  emit({ stage: 'downloading', version: '0.4.33', downloaded_bytes: 500, total_bytes: 1000, percent: 50 });
+  assert.deepEqual(get(updates).progress, { stage: 'downloading', downloaded_bytes: 500, total_bytes: 1000, percent: 50 });
+  emit({ stage: 'verifying', version: '0.4.33' });
+  assert.deepEqual(get(updates).progress, { stage: 'verifying' });
+  emit({ stage: 'permission_required', version: '0.4.33', message: 'Enable Unknown Apps in Settings.' });
+  assert.deepEqual(get(updates).progress, { stage: 'permission_required', message: 'Enable Unknown Apps in Settings.' });
+  emit({ stage: 'installing', version: '0.4.33' });
+  assert.deepEqual(get(updates).progress, { stage: 'installing' });
+  emit({ stage: 'idle', version: '0.4.33' });
+  assert.equal(get(updates).progress, null);
+  assert.equal(get(updates).error, '');
+
+  // Synchronous rejection returns false, then async error event replaces fallback message.
+  accept = false;
+  await updates.install();
+  assert.equal(get(updates).progress, null);
+  assert.match(get(updates).error, /Couldn’t start/);
+  emit({ stage: 'error', version: '0.4.33', message: 'SHA-256 verification failed.' });
+  assert.equal(get(updates).error, 'SHA-256 verification failed.');
+  emit({ stage: 'downloading', downloaded_bytes: 10, total_bytes: 100, percent: 10 });
+  assert.equal(get(updates).progress, null);
+
+  // Event parsing handles clamping and invalid payloads.
+  assert.deepEqual(
+    parseAndroidUpdateEvent({ stage: 'downloading', downloaded_bytes: 25, total_bytes: 100, percent: null }),
+    { stage: 'downloading', downloaded_bytes: 25, total_bytes: 100, percent: 25 }
+  );
+  assert.equal(parseAndroidUpdateEvent({ stage: 'unknown' }), null);
+
+  // Teardown unsubscribes from androidUpdateEvent.
+  accept = true;
+  await updates.install();
+  updates.destroy();
+  emit({ stage: 'error', message: 'after destroy' });
+  assert.notEqual(get(updates).error, 'after destroy');
 });

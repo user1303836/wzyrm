@@ -1,5 +1,6 @@
 import { isLanHubUrl, isSessionRejection, normalizePairingCode, pairingState, type PairingLink } from './pairing.ts';
 import type { PairingClaimResponse, PairingPollResponse, PairingRequestResponse } from './types';
+import type { WzyrmAndroidBridge } from './updates.ts';
 
 export interface PairingConfirmation {
   name: string;
@@ -55,7 +56,7 @@ interface AndroidSession {
 declare global {
   interface Window {
     WzyrmSession?: AndroidSession;
-    WzyrmAndroid?: { openHubSettings(): void };
+    WzyrmAndroid?: WzyrmAndroidBridge;
   }
 }
 

@@ -395,7 +395,7 @@
     </span>
     {#if updateVersion || updating}
       <button type="button" onclick={onOpenUpdates} title="View updates in Settings"
-        class="inline-flex items-center gap-1 max-w-[40vw] px-1.5 py-0.5 rounded-sm bg-[var(--bg-selected)] text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
+        class="inline-flex items-center gap-1 max-w-[50vw] sm:max-w-[40vw] px-1.5 py-0.5 rounded-sm bg-[var(--bg-selected)] text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
         <Icon name="download" size={12} />
         <span class="truncate font-mono-meta text-[10.5px]">{updating ? 'Updating…' : `Update · v${updateVersion}`}</span>
       </button>

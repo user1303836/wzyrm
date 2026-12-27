@@ -584,7 +584,7 @@
   });
   const hubNotice = $derived.by(() => {
     void connectionRevision;
-    return hubUpdateNotice(hubVersion, desktopVersion, isLoopbackHub(getEffectiveHubUrl()));
+    return hubUpdateNotice(hubVersion, desktopVersion || $updates.androidAppVersion || undefined, isLoopbackHub(getEffectiveHubUrl()));
   });
   let connectionAttempt = 0;
   let recentRevision = $state(0);
@@ -7790,7 +7790,7 @@
         bottomSpace={composeHeight + shelfHeight + (newItemCount && !latestAtTop ? 36 : 0) + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
     {/key}
     <StatusStrip
-      appVersion={desktopVersion} {hubNotice} updateVersion={$updates.reminder} updating={!!$updates.progress}
+      appVersion={desktopVersion || $updates.androidAppVersion || undefined} {hubNotice} updateVersion={$updates.reminder} updating={!!$updates.progress}
       onOpenUpdates={() => openUpdates()} onOpenHubNotice={() => { openSettings('general'); updatesRequest++; }}
       {wsConnected} {isOffline} {offlineDrops} {channels} retryingOutbox={flushingQueue || changingDrop || saving > 0}
       {reconnectingStorage} status={statusInfo} {serverInfo} migration={storageMigration} {activeImport}

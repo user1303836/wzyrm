@@ -19,9 +19,15 @@ async function workspace(t, mode, options = {}) {
   const releaseNotesBody = options.notes !== undefined ? options.notes : notes;
   const releaseVersion = options.version ?? '0.3.2';
   const pubDate = options.pubDate ?? null;
+  const hubVersion = options.hubVersion ?? (desktop ? '0.3.0' : '0.3.1');
+  const serverRole = options.serverRole ?? 'nas';
+  const theme = options.theme ?? 'light';
   const context = await browser.newContext({
     serviceWorkers: 'block',
-    viewport: options.viewport ?? (desktop ? { width: 960, height: 640 } : { width: 320, height: 568 })
+    viewport: options.viewport ?? (desktop ? { width: 960, height: 640 } : { width: 320, height: 568 }),
+    isMobile: options.isMobile ?? false,
+    hasTouch: options.hasTouch ?? false,
+    userAgent: options.userAgent
   });
   const page = await context.newPage();
   const errors = [];
@@ -33,11 +39,14 @@ async function workspace(t, mode, options = {}) {
   });
 
   const save = Promise.withResolvers();
-  const github = { checks: 0, status: 200, version: releaseVersion, body: releaseNotesBody, pubDate };
-  const hub = { version: desktop ? '0.3.0' : '0.3.1', server_role: 'nas', library_id: 'fixture' };
+  const github = {
+    checks: 0, status: 200, version: releaseVersion, body: releaseNotesBody, pubDate,
+    assets: options.assets ?? []
+  };
+  const hub = { version: hubVersion, server_role: serverRole, library_id: 'fixture' };
   const status = { hub, storage: { backend: 'local', available: true }, tailscale: { mode: 'none' } };
   const bootstrap = {
-    status, server_info: hub, prefs: { onboarding_complete: true }, latest_seq: 1,
+    status, server_info: hub, prefs: { onboarding_complete: true, theme }, latest_seq: 1,
     categories: [], channels: [{ id: 'general', name: 'General', slug: 'general', kind: 'stream', threads: [] }],
     tags: [], custom_themes: [], saved_views: [], routing_rules: [], plugin_actions: []
   };
@@ -48,7 +57,7 @@ async function workspace(t, mode, options = {}) {
       github.checks++;
       return route.fulfill({
         status: github.status, headers: { 'Access-Control-Allow-Origin': '*' },
-        json: { tag_name: 'v' + github.version, published_at: github.pubDate, body: github.body }
+        json: { tag_name: 'v' + github.version, published_at: github.pubDate, body: github.body, assets: github.assets }
       });
     }
     if (url.origin !== origin) {
@@ -65,8 +74,23 @@ async function workspace(t, mode, options = {}) {
       : path.endsWith('/devices') ? { devices: [] } : [];
     return route.fulfill({ json });
   });
-  await page.addInitScript(({ mode, notes, version, pubDate }) => {
+  await page.addInitScript(({ mode, notes, version, pubDate, androidBridge }) => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => window.copied = text } });
+    if (androidBridge) {
+      window.androidInstalls = [];
+      const bridge = {
+        onThemeChanged() {},
+        openHubSettings() {}
+      };
+      if (androidBridge.appVersion) bridge.getAppVersion = () => androidBridge.appVersion;
+      if (androidBridge.nativeInstall) {
+        bridge.installUpdate = (url, ver, sha256) => {
+          window.androidInstalls.push({ url, version: ver, sha256 });
+          return true;
+        };
+      }
+      window.WzyrmAndroid = bridge;
+    }
     if (mode === 'browser') return;
     Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => {
       window.audio = new AudioContext();
@@ -110,7 +134,7 @@ async function workspace(t, mode, options = {}) {
         }
       } }
     };
-  }, { mode, notes: releaseNotesBody, version: releaseVersion, pubDate });
+  }, { mode, notes: releaseNotesBody, version: releaseVersion, pubDate, androidBridge: options.androidBridge ?? null });
   const button = name => page.getByRole('button', { name, exact: true });
   const reminder = button('Update · v' + releaseVersion);
   await page.goto(origin);
@@ -374,4 +398,194 @@ test('narrow viewports keep tall release notes readable and NAS actions unclippe
   });
   await nas.reminder.click();
   await inView(nas.button('Copy'));
+});
+
+const androidChromeUa = 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Chrome/156.0 Mobile Safari/537.36';
+const apk0433Url = 'https://github.com/user1303836/wzyrm/releases/download/v0.4.33/wzyrm-android-v0.4.33.apk';
+const apk0433Sha = '0123456789abcdef'.repeat(4);
+const apk0433Assets = [{
+  name: 'wzyrm-android-v0.4.33.apk',
+  browser_download_url: apk0433Url,
+  digest: `sha256:${apk0433Sha}`
+}];
+
+test('Android app v0.4.32 updates natively for both matched v0.4.32 and already-updated v0.4.33 Hubs', async t => {
+  for (const [hubVersion, expectedHeader] of [
+    ['0.4.32', 'App v0.4.32'],
+    ['0.4.33', 'App v0.4.32 · Hub v0.4.33']
+  ]) {
+    const { page, button, reminder } = await workspace(t, 'browser', {
+      version: '0.4.33',
+      pubDate: '2026-12-26T18:00:00Z',
+      hubVersion,
+      serverRole: 'desktop',
+      assets: apk0433Assets,
+      viewport: { width: 412, height: 915 },
+      isMobile: true,
+      hasTouch: true,
+      userAgent: `${androidChromeUa} wzyrm-android/0.4.32`,
+      androidBridge: { appVersion: '0.4.32', nativeInstall: true }
+    });
+
+    await reminder.click();
+    await page.getByText(expectedHeader, { exact: true }).waitFor();
+    const updateBtn = button('Update Android app');
+    await inView(updateBtn);
+    await updateBtn.click();
+
+    assert.deepEqual(await page.evaluate(() => window.androidInstalls), [{
+      url: apk0433Url,
+      version: '0.4.33',
+      sha256: apk0433Sha
+    }]);
+
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('wzyrm:android-update', {
+      detail: { stage: 'downloading', version: '0.4.33', downloaded_bytes: 6200, total_bytes: 10000, percent: 62 }
+    })));
+    assert.equal(await page.getByRole('progressbar', { name: 'Update download' }).getAttribute('aria-valuenow'), '62');
+
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('wzyrm:android-update', {
+      detail: { stage: 'permission_required', version: '0.4.33', message: 'Allow app installs from wzyrm in Android settings to continue.' }
+    })));
+    await page.getByText('Allow app installs from wzyrm in Android settings to continue.').waitFor();
+
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('wzyrm:android-update', {
+      detail: { stage: 'installing', version: '0.4.33' }
+    })));
+    await page.getByText('Opening Android installer…').waitFor();
+
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('wzyrm:android-update', {
+      detail: { stage: 'idle', version: '0.4.33' }
+    })));
+    await updateBtn.waitFor();
+
+    await updateBtn.click();
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('wzyrm:android-update', {
+      detail: { stage: 'error', version: '0.4.33', message: 'Download checksum did not match.' }
+    })));
+    await page.getByText('Download checksum did not match.').waitFor();
+    await updateBtn.waitFor();
+  }
+});
+
+test('legacy v0.4.32 Android APK without installUpdate exposes direct verified APK link and falls back cleanly', async t => {
+  const { page, button, reminder, github } = await workspace(t, 'browser', {
+    version: '0.4.33',
+    pubDate: '2026-12-26T18:00:00Z',
+    hubVersion: '0.4.33',
+    serverRole: 'desktop',
+    assets: apk0433Assets,
+    viewport: { width: 412, height: 915 },
+    isMobile: true,
+    hasTouch: true,
+    userAgent: `${androidChromeUa} wzyrm-android/0.4.32`,
+    androidBridge: { nativeInstall: false }
+  });
+
+  await reminder.click();
+  await page.getByText('App v0.4.32 · Hub v0.4.33', { exact: true }).waitFor();
+  const apkLink = page.getByRole('link', { name: 'Download Android APK' });
+  await inView(apkLink);
+  assert.equal(await apkLink.getAttribute('href'), apk0433Url);
+  assert.equal(await button('Update Android app').count(), 0);
+
+  // If release omits or spoofs the APK asset, fall back to the verified GitHub Release page link.
+  github.assets = [{ name: 'wzyrm-android-v0.4.33.apk', browser_download_url: 'https://evil.example/wzyrm.apk' }];
+  await button('Check for updates').click();
+  const releaseLink = page.getByRole('link', { name: 'Download v0.4.33' });
+  await inView(releaseLink);
+  assert.equal(await releaseLink.getAttribute('href'), 'https://github.com/user1303836/wzyrm/releases/tag/v0.4.33');
+});
+
+test('Android Chrome and desktop web browsers show primary download actions', async t => {
+  const androidBrowser = await workspace(t, 'browser', {
+    version: '0.4.33',
+    pubDate: '2026-12-26T18:00:00Z',
+    hubVersion: '0.4.32',
+    serverRole: 'desktop',
+    assets: apk0433Assets,
+    viewport: { width: 412, height: 915 },
+    isMobile: true,
+    hasTouch: true,
+    userAgent: androidChromeUa
+  });
+  await androidBrowser.reminder.click();
+  const androidLink = androidBrowser.page.getByRole('link', { name: 'Download Android APK' });
+  await inView(androidLink);
+  assert.equal(await androidLink.getAttribute('href'), apk0433Url);
+
+  const webBrowser = await workspace(t, 'browser', {
+    version: '0.4.33',
+    pubDate: '2026-12-26T18:00:00Z',
+    hubVersion: '0.4.32',
+    serverRole: 'desktop',
+    assets: apk0433Assets,
+    viewport: { width: 1024, height: 720 },
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) AppleWebKit/605.1.15 Safari/605.1.15'
+  });
+  await webBrowser.reminder.click();
+  const webLink = webBrowser.page.getByRole('link', { name: 'Download v0.4.33' });
+  await inView(webLink);
+  assert.equal(await webLink.getAttribute('href'), 'https://github.com/user1303836/wzyrm/releases/tag/v0.4.33');
+});
+
+test('mobile update card keeps 44px touch targets and zero overflow at 360x800 and 412x915 in Light and Dark themes', async t => {
+  for (const [width, height] of [[360, 800], [412, 915]]) {
+    for (const theme of ['light', 'dark']) {
+      const { page, reminder } = await workspace(t, 'browser', {
+        version: '0.4.33',
+        pubDate: '2026-12-26T18:00:00Z',
+        hubVersion: '0.4.33',
+        serverRole: 'desktop',
+        theme,
+        assets: apk0433Assets,
+        viewport: { width, height },
+        isMobile: true,
+        hasTouch: true,
+        userAgent: `${androidChromeUa} wzyrm-android/0.4.32`,
+        androidBridge: { appVersion: '0.4.32', nativeInstall: true }
+      });
+
+      await reminder.click();
+      const primary = page.getByRole('button', { name: 'Update Android app', exact: true });
+      await inView(primary);
+
+      const metrics = await page.evaluate(() => {
+        const modal = document.querySelector('[data-wzyrm-part="modal"]');
+        const footer = document.querySelector('[data-update-footer]');
+        const primaryEl = footer?.querySelector('.primary');
+        const checkBtn = [...(footer?.querySelectorAll('button') ?? [])].find(el => el.textContent?.trim() === 'Check for updates');
+        const hideBtn = [...(footer?.querySelectorAll('button') ?? [])].find(el => el.textContent?.trim() === 'Hide reminder');
+        const rect = el => {
+          const r = el?.getBoundingClientRect();
+          return r ? { w: r.width, h: r.height, left: r.left, right: r.right } : null;
+        };
+        const footerRect = footer?.getBoundingClientRect();
+        return {
+          theme: document.documentElement.dataset.theme,
+          docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          modalOverflow: modal ? modal.scrollWidth > modal.clientWidth : true,
+          footerOverflow: footer ? footer.scrollWidth > footer.clientWidth : true,
+          primary: rect(primaryEl),
+          check: rect(checkBtn),
+          hide: rect(hideBtn),
+          footerLeft: footerRect?.left ?? 0,
+          footerRight: footerRect?.right ?? 0,
+          primaryBg: primaryEl ? getComputedStyle(primaryEl).backgroundColor : '',
+          primaryColor: primaryEl ? getComputedStyle(primaryEl).color : ''
+        };
+      });
+
+      assert.equal(metrics.theme, theme);
+      assert.equal(metrics.docOverflow, false, `doc overflow at ${width}x${height} ${theme}`);
+      assert.equal(metrics.modalOverflow, false, `modal overflow at ${width}x${height} ${theme}`);
+      assert.equal(metrics.footerOverflow, false, `footer overflow at ${width}x${height} ${theme}`);
+      assert.ok(metrics.primary && metrics.primary.h >= 44 && metrics.primary.w >= 44, `primary target <44px: ${JSON.stringify(metrics.primary)}`);
+      assert.ok(metrics.check && metrics.check.h >= 44 && metrics.check.w >= 44, `check target <44px: ${JSON.stringify(metrics.check)}`);
+      assert.ok(metrics.hide && metrics.hide.h >= 44 && metrics.hide.w >= 44, `hide target <44px: ${JSON.stringify(metrics.hide)}`);
+      assert.ok(metrics.primary.left >= metrics.footerLeft - 1 && metrics.primary.right <= metrics.footerRight + 1);
+      assert.notEqual(metrics.primaryBg, 'rgba(0, 0, 0, 0)');
+      assert.notEqual(metrics.primaryBg, metrics.primaryColor);
+    }
+  }
 });

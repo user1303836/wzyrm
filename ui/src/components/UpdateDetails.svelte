@@ -5,22 +5,38 @@
   import { formatBytes } from '../lib/format';
   import { isTauri, openExternalUrl } from '../lib/native';
   import { isSafeReleaseUrl } from '../lib/releaseNotes';
-  import { composeUpdate, releasesUrl, type UpdateController } from '../lib/updates';
+  import {
+    compareVersions,
+    composeUpdate,
+    releasesUrl,
+    resolveUpdateAction,
+    type UpdateController
+  } from '../lib/updates';
   import Icon from './Icon.svelte';
   import ProgressFill from './ProgressFill.svelte';
   import ReleaseNotes from './ReleaseNotes.svelte';
 
-  let { updates, restartBlock, offlineCount, nas }: {
+  let { updates, restartBlock, offlineCount, nas, revealRequested = false }: {
     updates: UpdateController;
     restartBlock: string;
     offlineCount: number;
     nas: boolean;
+    revealRequested?: boolean;
   } = $props();
 
   const desktop = isTauri();
   const available = $derived($updates.result?.status === 'available' ? $updates.result : null);
   const progress = $derived($updates.progress);
-  const safeReleaseUrl = $derived(isSafeReleaseUrl(available?.release_url) ? available!.release_url : null);
+  const action = $derived(available ? resolveUpdateAction(available, $updates, desktop) : null);
+  const androidAppCurrent = $derived(
+    Boolean(
+      !desktop &&
+      available &&
+      $updates.isAndroidApp &&
+      $updates.androidAppVersion &&
+      compareVersions($updates.androidAppVersion, available.version) !== -1
+    )
+  );
   let confirming = $state<number>();
   let notesExpanded = $state(false);
   let panel = $state<HTMLDivElement>();
@@ -57,12 +73,17 @@
   $effect(() => {
     if (!available && !$updates.error) return;
     const container = panel?.parentElement;
-    if (container?.contains(document.activeElement)) {
-      void tick().then(() => {
-        container.scrollIntoView({ block: 'nearest' });
+    if (!revealRequested && !container?.contains(document.activeElement)) return;
+    let raf = 0;
+    void tick().then(() => {
+      const reveal = () => {
+        container?.scrollIntoView({ block: 'nearest' });
         (footerEl ?? panel)?.scrollIntoView({ block: 'nearest' });
-      });
-    }
+      };
+      reveal();
+      raf = requestAnimationFrame(reveal);
+    });
+    return () => cancelAnimationFrame(raf);
   });
 </script>
 
@@ -77,8 +98,14 @@
           </span>
         {:else if progress.stage === 'verifying'}
           <span class="font-medium text-[var(--ink-primary)]">Verifying update…</span>
+        {:else if progress.stage === 'permission_required'}
+          <span class="font-medium text-[var(--ink-primary)]">
+            {progress.message || 'Allow app installs from wzyrm in Android settings to continue.'}
+          </span>
         {:else if progress.stage === 'installing'}
-          <span class="font-medium text-[var(--ink-primary)]">Installing &amp; restarting…</span>
+          <span class="font-medium text-[var(--ink-primary)]">
+            {$updates.isAndroidApp ? 'Opening Android installer…' : 'Installing & restarting…'}
+          </span>
         {:else}
           <span class="font-medium text-[var(--ink-primary)]">Restarting wzyrm…</span>
         {/if}
@@ -94,7 +121,7 @@
 {/snippet}
 
 <div bind:this={panel} class="space-y-2.5 scroll-mb-4 text-[var(--ink-primary)]">
-  {#if available}
+  {#if available && action}
     <div class="update-sheet">
       <ReleaseNotes
         notes={available.notes}
@@ -148,18 +175,27 @@
                 <Icon name="info" size={13} />
                 <span>In-app installation is unavailable for this release.</span>
               </p>
+            {:else if androidAppCurrent}
+              <p class="info-note">
+                <Icon name="info" size={13} />
+                <span>Android app is already on v{$updates.androidAppVersion}. Update your hub to v{available.version}.</span>
+              </p>
             {/if}
 
-            <div class="row">
-              <div class="action-group">
-                {#if available.can_install}
+            <div class="actions-row" class:has-primary={action.kind !== 'none'}>
+              <div class="action-group primary-group">
+                {#if action.kind === 'desktop-install'}
                   <button type="button" class="primary" onclick={() => confirming = available.update_id ?? undefined}>
                     <Icon name="download" size={14} /> Download &amp; Install
                   </button>
-                {:else if desktop && !available.can_install && safeReleaseUrl}
-                  <a class="primary" href={safeReleaseUrl} target="_blank" rel="noopener noreferrer"
-                    onclick={(e) => handleExternalLink(e, safeReleaseUrl)}>
-                    <Icon name="download" size={14} /> Download Release
+                {:else if action.kind === 'android-native-install'}
+                  <button type="button" class="primary" disabled={$updates.checking} onclick={() => void updates.install()}>
+                    <Icon name="download" size={14} /> {action.label}
+                  </button>
+                {:else if action.kind === 'link'}
+                  <a class="primary" href={action.href} target="_blank" rel="noopener noreferrer"
+                    onclick={(e) => handleExternalLink(e, action.href)}>
+                    <Icon name="download" size={14} /> {action.label}
                   </a>
                 {:else}
                   <button type="button" class="outline-button" disabled={$updates.checking} onclick={check}>
@@ -168,16 +204,18 @@
                 {/if}
               </div>
 
-              <div class="action-group">
-                {#if $updates.reminder}
-                  <button type="button" class="quiet" onclick={updates.dismiss}>Hide reminder</button>
-                {/if}
-                {#if available.can_install || (desktop && !available.can_install && safeReleaseUrl)}
-                  <button type="button" class="outline-button" disabled={$updates.checking} onclick={check}>
-                    Check for updates
-                  </button>
-                {/if}
-              </div>
+              {#if action.kind !== 'none' || $updates.reminder}
+                <div class="action-group secondary-group">
+                  {#if $updates.reminder}
+                    <button type="button" class="quiet" onclick={updates.dismiss}>Hide reminder</button>
+                  {/if}
+                  {#if action.kind !== 'none'}
+                    <button type="button" class="outline-button" disabled={$updates.checking} onclick={check}>
+                      Check for updates
+                    </button>
+                  {/if}
+                </div>
+              {/if}
             </div>
 
             {#if nas}
@@ -263,7 +301,8 @@
     background: var(--bg-subtle);
   }
 
-  .row {
+  .row,
+  .actions-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -431,5 +470,50 @@
     color: var(--ink-primary);
     text-decoration: underline;
     text-underline-offset: 2px;
+  }
+
+  @media (max-width: 480px) {
+    .actions-row.has-primary {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .actions-row.has-primary .primary-group,
+    .actions-row.has-primary .secondary-group {
+      width: 100%;
+    }
+
+    .actions-row.has-primary .primary-group :is(button, a.primary) {
+      width: 100%;
+      justify-content: center;
+    }
+
+    .actions-row.has-primary .secondary-group {
+      justify-content: space-between;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .sheet-footer {
+      padding: 12px;
+    }
+
+    button,
+    a.primary {
+      min-height: 44px;
+      padding: 10px 14px;
+      font-size: 13px;
+      gap: 6px;
+    }
+
+    .quiet {
+      min-height: 44px;
+      padding-inline: 8px;
+      font-size: 12.5px;
+    }
+
+    .inline-link {
+      min-height: 44px;
+    }
   }
 </style>

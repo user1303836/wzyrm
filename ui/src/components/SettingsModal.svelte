@@ -1671,8 +1671,16 @@
             <div class="flex items-center justify-between gap-2 flex-wrap">
               <h3 id="updates-heading" class="text-[12.5px] font-medium text-[var(--ink-primary)]">Updates</h3>
               <div class="flex gap-3 flex-wrap font-mono-meta text-[11px] text-[var(--ink-secondary)]">
-                {#if desktopVersion}<span>Desktop v{desktopVersion}</span>{/if}
-                {#if hubVersion && hubVersion !== desktopVersion}<span>Hub v{hubVersion}</span>{/if}
+                {#if desktopVersion}
+                  <span>Desktop v{desktopVersion}</span>
+                  {#if hubVersion && hubVersion !== desktopVersion}<span>Hub v{hubVersion}</span>{/if}
+                {:else if $updates.androidAppVersion}
+                  <span>{hubVersion && hubVersion !== $updates.androidAppVersion
+                    ? `App v${$updates.androidAppVersion} · Hub v${hubVersion}`
+                    : `App v${$updates.androidAppVersion}`}</span>
+                {:else if hubVersion}
+                  <span>Hub v{hubVersion}</span>
+                {/if}
               </div>
             </div>
             {#if hubNotice}
@@ -1687,7 +1695,7 @@
               </span>
               <span class="switch-track shrink-0"><span></span></span>
             </button>
-            <UpdateDetails {updates} {restartBlock} {offlineCount}
+            <UpdateDetails {updates} {restartBlock} {offlineCount} revealRequested={updatesRequest > 0}
               nas={!inTauri && (status?.hub?.server_role === 'nas' || status?.hub?.server_role === 'docker')} />
           </section>
         {:else if activeTab === 'rules'}
