@@ -193,6 +193,9 @@ func TestMigrationRechecksChangedFilesAtCutover(t *testing.T) {
 	for _, mode := range []string{"replacement", "rewrite", "symlink"} {
 		t.Run(mode, func(t *testing.T) {
 			mgr := migrationStore(t)
+			if mode == "symlink" && !mgr.ViewsEnabled() {
+				t.Skip("requires filesystem symlinks")
+			}
 			hash, _, err := mgr.Store.Put(t.Context(), bytes.NewBufferString("take"))
 			if err != nil {
 				t.Fatal(err)

@@ -116,7 +116,7 @@ func TestSaveVideoClip(t *testing.T) {
 		t.Fatal("clip does not match stored MP4", content.Code, content.Body.Len())
 	}
 	mirror := s.store.ViewSymlinkPath(item.ChannelSlug, clip.BlobHash, "", clip.Filename, item.CreatedAt)
-	if b, err := os.ReadFile(mirror); os.PathSeparator != '\\' && (err != nil || !bytes.Equal(b, content.Body.Bytes())) {
+	if b, err := os.ReadFile(mirror); s.store.ViewsEnabled() && (err != nil || !bytes.Equal(b, content.Body.Bytes())) {
 		t.Fatal("missing clip in views", err)
 	}
 	files, err := d.ListFiles(t.Context(), db.FileQuery{Kind: "video", Filename: clip.Filename})

@@ -52,7 +52,7 @@ func TestRenameAttachment(t *testing.T) {
 		return s.store.ViewSymlinkPath(post.ChannelSlug, a.BlobHash, "", name, post.CreatedAt)
 	}
 	target, err := os.Readlink(path(a.Filename))
-	if err != nil {
+	if err != nil && s.store.ViewsEnabled() {
 		t.Fatal(err)
 	}
 	search := func(text string, want int) {
@@ -92,7 +92,7 @@ func TestRenameAttachment(t *testing.T) {
 	if _, err := os.Lstat(path(a.Filename)); !os.IsNotExist(err) {
 		t.Fatalf("stale link: %v", err)
 	}
-	if link, err := os.Readlink(path(name)); err != nil || link != target {
+	if link, err := os.Readlink(path(name)); s.store.ViewsEnabled() && (err != nil || link != target) {
 		t.Fatalf("new link: %q, want %q: %v", link, target, err)
 	}
 	rec := doReq(h, "GET", a.ContentURL+"?download=1", nil, nil)
@@ -171,7 +171,7 @@ func TestRenameAttachmentLinkedSource(t *testing.T) {
 		return s.store.ViewSymlinkPath("general", a.BlobHash, original, name, item.CreatedAt)
 	}
 	target, err := os.Readlink(path(a.Filename))
-	if err != nil {
+	if err != nil && s.store.ViewsEnabled() {
 		t.Fatal(err)
 	}
 	updated := renameFile(t, h, a.ID, "arrangement.wav", "", 200)
@@ -188,7 +188,7 @@ func TestRenameAttachmentLinkedSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	renameFile(t, h, a.ID, "final.wav", "", 200)
-	if link, err := os.Readlink(path("final.wav")); err != nil || link != target {
+	if link, err := os.Readlink(path("final.wav")); s.store.ViewsEnabled() && (err != nil || link != target) {
 		t.Fatalf("offline link: %q, want %q: %v", link, target, err)
 	}
 	for _, old := range []string{a.Filename, "arrangement.wav"} {
@@ -199,7 +199,7 @@ func TestRenameAttachmentLinkedSource(t *testing.T) {
 }
 
 func TestRenameAttachmentSharedMirrorAndCollision(t *testing.T) {
-	s, _ := newTestServer(t)
+	s, _ := newTestServerWithViews(t)
 	h := s.Handler()
 	first := selectionFixture(t, h, "", "same.txt")
 	second := selectionFixture(t, h, "", "same.txt")
@@ -275,7 +275,7 @@ func TestConcurrentAttachmentRenamesAgreeWithMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := s.store.ViewSymlinkPath(post.ChannelSlug, a.BlobHash, "", current.Attachments[0].Filename, post.CreatedAt)
+	want := expectedManagedPath(t, s, post.ChannelSlug, current.Attachments[0], post.CreatedAt)
 	files, err := os.ReadDir(filepath.Dir(want))
 	if err != nil || len(files) != 1 || files[0].Name() != filepath.Base(want) {
 		t.Fatalf("expected just %s, got %v, %v", want, files, err)

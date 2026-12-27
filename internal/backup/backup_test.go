@@ -612,7 +612,7 @@ func TestRestorePreMergeBackupPrunesOrphanMergedViewsAndAllowsRemerge(t *testing
 	}, "me"); err != nil {
 		t.Fatalf("initial merge: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(m.store.ViewsDir, "bk-merged")); err != nil {
+	if _, err := os.Stat(filepath.Join(m.store.ViewsDir, "bk-merged")); m.store.ViewsEnabled() && err != nil {
 		t.Fatalf("expected views/bk-merged after merge: %v", err)
 	}
 
@@ -638,8 +638,12 @@ func TestRestorePreMergeBackupPrunesOrphanMergedViewsAndAllowsRemerge(t *testing
 	if got, err := os.ReadFile(filepath.Join(userDir, "keep.txt")); err != nil || string(got) != "keep-me" {
 		t.Fatalf("user-keep damaged during restore: %q, %v", got, err)
 	}
-	if got, err := os.ReadFile(m.store.ViewSymlinkPath("bk-a", hA, "", "a.txt", itA.CreatedAt)); err != nil || string(got) != "bk-a-bytes" {
-		t.Fatalf("restored bk-a symlink missing: %q, %v", got, err)
+	path := m.store.ViewSymlinkPath("bk-a", hA, "", "a.txt", itA.CreatedAt)
+	if !m.store.ViewsEnabled() {
+		path, _ = m.store.OriginalLocalPath(hA)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "bk-a-bytes" {
+		t.Fatalf("restored bk-a file missing: %q, %v", got, err)
 	}
 
 	// Re-merging bk-a + bk-b -> bk-merged MUST now succeed cleanly (no permanent ErrExist / 409!).

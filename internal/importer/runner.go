@@ -960,7 +960,7 @@ func (rs *runState) commitSingleChunk(ctx context.Context, chunk []NormalizedMes
 		rs.persistCheckpoint(ctx)
 	}
 
-	if rs.mgr.store != nil && rs.mgr.store.EnableViewsMirror {
+	if rs.mgr.store != nil && rs.mgr.store.ViewsEnabled() {
 		for _, ve := range mirrorEntries {
 			_ = rs.mgr.store.EnsureViewSymlink(ve.channelSlug, ve.storageMode, ve.blobHash, "", ve.filename, ve.createdAt)
 		}

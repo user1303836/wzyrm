@@ -90,7 +90,7 @@ func (s *Server) listManagedBlobEntries(ctx context.Context) ([]storage.BlobEntr
 }
 
 func (s *Server) renameChannelViews(from, to string, files db.ChannelViewFiles) (func() error, error) {
-	if !s.store.EnableViewsMirror {
+	if !s.store.ViewsEnabled() {
 		return nil, nil
 	}
 	undo, err := s.store.RenameChannelViews(from, to)
@@ -112,7 +112,7 @@ func (s *Server) renameChannelViews(from, to string, files db.ChannelViewFiles) 
 
 func (s *Server) reconnectStorage(ctx context.Context) storage.ReconnectResult {
 	res := s.store.Reconnect(ctx)
-	if !s.store.EnableViewsMirror || len(res.FlushedHashes) == 0 {
+	if !s.store.ViewsEnabled() || len(res.FlushedHashes) == 0 {
 		return res
 	}
 	// The spool files are gone even if the client disconnected during the flush.
@@ -126,7 +126,7 @@ func (s *Server) reconnectStorage(ctx context.Context) storage.ReconnectResult {
 }
 
 func (s *Server) rebuildAllViewSymlinks(ctx context.Context) {
-	if !s.store.EnableViewsMirror {
+	if !s.store.ViewsEnabled() {
 		return
 	}
 	defer s.store.BeginIngest()()
@@ -138,7 +138,7 @@ func (s *Server) rebuildAllViewSymlinks(ctx context.Context) {
 }
 
 func (s *Server) replaceAllViewSymlinks(ctx context.Context) {
-	if !s.store.EnableViewsMirror {
+	if !s.store.ViewsEnabled() {
 		return
 	}
 	defer s.store.BeginRemoval()()
@@ -171,7 +171,7 @@ func (s *Server) refreshViewSymlinks(atts []db.ViewAttachmentInfo) {
 }
 
 func (s *Server) reconcileViews(ctx context.Context, before []db.ViewAttachmentInfo) {
-	if !s.store.EnableViewsMirror || len(before) == 0 {
+	if !s.store.ViewsEnabled() || len(before) == 0 {
 		return
 	}
 	defer s.store.BeginRemoval()()
@@ -195,6 +195,9 @@ func (s *Server) reconcileViews(ctx context.Context, before []db.ViewAttachmentI
 		}
 		if changed[a.ID] {
 			s.store.EnsureViewSymlink(a.ChannelSlug, a.StorageMode, a.BlobHash, a.LinkedPath, a.Filename, a.CreatedAt)
+			if !s.store.ViewsEnabled() {
+				return
+			}
 		}
 	}
 	for name := range paths {
@@ -213,7 +216,7 @@ func (s *Server) publishItemChanges(ctx context.Context, previousSlug string, ev
 			ids = append(ids, ev.ItemID)
 		}
 	}
-	if !s.store.EnableViewsMirror || len(ids) == 0 {
+	if !s.store.ViewsEnabled() || len(ids) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)

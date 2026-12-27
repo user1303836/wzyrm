@@ -339,16 +339,13 @@ func TestMirrorFollowsMovesAndDeletes(t *testing.T) {
 		t.Fatal("missing attachment", filename)
 		return ""
 	}
-	if _, err := os.Readlink(path("general", post, "one.txt")); err != nil {
-		if os.PathSeparator == '\\' {
-			t.Skip("symlinks unavailable")
-		}
+	if _, err := os.Readlink(path("general", post, "one.txt")); s.store.ViewsEnabled() && err != nil {
 		t.Fatal(err)
 	}
 	check := func(slug, filename string, present bool) {
 		t.Helper()
 		p := path(slug, post, filename)
-		if present {
+		if present && s.store.ViewsEnabled() {
 			if b, err := os.ReadFile(p); err != nil || string(b) != filename {
 				t.Errorf("missing %s: %v", p, err)
 			}
@@ -386,10 +383,7 @@ func TestMirrorCleanedOnContainerDelete(t *testing.T) {
 			post := selectionFixture(t, h, "delete", "gone.txt")
 			a := post.Attachments[0]
 			link := s.store.ViewSymlinkPath("general", a.BlobHash, "", a.Filename, post.CreatedAt)
-			if _, err := os.Readlink(link); err != nil {
-				if os.PathSeparator == '\\' {
-					t.Skip("symlinks unavailable")
-				}
+			if _, err := os.Readlink(link); s.store.ViewsEnabled() && err != nil {
 				t.Fatal(err)
 			}
 			route := "/api/v1/channels/general"
@@ -471,10 +465,7 @@ func TestMirrorRemovedWhenLinkedItemExpires(t *testing.T) {
 	}
 	s.rebuildAllViewSymlinks(ctx)
 	link := s.store.ViewSymlinkPath("_", "", original, "original.txt", item.CreatedAt)
-	if _, err := os.Readlink(link); err != nil {
-		if os.PathSeparator == '\\' {
-			t.Skip("symlinks unavailable")
-		}
+	if _, err := os.Readlink(link); s.store.ViewsEnabled() && err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SweepExpired(ctx); err != nil {

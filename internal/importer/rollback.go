@@ -108,7 +108,7 @@ func (m *Manager) cleanupRollbackMedia(ctx context.Context, res *db.ImportRollba
 		}
 	}
 
-	if m.store != nil && m.store.EnableViewsMirror && m.store.ViewsDir != "" {
+	if m.store != nil && m.store.ViewsEnabled() && m.store.ViewsDir != "" {
 		if len(res.RemovedChannelIDs) > 0 {
 			if chs, listErr := m.db.ListChannels(ctx); listErr == nil {
 				liveSlugs := make([]string, len(chs))
@@ -126,7 +126,7 @@ func (m *Manager) cleanupRollbackMedia(ctx context.Context, res *db.ImportRollba
 }
 
 func (m *Manager) reconcileDeletedRollbackViews(ctx context.Context, deleted []db.ViewAttachmentInfo) {
-	if m.store == nil || !m.store.EnableViewsMirror || m.store.ViewsDir == "" || len(deleted) == 0 {
+	if m.store == nil || !m.store.ViewsEnabled() || m.store.ViewsDir == "" || len(deleted) == 0 {
 		return
 	}
 	paths := make(map[string]bool)

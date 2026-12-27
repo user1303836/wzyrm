@@ -71,7 +71,7 @@ func (s *Server) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	tmpFile, err := os.CreateTemp(s.store.TempDir, "upload-*")
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeStorageError(w, err)
 		return
 	}
 	tmpPath := tmpFile.Name()
@@ -158,7 +158,7 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := f.Seek(sess.ReceivedBytes, io.SeekStart); err != nil {
 		f.Close()
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeStorageError(w, err)
 		return
 	}
 	body := r.Body
@@ -174,12 +174,12 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusRequestEntityTooLarge, "chunk exceeds declared upload size")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "chunk write error: "+copyErr.Error())
+		writeStorageError(w, copyErr)
 		return
 	}
 	if closeErr != nil {
 		_ = os.Truncate(sess.TempPath, sess.ReceivedBytes)
-		writeError(w, http.StatusInternalServerError, closeErr.Error())
+		writeStorageError(w, closeErr)
 		return
 	}
 
@@ -224,7 +224,7 @@ func (s *Server) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 	defer s.store.BeginIngest()()
 	hash, size, err := s.store.CommitTempFile(r.Context(), sess.TempPath)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "finalize upload: "+err.Error())
+		writeStorageError(w, err)
 		return
 	}
 
@@ -470,7 +470,7 @@ func (s *Server) attachmentPath(ctx context.Context, att *model.Attachment, item
 		kind = "linked"
 	}
 
-	if localPath == "" && s.store.EnableViewsMirror {
+	if localPath == "" && s.store.ViewsEnabled() {
 		if item == nil {
 			item, _ = s.db.GetItem(ctx, att.ItemID)
 		}
@@ -842,7 +842,7 @@ func (s *Server) handleRenameAttachment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var renameView db.RenameAttachmentView
-	if s.store.EnableViewsMirror {
+	if s.store.ViewsEnabled() {
 		defer s.store.BeginRemoval()()
 		renameView = s.store.RenameViewSymlink
 	}

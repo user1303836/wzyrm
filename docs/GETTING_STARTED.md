@@ -336,7 +336,9 @@ Import `extensions/raycast/` in Raycast via **Import Extension** (or `npm run de
 
 ## 7. Storage, Backups, NAS & Docker
 
-By default, everything lives locally in `~/.wzyrm/` (`wzyrm.db`, deduplicated `blobs/`, regenerable `derived/`, and human-readable `views/<channel>/` symlinks browsable in Finder and DAWs). Captures taken offline are kept safely in a lossless **Outbox** in the bottom status strip—never silently discarded—with explicit **Retry** and **Discard** controls.
+By default, the hub stores your library in `~/.wzyrm/`. The database lives in `wzyrm.db`, original files in `blobs/` and previews in `derived/`. Captures taken offline stay in the **Outbox** in the bottom status strip, with **Retry** and **Discard** controls.
+
+The optional `views/<channel>/` folders let you browse files by name in Finder or File Explorer. If your computer blocks symbolic links, the hub skips the mirror. You can still save, rename and move files or merge channels. On Windows, you can enable Developer Mode and restart the hub to allow links.
 
 ### Move Files to an External Drive or Mounted NAS
 Open **Settings -> Storage** (or click the storage pill in the bottom status strip) and click **Change storage location**:

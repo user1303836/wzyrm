@@ -252,7 +252,7 @@ func main() {
 	}
 	log.Printf("wzyrmd v%s listening on %s", version.Normalized(), publicHint)
 	log.Printf("data_dir=%s storage=%s views_mirror=%v ffmpeg=%v ytdlp=%v auto_x_media=%v",
-		cfg.DataDir, storeMgr.Store.BackendName(), storeMgr.EnableViewsMirror, mediaProc.HasFFmpeg(), xdlWorker.HasYtdlp(), xdlWorker.IsEnabled(ctx))
+		cfg.DataDir, storeMgr.Store.BackendName(), storeMgr.ViewsEnabled(), mediaProc.HasFFmpeg(), xdlWorker.HasYtdlp(), xdlWorker.IsEnabled(ctx))
 
 	select {
 	case <-ctx.Done():

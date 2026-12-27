@@ -33,7 +33,7 @@ func patchChannel(t *testing.T, h http.Handler, target, patch string, status int
 }
 
 func TestRenameChannelMovesViewAndInspectorLocation(t *testing.T) {
-	s, d := newTestServer(t)
+	s, d := newTestServerWithViews(t)
 	h := s.Handler()
 	data := []byte("studio bounce")
 	item := uploadFileItem(t, h, "notes", "acid loop.wav", data, "draft")
@@ -119,7 +119,7 @@ func TestRenameChannelUpdatesSlugAndEvent(t *testing.T) {
 }
 
 func TestRenameChannelRebuildsMissingMirror(t *testing.T) {
-	s, _ := newTestServer(t)
+	s, _ := newTestServerWithViews(t)
 	h := s.Handler()
 	s.store.EnableViewsMirror = false
 	item := uploadFileItem(t, h, "notes", "restored.txt", []byte("restored"), "")
@@ -171,7 +171,7 @@ func TestRenameChannelDuringAttachmentUpload(t *testing.T) {
 	if rec.Code != 201 || json.Unmarshal(rec.Body.Bytes(), &att) != nil {
 		t.Fatalf("upload after rename: %d %s", rec.Code, rec.Body)
 	}
-	link := s.store.ViewSymlinkPath("random-files", att.BlobHash, "", att.Filename, att.CreatedAt)
+	link := expectedManagedPath(t, s, "random-files", att, att.CreatedAt)
 	if got, err := os.ReadFile(link); err != nil || string(got) != "during" {
 		t.Fatalf("attachment missing after rename: %q, %v", got, err)
 	}
@@ -253,7 +253,7 @@ func TestRenameChannelConcurrentConflict(t *testing.T) {
 			t.Fatalf("channel after concurrent rename: %+v, %v", fresh, err)
 		}
 		att := item.Attachments[0]
-		link := s.store.ViewSymlinkPath(expected, att.BlobHash, "", att.Filename, item.CreatedAt)
+		link := expectedManagedPath(t, s, expected, att, item.CreatedAt)
 		if data, err := os.ReadFile(link); err != nil || string(data)+".txt" != att.Filename {
 			t.Fatalf("misplaced file %s: %q, %v", link, data, err)
 		}
@@ -317,7 +317,7 @@ func TestRenameChannelReconfirmMismatchedName(t *testing.T) {
 }
 
 func TestRenameChannelRollsBackViewAndReferences(t *testing.T) {
-	s, d := newTestServer(t)
+	s, d := newTestServerWithViews(t)
 	h := s.Handler()
 	ctx := t.Context()
 	item := uploadFileItem(t, h, "notes", "take.txt", []byte("take one"), "")

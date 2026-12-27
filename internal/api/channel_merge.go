@@ -89,7 +89,7 @@ func (s *Server) handlePreviewMergeChannels(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) annotateMergePreviewViewsConflict(preview *model.MergeChannelsPreview) {
-	if preview == nil || !preview.NameValid || preview.TargetSlug == "" || preview.ReusingChannelID != nil || !s.store.EnableViewsMirror {
+	if preview == nil || !preview.NameValid || preview.TargetSlug == "" || preview.ReusingChannelID != nil || !s.store.ViewsEnabled() {
 		return
 	}
 	srcSlugs := make([]string, len(preview.Sources))
@@ -178,15 +178,17 @@ func (s *Server) handleMergeChannels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) executeMergeChannels(ctx context.Context, in db.MergeChannelsInput, actorID string) (*model.MergeChannelsResult, []*model.Event, []string, error) {
-	if s.store.EnableViewsMirror {
+	if s.store.ViewsEnabled() {
 		// Acquire store removal lock BEFORE db.writeMu (matches handleUpdateChannel lock order).
 		defer s.store.BeginRemoval()()
+	} else {
+		in.MergeViews = nil
 	}
 	return s.db.MergeChannels(ctx, in, actorID)
 }
 
 func (s *Server) mergeChannelViews(sourceSlugs []string, targetSlug string, files db.MergeViewFiles) (func() error, func() error, error) {
-	if !s.store.EnableViewsMirror {
+	if !s.store.ViewsEnabled() {
 		return nil, nil, nil
 	}
 	atts, err := files()

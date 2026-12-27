@@ -2164,7 +2164,7 @@ func TestImportRoutingRulesCSVHashAliasesViewsMirrorRollbackAndXDLWarning(t *tes
 	// views/ symlink MUST be in views/routed-art/ and NOT in views/inspo/!
 	routedLinks, _ := os.ReadDir(filepath.Join(srv.store.ViewsDir, "routed-art"))
 	inspoLinks, _ := os.ReadDir(filepath.Join(srv.store.ViewsDir, "inspo"))
-	if len(routedLinks) != 1 || len(inspoLinks) != 0 {
+	if (srv.store.ViewsEnabled() && len(routedLinks) != 1) || len(inspoLinks) != 0 {
 		t.Fatalf("expected 1 view symlink in views/routed-art and 0 in views/inspo, got routed=%d inspo=%d", len(routedLinks), len(inspoLinks))
 	}
 	blobHash := routedItems[0].Attachments[0].BlobHash
@@ -2473,7 +2473,7 @@ func TestImportRollbackSharedBlobPrunesZombieViewsSymlink(t *testing.T) {
 
 	beforeCombined, _ := os.ReadDir(filepath.Join(srv.store.ViewsDir, "combined-solo"))
 	beforeKeep, _ := os.ReadDir(filepath.Join(srv.store.ViewsDir, "keep-shared"))
-	if len(beforeCombined) != 1 || len(beforeKeep) != 1 {
+	if srv.store.ViewsEnabled() && (len(beforeCombined) != 1 || len(beforeKeep) != 1) {
 		t.Fatalf("expected 1 view symlink in both combined-solo and keep-shared before rollback, got combined=%d keep=%d", len(beforeCombined), len(beforeKeep))
 	}
 
@@ -2493,7 +2493,7 @@ func TestImportRollbackSharedBlobPrunesZombieViewsSymlink(t *testing.T) {
 	if len(afterCombined) != 0 {
 		t.Fatalf("zombie symlink survived in views/combined-solo after rollback: %+v", afterCombined)
 	}
-	if len(afterKeep) != 1 {
+	if srv.store.ViewsEnabled() && len(afterKeep) != 1 {
 		t.Fatalf("surviving views/keep-shared symlink was unexpectedly removed: got %d", len(afterKeep))
 	}
 	if _, err := srv.store.Store.Stat(t.Context(), sharedHash); err != nil {

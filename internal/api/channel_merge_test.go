@@ -186,7 +186,11 @@ func TestMergeChannelsPreviewDryRunAndExecute(t *testing.T) {
 		}
 	}
 
-	// Inspector attachment metadata points at views/merge/... and old view dirs are removed.
+	// Inspector exposes the original blob when the mirror is unavailable.
+	wantKind := "view"
+	if !s.store.ViewsEnabled() {
+		wantKind = "blob"
+	}
 	for _, it := range []model.Item{aItem, bItem, gItem} {
 		att := it.Attachments[0]
 		rec := doReq(h, http.MethodGet, "/api/v1/attachments/"+att.ID+"/metadata", nil, nil)
@@ -196,7 +200,8 @@ func TestMergeChannelsPreviewDryRunAndExecute(t *testing.T) {
 				Path string `json:"local_path"`
 			} `json:"location"`
 		}
-		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &meta) != nil || meta.Location.Kind != "view" || !strings.Contains(meta.Location.Path, filepath.Join("views", "merge")) {
+		expected := expectedManagedPath(t, s, "merge", att, it.CreatedAt)
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &meta) != nil || meta.Location.Kind != wantKind || meta.Location.Path != expected {
 			t.Fatalf("attachment %s metadata = %d %s", att.ID, rec.Code, rec.Body.String())
 		}
 		if _, err := os.ReadFile(meta.Location.Path); err != nil {
@@ -432,9 +437,9 @@ func TestMergeChannelsMidFlightUploadAndScopedTokens(t *testing.T) {
 		t.Fatalf("mid-flight item landed in wrong channel: %+v", created)
 	}
 	att := created.Attachments[0]
-	link := s.store.ViewSymlinkPath("alpha", att.BlobHash, "", att.Filename, created.CreatedAt)
+	link := expectedManagedPath(t, s, "alpha", att, created.CreatedAt)
 	if got, err := os.ReadFile(link); err != nil || string(got) != "both-payload" {
-		t.Fatalf("mid-flight view symlink missing: %q, %v", got, err)
+		t.Fatalf("mid-flight attachment missing: %q, %v", got, err)
 	}
 
 	recOnly := <-doneOnly
@@ -651,9 +656,9 @@ func TestMergeChannelsConcurrentWritesUploadsAndOverlappingMerges(t *testing.T) 
 			t.Fatalf("item %s stuck in channel %s (%s), want %s", id, it.ChannelID, it.ChannelSlug, mergeRes.TargetChannel.ID)
 		}
 		for _, att := range it.Attachments {
-			link := s.store.ViewSymlinkPath("unified", att.BlobHash, att.LinkedPath, att.Filename, it.CreatedAt)
+			link := expectedManagedPath(t, s, "unified", att, it.CreatedAt)
 			if _, err := os.ReadFile(link); err != nil {
-				t.Fatalf("missing/unreadable view symlink %s for item %s: %v", link, id, err)
+				t.Fatalf("unreadable attachment %s for item %s: %v", link, id, err)
 			}
 		}
 	}
@@ -690,7 +695,7 @@ func TestMergeChannelsConcurrentWritesUploadsAndOverlappingMerges(t *testing.T) 
 }
 
 func TestMergeChannelsViewsRollbackOnOccupiedDirAndCancel(t *testing.T) {
-	s, d := newTestServer(t)
+	s, d := newTestServerWithViews(t)
 	h := s.Handler()
 	ctx := t.Context()
 
@@ -863,7 +868,7 @@ func TestMergeChannelsShelfExportTrashUndoAndWatcher(t *testing.T) {
 	if restored.ChannelID != mergeRes.TargetChannel.ID || restored.ChannelSlug != "combined" {
 		t.Fatalf("restored item landed in %s (%s), want combined", restored.ChannelID, restored.ChannelSlug)
 	}
-	restoredLink := s.store.ViewSymlinkPath("combined", restored.Attachments[0].BlobHash, "", "deleted.txt", restored.CreatedAt)
+	restoredLink := expectedManagedPath(t, s, "combined", restored.Attachments[0], restored.CreatedAt)
 	if got, err := os.ReadFile(restoredLink); err != nil || string(got) != "restore-me" {
 		t.Fatalf("restored attachment view missing in combined: %q, %v", got, err)
 	}

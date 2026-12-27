@@ -168,11 +168,14 @@ func TestLocalStoreDedupCoWAndViews(t *testing.T) {
 		t.Fatalf("blob mismatch after removing original")
 	}
 
-	// Test views/ symlink mirror
-	mgr.EnsureViewSymlink("audio", mode, hc, "", "synth bounce.wav", time.Now())
-	entries, err := os.ReadDir(filepath.Join(cfg.ViewsDir(), "audio"))
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("expected 1 symlink in views/audio, got err=%v len=%d", err, len(entries))
+	if err := mgr.EnsureViewSymlink("audio", mode, hc, "", "synth bounce.wav", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.ViewsEnabled() {
+		entries, err := os.ReadDir(filepath.Join(cfg.ViewsDir(), "audio"))
+		if err != nil || len(entries) != 1 || entries[0].Type()&os.ModeSymlink == 0 {
+			t.Fatalf("expected 1 symlink in views/audio, got err=%v entries=%v", err, entries)
+		}
 	}
 
 	// Test linked offline detection

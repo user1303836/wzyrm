@@ -48,7 +48,7 @@ func TestS3StoreRejectsShortAndInvalidHashesWithoutPanic(t *testing.T) {
 }
 
 func TestViewSurvivesOfflinePinEviction(t *testing.T) {
-	mgr := migrationStore(t)
+	mgr := newTestViewsManager(t)
 	ctx := t.Context()
 	hash, _, err := mgr.Store.Put(ctx, strings.NewReader("original"))
 	if err != nil {
@@ -71,14 +71,7 @@ func TestViewSurvivesOfflinePinEviction(t *testing.T) {
 }
 
 func TestViewsMirrorScratchpadUnicodeAndLinkedDedup(t *testing.T) {
-	cfg := config.Default()
-	cfg.SetDataDir(t.TempDir())
-	cfg.Storage.EnableViewsMirror = true
-
-	mgr, err := NewManager(cfg)
-	if err != nil {
-		t.Fatalf("new manager: %v", err)
-	}
+	mgr := newTestViewsManager(t)
 
 	hash, _, err := mgr.Store.Put(context.Background(), strings.NewReader("png-bytes"))
 	if err != nil {
@@ -157,8 +150,8 @@ func TestLinkedFileReplacedByDirectoryIsOffline(t *testing.T) {
 }
 
 func TestRenameChannelViewsCaseAndUnsafePaths(t *testing.T) {
-	dir := t.TempDir()
-	m := &Manager{ViewsDir: dir, EnableViewsMirror: true}
+	m := newTestViewsManager(t)
+	dir := m.ViewsDir
 	if err := os.Mkdir(filepath.Join(dir, "Notes"), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -14,7 +14,7 @@ func TestRenameViewSymlinkOfflineLaterAttachmentAndUndo(t *testing.T) {
 	a := ViewAttachmentInfo{ID: "take-one", ChannelSlug: "audio", StorageMode: "managed", Filename: "take.wav",
 		BlobHash: strings.Repeat("ab", 32), CreatedAt: at.AddDate(0, 0, -1), AttachedAt: at}
 	old := m.viewPath(a, at)
-	target := "../../offline/ab/ab/" + a.BlobHash
+	target := filepath.Join("..", "..", "offline", "ab", "ab", a.BlobHash)
 	if err := os.MkdirAll(filepath.Dir(old), 0755); err != nil {
 		t.Fatal(err)
 	}

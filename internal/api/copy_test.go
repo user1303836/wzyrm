@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,32 @@ import (
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
 )
+
+func hasSharedThumbnail(t *testing.T, source string, copy model.Attachment) bool {
+	t.Helper()
+	original, err := os.Stat(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copy.ThumbURL == "" {
+		// Previews are regenerated when the derived directory cannot use hardlinks.
+		probe := source + ".probe"
+		if err := os.Link(source, probe); err != nil {
+			if !errors.Is(err, os.ErrPermission) && !errors.Is(err, errors.ErrUnsupported) {
+				t.Fatal(err)
+			}
+			t.Logf("preview hardlinks unavailable: %v", err)
+			return false
+		}
+		_ = os.Remove(probe)
+		t.Fatal("copy lost its thumbnail despite hardlink support")
+	}
+	shared, err := os.Stat(filepath.Join(filepath.Dir(source), copy.ID+".jpg"))
+	if err != nil || !os.SameFile(original, shared) {
+		t.Fatal("thumbnail is not shared", err)
+	}
+	return true
+}
 
 func TestCopyThreadReferencesAndUndo(t *testing.T) {
 	s, d := newTestServer(t)
@@ -127,8 +154,10 @@ func TestCopyThreadReferencesAndUndo(t *testing.T) {
 	if res := doReq(h, "GET", single[0].ContentURL, nil, map[string]string{"Range": "bytes=0-2"}); res.Code != 206 || res.Body.String() != "sec" {
 		t.Fatal(res.Code, res.Body.String())
 	}
-	if res := doReq(h, "GET", single[0].ThumbURL, nil, nil); res.Code != 200 || res.Body.String() != "preview" {
-		t.Fatal(res.Code, res.Body.String())
+	if hasSharedThumbnail(t, thumb, single[0]) {
+		if res := doReq(h, "GET", single[0].ThumbURL, nil, nil); res.Code != 200 || res.Body.String() != "preview" {
+			t.Fatal(res.Code, res.Body.String())
+		}
 	}
 	undo, _ := json.Marshal(map[string]any{"action": "delete", "item_ids": []string{copies[0].ID, copies[1].ID}})
 	if res := doReq(h, "POST", "/api/v1/items/batch", bytes.NewReader(undo), headers); res.Code != 200 {
@@ -202,26 +231,22 @@ func TestCopySurvivesSourcePurgeAndFailedBatch(t *testing.T) {
 		t.Fatal(resp.Code, copies)
 	}
 	copy := copies[0].Attachments[0]
-	a, err := os.Stat(thumb)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.Stat(filepath.Join(s.store.DerivedDir, copy.ID+".jpg"))
-	if err != nil || !os.SameFile(a, b) {
-		t.Fatal("thumbnail is not shared", err)
+	expected := map[string]string{copy.ContentURL: file.Filename}
+	if hasSharedThumbnail(t, thumb, copy) {
+		expected[copy.ThumbURL] = "poster"
 	}
 	for _, path := range []string{"/api/v1/items/" + post.ID, "/api/v1/trash/item/" + post.ID} {
 		if res := doReq(h, "DELETE", path, nil, nil); res.Code != 200 {
 			t.Fatal(res.Code, res.Body.String())
 		}
 	}
-	for path, want := range map[string]string{copy.ContentURL: file.Filename, copy.ThumbURL: "poster"} {
+	for path, want := range expected {
 		if res := doReq(h, "GET", path, nil, nil); res.Code != 200 || res.Body.String() != want {
 			t.Fatal(path, res.Code, res.Body.String())
 		}
 	}
 	path, kind := s.attachmentPath(ctx, &copy, &copies[0])
-	if s.store.EnableViewsMirror && kind != "view" {
+	if s.store.ViewsEnabled() && kind != "view" {
 		t.Fatalf("source deletion removed a shared view: %q (%s)", path, kind)
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != file.Filename {

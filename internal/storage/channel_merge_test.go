@@ -21,6 +21,9 @@ func newTestViewsManager(t *testing.T) *Manager {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !mgr.ViewsEnabled() {
+		t.Skip("requires filesystem symlinks")
+	}
 	return mgr
 }
 
@@ -114,7 +117,7 @@ func TestMergeChannelViewsCollisionsOfflineAndRollback(t *testing.T) {
 }
 
 func TestMergeChannelViewsRejectsOccupiedTargetDir(t *testing.T) {
-	mgr := newTestViewsManager(t)
+	mgr := &Manager{ViewsDir: t.TempDir(), EnableViewsMirror: true}
 	occupied := filepath.Join(mgr.ViewsDir, "occupied")
 	if err := os.MkdirAll(occupied, 0o755); err != nil {
 		t.Fatal(err)
@@ -137,7 +140,7 @@ func TestMergeChannelViewsPreservesOfflineExternalSymlinksAndCleansStale(t *test
 	if err := os.MkdirAll(srcDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	expectedRel := "../../external-blobs/de/ad/" + offlineHash
+	expectedRel := filepath.Join("..", "..", "external-blobs", "de", "ad", offlineHash)
 	oldLink := mgr.ViewSymlinkPath("extsrc", offlineHash, "", "stem.wav", day)
 	if err := os.Symlink(expectedRel, oldLink); err != nil {
 		t.Fatal(err)

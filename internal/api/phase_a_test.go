@@ -212,7 +212,7 @@ func TestExternalStorageOfflineSpoolAndReconnectEndpoint(t *testing.T) {
 	att := item.Attachments[0]
 
 	view := storeMgr.ViewSymlinkPath(item.ChannelSlug, att.BlobHash, "", att.Filename, item.CreatedAt)
-	if data, err := os.ReadFile(view); err != nil || string(data) != "PK\x03\x04spooled-song" {
+	if data, err := os.ReadFile(view); storeMgr.ViewsEnabled() && (err != nil || string(data) != "PK\x03\x04spooled-song") {
 		t.Fatal("offline mirror", data, err)
 	}
 	// An attachment added to yesterday's post has a different mirror date.
@@ -268,7 +268,7 @@ func TestExternalStorageOfflineSpoolAndReconnectEndpoint(t *testing.T) {
 		t.Fatalf("unexpected online reconnect response: %+v", recBody)
 	}
 
-	if data, err := os.ReadFile(view); err != nil || string(data) != "PK\x03\x04spooled-song" {
+	if data, err := os.ReadFile(view); storeMgr.ViewsEnabled() && (err != nil || string(data) != "PK\x03\x04spooled-song") {
 		t.Fatal("flushing the spool broke the mirror", data, err)
 	}
 

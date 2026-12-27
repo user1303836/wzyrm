@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/config"
@@ -75,6 +76,9 @@ type Manager struct {
 	TempDir           string
 	EnableViewsMirror bool
 	EnableCoWClone    bool
+
+	symlink          func(target, path string) error
+	viewsUnavailable atomic.Bool
 }
 
 // Keep deduplicated bytes alive from Put until the new reference commits.
@@ -218,6 +222,12 @@ func (m *Manager) VerifyOriginal(ctx context.Context, hash string, size int64) e
 }
 
 func NewManager(cfg *config.Config) (*Manager, error) {
+	return NewManagerWithViewSymlink(cfg, nil)
+}
+
+// NewManagerWithViewSymlink uses the same link operation for the startup probe
+// and later mirror writes. A nil function selects os.Symlink.
+func NewManagerWithViewSymlink(cfg *config.Config, symlink func(target, path string) error) (*Manager, error) {
 	isExternal := cfg.IsExternalBlobDir() || strings.TrimSpace(cfg.Storage.VolumeID) != ""
 
 	localDirs := []string{cfg.DataDir, cfg.DerivedDir(), cfg.TempDir(), cfg.SpoolDir(), cfg.OfflineCacheDir()}
@@ -277,8 +287,10 @@ func NewManager(cfg *config.Config) (*Manager, error) {
 		TempDir:           cfg.TempDir(),
 		EnableViewsMirror: cfg.Storage.EnableViewsMirror,
 		EnableCoWClone:    cfg.Storage.EnableCoWClone,
+		symlink:           symlink,
 	}
 	mgr.Store = &routerStore{m: mgr}
+	mgr.probeViews()
 	return mgr, nil
 }
 
@@ -529,7 +541,7 @@ func (m *Manager) CheckLinkedOnline(linkedPath string) bool {
 // RenameChannelViews moves the directory at the same depth, preserving relative
 // symlinks. The caller holds the exclusive ingest lock until commit or undo.
 func (m *Manager) RenameChannelViews(oldSlug, newSlug string) (func() error, error) {
-	if !m.EnableViewsMirror || oldSlug == newSlug {
+	if !m.ViewsEnabled() || oldSlug == newSlug {
 		return nil, nil
 	}
 	if !channelDirRe.MatchString(oldSlug) || !channelDirRe.MatchString(newSlug) {
@@ -610,7 +622,7 @@ func randomHex8() string {
 // swaps obsolete source directories aside, and returns rollback + post-commit cleanup hooks.
 // The caller holds the exclusive ingest lock until commit or undo.
 func (m *Manager) MergeChannelViews(sourceSlugs []string, targetSlug string, files []MergeViewFile) (undo func() error, cleanup func() error, err error) {
-	if !m.EnableViewsMirror {
+	if !m.ViewsEnabled() {
 		return nil, nil, nil
 	}
 	if !channelDirRe.MatchString(targetSlug) {
@@ -655,22 +667,8 @@ func (m *Manager) MergeChannelViews(sourceSlugs []string, targetSlug string, fil
 			}
 		}
 
-		var relTarget string
-		if f.StorageMode == "linked" {
-			if f.LinkedPath != "" {
-				if rel, rErr := filepath.Rel(dstDir, f.LinkedPath); rErr == nil {
-					relTarget = rel
-				} else {
-					relTarget = f.LinkedPath
-				}
-			}
-		} else if lp, ok := m.OriginalLocalPath(f.BlobHash); ok {
-			if rel, rErr := filepath.Rel(dstDir, lp); rErr == nil {
-				relTarget = rel
-			} else {
-				relTarget = lp
-			}
-		} else if f.OldChannelSlug != "" {
+		relTarget := m.viewTarget(dstDir, f.StorageMode, f.BlobHash, f.LinkedPath)
+		if relTarget == "" && f.StorageMode != "linked" && f.OldChannelSlug != "" {
 			// Preserve relative symlinks for offline external volumes whose original path is temporarily unmounted.
 			for _, candTS := range []time.Time{ts, f.CreatedAt, f.AttachedAt} {
 				oldPath := m.ViewSymlinkPath(f.OldChannelSlug, f.BlobHash, f.LinkedPath, f.Filename, candTS)
@@ -686,7 +684,16 @@ func (m *Manager) MergeChannelViews(sourceSlugs []string, targetSlug string, fil
 		}
 
 		baseName := filepath.Base(m.ViewSymlinkPath(targetSlug, f.BlobHash, f.LinkedPath, f.Filename, ts))
-		if err := stageViewSymlink(stageDir, baseName, f.ID, relTarget); err != nil {
+		path, exists, err := viewDestination(filepath.Join(stageDir, baseName), f.ID, relTarget)
+		if err != nil {
+			cleanupStage()
+			return nil, nil, err
+		}
+		if exists {
+			continue
+		}
+		if created, err := m.createViewSymlink(relTarget, path); !created {
+			// Never swap a partial mirror over the source directories.
 			cleanupStage()
 			return nil, nil, err
 		}
@@ -787,14 +794,6 @@ func (m *Manager) MergeChannelViews(sourceSlugs []string, targetSlug string, fil
 	}
 
 	return undo, cleanup, nil
-}
-
-func stageViewSymlink(stageDir, baseName, attID, relTarget string) error {
-	path, exists, err := viewDestination(filepath.Join(stageDir, baseName), attID, relTarget)
-	if err != nil || exists {
-		return err
-	}
-	return os.Symlink(relTarget, path)
 }
 
 func viewDestination(base, attID, target string) (path string, exists bool, err error) {
@@ -962,7 +961,7 @@ func parseMergeOldName(name string) (nonce, slug string, ok bool) {
 // views/<slug> directory absent from liveChannelSlugs (e.g. after restoring an older
 // backup or importing a handoff) without ever touching user-placed regular files.
 func (m *Manager) PruneOrphanViewDirs(liveChannelSlugs []string) {
-	if m == nil || !m.EnableViewsMirror || m.ViewsDir == "" {
+	if !m.ViewsEnabled() || m.ViewsDir == "" {
 		return
 	}
 	entries, err := os.ReadDir(m.ViewsDir)
@@ -996,7 +995,7 @@ func (m *Manager) PruneOrphanViewDirs(liveChannelSlugs []string) {
 // CheckMergeTargetViewAvailable verifies without mutating disk that views/<targetSlug>
 // is either absent, one of the merged sources, or disposable (empty/.DS_Store/broken symlinks).
 func (m *Manager) CheckMergeTargetViewAvailable(sourceSlugs []string, targetSlug string) error {
-	if m == nil || !m.EnableViewsMirror || m.ViewsDir == "" {
+	if !m.ViewsEnabled() || m.ViewsDir == "" {
 		return nil
 	}
 	targetDir := sanitizeChannelDir(targetSlug)
@@ -1033,6 +1032,7 @@ func (m *Manager) CleanupStaleMergeViews() {
 //   - If SQLite committed before crashing, preserves views/<target> and cleans up
 //     .merge-old-* backups without ever deleting user-placed regular files.
 func (m *Manager) ReconcileMergeViews(liveChannelSlugs []string) {
+	// Recover interrupted swaps even if this run cannot create new links.
 	if m == nil || !m.EnableViewsMirror || m.ViewsDir == "" {
 		return
 	}
@@ -1214,7 +1214,7 @@ func (m *Manager) ViewSymlinkPath(channelSlug, blobHash, linkedPath, filename st
 // EnsureViewSymlink creates a human-readable symlink inside views/<channel-slug>/<date>_<filename>
 // pointing at the canonical local blob (or linked file). Remote-only files have no link.
 func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPath, filename string, createdAt time.Time) error {
-	if !m.EnableViewsMirror {
+	if !m.ViewsEnabled() {
 		return nil
 	}
 	linkPath := m.ViewSymlinkPath(channelSlug, blobHash, linkedPath, filename, createdAt)
@@ -1230,11 +1230,21 @@ func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPa
 		if previous == relTarget {
 			return nil
 		}
-		_ = os.Remove(linkPath)
+		// Keep the old link if symlinks are no longer available after a drive change.
+		tmp := filepath.Join(chDir, ".view-"+randomHex8())
+		if created, err := m.createViewSymlink(relTarget, tmp); !created {
+			return err
+		}
+		if err := os.Rename(tmp, linkPath); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		return nil
 	} else if _, statErr := os.Lstat(linkPath); statErr == nil {
 		return nil
 	}
-	return os.Symlink(relTarget, linkPath)
+	_, err := m.createViewSymlink(relTarget, linkPath)
+	return err
 }
 
 var unsafeNameRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)

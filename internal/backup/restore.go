@@ -425,7 +425,7 @@ func (m *Manager) Recover(ctx context.Context, req RestoreRequest) (result Resto
 	}
 	m.forgetSecret(c.KeyID)
 	m.oauth.forget(req.ConnectionID)
-	if m.store.EnableViewsMirror {
+	if m.store.ViewsEnabled() {
 		finishRemoval := m.store.BeginRemoval()
 		if chs, err := m.db.ListChannels(ctx); err == nil {
 			liveSlugs := make([]string, len(chs))

@@ -81,13 +81,17 @@ func TestAttachmentLocationResolutionAnd404(t *testing.T) {
 	_ = json.Unmarshal(upRec.Body.Bytes(), &managedItem)
 	managedAtt := managedItem.Attachments[0]
 
-	loc, code = getLoc(managedAtt.ID, "")
-	if code != http.StatusOK || loc.Kind != "view" || !loc.ExistsOnHub || !strings.Contains(loc.LocalPath, string(filepath.Separator)+"views"+string(filepath.Separator)) {
-		t.Fatalf("view location: code=%d resp=%+v", code, loc)
+	if srv.store.ViewsEnabled() {
+		loc, code = getLoc(managedAtt.ID, "")
+		if code != http.StatusOK || loc.Kind != "view" || !loc.ExistsOnHub || !strings.Contains(loc.LocalPath, string(filepath.Separator)+"views"+string(filepath.Separator)) {
+			t.Fatalf("view location: code=%d resp=%+v", code, loc)
+		}
+		if err := os.Remove(loc.LocalPath); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	// 3. Remove views symlink -> falls back cleanly to kind="blob"
-	_ = os.Remove(loc.LocalPath)
+	// 3. Missing or unavailable mirror -> falls back cleanly to kind="blob"
 	loc, code = getLoc(managedAtt.ID, "")
 	if code != http.StatusOK || loc.Kind != "blob" || !loc.ExistsOnHub || !strings.Contains(loc.LocalPath, managedAtt.BlobHash) {
 		t.Fatalf("blob fallback location: code=%d resp=%+v", code, loc)

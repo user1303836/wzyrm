@@ -29,6 +29,11 @@ func newTestServer(t testing.TB) (*Server, *db.DB) {
 
 func newTestServerAt(t testing.TB, tmp string) (*Server, *db.DB) {
 	t.Helper()
+	return newTestServerWithSymlink(t, tmp, nil)
+}
+
+func newTestServerWithSymlink(t testing.TB, tmp string, symlink func(string, string) error) (*Server, *db.DB) {
+	t.Helper()
 	cfg := config.Default()
 	cfg.DataDir = tmp
 	cfg.Media.EnableProcessing = false
@@ -41,7 +46,7 @@ func newTestServerAt(t testing.TB, tmp string) (*Server, *db.DB) {
 	}
 	t.Cleanup(func() { database.Close() })
 
-	storeMgr, err := storage.NewManager(cfg)
+	storeMgr, err := storage.NewManagerWithViewSymlink(cfg, symlink)
 	if err != nil {
 		t.Fatalf("storage.NewManager: %v", err)
 	}

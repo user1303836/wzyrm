@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -1077,8 +1079,17 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+func writeStorageError(w http.ResponseWriter, err error) {
+	log.Printf("hub storage: %v", err)
+	writeError(w, http.StatusInternalServerError, "The hub couldn't update its files. Check free space and folder permissions, then try again.")
+}
+
 func mapDBError(w http.ResponseWriter, err error) {
+	var pathErr *os.PathError
+	var linkErr *os.LinkError
 	switch {
+	case errors.As(err, &pathErr), errors.As(err, &linkErr):
+		writeStorageError(w, err)
 	case errors.Is(err, db.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, db.ErrForbidden):

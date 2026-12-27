@@ -132,6 +132,9 @@ func TestDownloadsAcrossChannelMerge(t *testing.T) {
 	assertFiles(t, fresh, "loop.wav", "1706.03762v2.pdf", "Cosmos 42.jpg", "Cosmos 42-2.jpg", "Wind.mp3")
 	for _, a := range fresh.Attachments {
 		path := w.store.ViewSymlinkPath(target.Slug, a.BlobHash, "", a.Filename, a.CreatedAt)
+		if !w.store.ViewsEnabled() {
+			path, _ = w.store.OriginalLocalPath(a.BlobHash)
+		}
 		if _, err := os.Stat(path); err != nil {
 			t.Error(err)
 		}

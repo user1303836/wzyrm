@@ -62,6 +62,9 @@ func (m *Manager) findView(a ViewAttachmentInfo, target string) (string, time.Ti
 }
 
 func (m *Manager) FindViewSymlink(a ViewAttachmentInfo) string {
+	if !m.ViewsEnabled() {
+		return ""
+	}
 	dir := filepath.Dir(m.viewPath(a, a.CreatedAt))
 	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
 		return ""
@@ -74,7 +77,7 @@ func (m *Manager) FindViewSymlink(a ViewAttachmentInfo) string {
 // RenameViewSymlink runs under the exclusive ingest lock through commit or undo.
 // Only the link moves. Its target may be relative or on an unmounted drive.
 func (m *Manager) RenameViewSymlink(a ViewAttachmentInfo, name string, peers []ViewAttachmentInfo) (func() error, error) {
-	if !m.EnableViewsMirror {
+	if !m.ViewsEnabled() {
 		return nil, nil
 	}
 	dir := filepath.Dir(m.viewPath(a, a.CreatedAt))
@@ -139,7 +142,7 @@ func (m *Manager) RenameViewSymlink(a ViewAttachmentInfo, name string, peers []V
 		if exists {
 			return nil, nil
 		}
-		if err := os.Symlink(target, next); err != nil {
+		if created, err := m.createViewSymlink(target, next); !created {
 			return nil, err
 		}
 		return func() error { return os.Remove(next) }, nil
@@ -147,7 +150,10 @@ func (m *Manager) RenameViewSymlink(a ViewAttachmentInfo, name string, peers []V
 		if err := os.Remove(old); err != nil {
 			return nil, err
 		}
-		return func() error { return os.Symlink(target, old) }, nil
+		return func() error {
+			_, err := m.createViewSymlink(target, old)
+			return err
+		}, nil
 	default:
 		if err := os.Rename(old, next); err != nil {
 			return nil, err

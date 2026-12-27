@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -62,7 +63,7 @@ func (s *Server) buildStorageStatus(ctx context.Context, refresh bool) model.Sto
 		FreeBytes:     vol.FreeBytes,
 		TotalBlobs:    totalBlobs,
 		TotalBytes:    totalBytes,
-		ViewsMirror:   s.store.EnableViewsMirror,
+		ViewsMirror:   s.store.ViewsEnabled(),
 		CoWEnabled:    s.store.EnableCoWClone,
 	}
 }
@@ -600,7 +601,7 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	if s.store.EnableViewsMirror && (body.Name != nil || body.Slug != nil) {
+	if s.store.ViewsEnabled() && (body.Name != nil || body.Slug != nil) {
 		// Exclude concurrent attachment writes until the directory and SQLite agree.
 		defer s.store.BeginRemoval()()
 	}
@@ -638,7 +639,7 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var views []db.ViewAttachmentInfo
-	if s.store.EnableViewsMirror {
+	if s.store.ViewsEnabled() {
 		views, _ = s.db.ListChannelViews(r.Context(), r.PathValue("id"))
 	}
 	ev, err := s.db.DeleteChannel(r.Context(), r.PathValue("id"), auth.ActorID)
@@ -708,7 +709,7 @@ func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var views []db.ViewAttachmentInfo
-	if s.store.EnableViewsMirror {
+	if s.store.ViewsEnabled() {
 		views, _ = s.db.ListThreadViews(r.Context(), r.PathValue("id"))
 	}
 	ev, err := s.db.DeleteThread(r.Context(), r.PathValue("id"), auth.ActorID)
@@ -1021,7 +1022,8 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 			maxMem = 32 << 20
 		}
 		if err := r.ParseMultipartForm(maxMem); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid multipart form: "+err.Error())
+			log.Printf("parse upload: %v", err)
+			writeError(w, http.StatusBadRequest, "invalid multipart form")
 			return
 		}
 		in.Body = r.FormValue("body")
@@ -1110,7 +1112,7 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 					hash, size, putErr := s.store.Store.Put(r.Context(), f)
 					f.Close()
 					if putErr != nil {
-						writeError(w, http.StatusInternalServerError, "store upload failed: "+putErr.Error())
+						writeStorageError(w, putErr)
 						return
 					}
 					kind, normMime := storage.ClassifyAttachment(fh.Filename, fh.Header.Get("Content-Type"))
@@ -1176,12 +1178,13 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		for _, lp := range req.LocalPaths {
 			absPath, err := filepath.Abs(lp)
 			if err != nil {
-				writeError(w, http.StatusBadRequest, "invalid local_path: "+lp)
+				writeError(w, http.StatusBadRequest, "invalid local_path")
 				return
 			}
 			hash, size, mode, err := s.store.Store.PutFromFile(r.Context(), absPath, s.store.EnableCoWClone)
 			if err != nil {
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("ingest local file %s: %v", lp, err))
+				log.Printf("ingest local file: %v", err)
+				writeError(w, http.StatusBadRequest, "The hub couldn't import the file. Check that it is readable and there is enough free space.")
 				return
 			}
 			fn := filepath.Base(absPath)
@@ -1201,12 +1204,15 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		for _, lp := range req.LinkedPaths {
 			absPath, err := filepath.Abs(lp)
 			if err != nil {
-				writeError(w, http.StatusBadRequest, "invalid linked_path: "+lp)
+				writeError(w, http.StatusBadRequest, "invalid linked_path")
 				return
 			}
 			st, err := os.Stat(absPath)
 			if err != nil || st.IsDir() {
-				writeError(w, http.StatusBadRequest, "linked_path must be an existing file: "+lp)
+				if err != nil {
+					log.Printf("open linked file: %v", err)
+				}
+				writeError(w, http.StatusBadRequest, "Choose an existing file the hub can read.")
 				return
 			}
 			fn := filepath.Base(absPath)
@@ -1467,7 +1473,7 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request) {
 		defer s.store.BeginIngest()()
 		hash, size, err := s.store.Store.Put(r.Context(), f)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeStorageError(w, err)
 			return
 		}
 		kind, normMime := storage.ClassifyAttachment(fh.Filename, fh.Header.Get("Content-Type"))
