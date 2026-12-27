@@ -4,6 +4,20 @@ All notable changes to `wzyrm` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and `wzyrm` adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.34] - 2026-12-27
+
+Adds full Instagram multi-image and mixed carousel downloads, adds in-app Android APK updates and mobile/web download actions, fixes desktop Stream upward-scroll pagination & anchoring on long/backdated channels, and blocks DNS rebinding via strict hub `Host` header validation (`#3`).
+
+### Added
+
+- **Instagram Multi-Image & Mixed Carousel Downloads (`internal/xdl/`):** Saves all public Instagram carousel photos and videos in slide order (`ig_<user>_<id>_<position>.<ext>`) at highest available resolution with author, searchable caption, and canonical link metadata—without requiring `yt-dlp` for photo posts. Supports author-prefixed URLs (`/<user>/p/<id>/`, `/<user>/reel/<id>/`), `/share/p/` links, targeted video-slide extraction for mixed carousels, SSRF-checked direct/proxy downloads, and retryable partial-gap recovery.
+- **Mobile Update Button & Verified Native Android Self-Updater (`ui/`, `mobile/android/`):** Adds a primary **Update Android app** / **Download Android APK** action button inside `Settings → Updates` (and **Download vX.Y.Z** on non-Tauri browsers) alongside dual `App` / `Hub` version tracking so updating your Hub never hides an outdated Android APK. On Android `v0.4.34+`, downloads the verified GitHub Release APK over HTTPS with constant-time SHA-256 verification (against the release digest or `SHA256SUMS.txt`), scoped `FileProvider`, and `REQUEST_INSTALL_PACKAGES` handoff; older `v0.4.32`/`v0.4.33` APKs automatically get a direct verified APK download link.
+
+### Fixed
+
+- **Long-Channel Desktop Stream Pagination & Anchoring (`internal/db/`, `ui/`):** Pages channel history, jumps, and live updates consistently by UTC capture time with ID tie-breaking (fixing backdated/Discord-imported posts jumping out of order across pages), keeps the visible Stream row mounted through virtual-window measurement with sub-pixel anchor stability (including grouped capture-header transitions), and prevents repeat fetches at the same scroll edge.
+- **Hub `Host` Header Validation Against DNS Rebinding (`#3`, `internal/api/`):** Requires a trusted `Host` (`localhost`, IP literal, hub Tailscale/MagicDNS/Serve name, or configured `base_url` host) before granting implicit loopback or `Tailscale-User-Login` access on HTTP and WebSockets (while keeping Bearer tokens and paired `wzyrm_session` cookies working behind custom reverse-proxy domains and keeping `share_base_url` isolated to public `/s/` links), with strict RFC 9110 `Host` parsing, `X-Forwarded-Host` validation, and coalesced Tailscale probe caching. Thanks to `@boiledrenkon` for reporting and contributing the initial fix!
+
 ## [0.4.33] - 2026-12-26
 
 Removes accidental pull-to-refresh on mobile (Android APK and touch web/PWA) and hardens automatic live refresh on new messages, app resume, and network reconnects.
