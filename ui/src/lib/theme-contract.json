@@ -1,6 +1,6 @@
 {
   "contractVersion": 1,
-  "appVersion": "0.4.32",
+  "appVersion": "0.4.33",
   "format": {
     "maxBytes": 524288,
     "headerBytes": 4096,

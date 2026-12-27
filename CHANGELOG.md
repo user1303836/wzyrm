@@ -4,6 +4,18 @@ All notable changes to `wzyrm` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and `wzyrm` adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.33] - 2026-12-26
+
+Removes accidental pull-to-refresh on mobile (Android APK and touch web/PWA) and hardens automatic live refresh on new messages, app resume, and network reconnects.
+
+### Changed
+
+- **Removed Mobile Pull-to-Refresh (`mobile/android/`, `ui/`):** Removed Android's `WebRefreshLayout` / `SwipeRefreshLayout` wrapper, dependency, and `syncRefresh`/`setAtTop` touch hooks so scrolling up through channel history or viewing short channels never triggers unexpected full-page reloads. Added touch-scoped `overscroll-behavior-y: none` in `ui/src/app.css` so mobile browsers and PWAs don't trigger native pull-to-refresh either (without affecting desktop text-field keyboard shortcuts).
+
+### Fixed
+
+- **Automatic Live Refresh on Mobile Resume & Reconnect (`mobile/android/`, `ui/`):** Forwarded `MainActivity` `onPause()` / `onResume()` to the WebView so Android updates page visibility reliably; hardened `connectEventSocket` to replay missed events via `since_seq` after `>= 2s` hidden, persisted `pageshow`, `online`, and transport transitions (coalesced within 1s) without reloading the page or losing composer drafts; prevented sidebar bootstrap refreshes from advancing `latestSeq` past unseen feed items; and retried interrupted item/sidebar fetches after brief connection drops.
+
 ## [0.4.32] - 2026-12-26
 
 Fixes Android safe-area/layout rendering across all screen sizes, adds Discord-style swipe gestures for the sidebar and media Lightbox (`#1`), and keeps Inspector updated live as you select items across every view (`#2`).
