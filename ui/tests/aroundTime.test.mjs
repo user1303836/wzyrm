@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { includeJumpTarget, localTime, timelineRows, timeWindows, waveformPeaks } from '../src/lib/aroundTime.ts';
+import { applyTimelineChange, compareCaptures, includeJumpTarget, localTime, timelineRows, timeWindows, waveformPeaks } from '../src/lib/aroundTime.ts';
 
 test('time-window labels request exact symmetric intervals in seconds', () => {
   assert.deepEqual(timeWindows.map(({ label, seconds }) => [label, seconds]), [
@@ -41,4 +41,21 @@ test('jumps insert missing results in channel order without moving local drops o
   assert.deepEqual(ids('B'), ['0', 'C', 'B', 'A']);
   assert.deepEqual(ids('D'), ['0', 'D', 'C', 'A']);
   assert.equal(rows.length, 3);
+});
+
+test('backfilled live posts respect the loaded time window, UTC fractions and ID ties', () => {
+  const row = (id, fraction = '') => ({ id, created_at: '2024-07-16T19:30:00' + fraction + 'Z' });
+  const rows = [row('local'), row('A', '.000000003'), row('B', '.000000001')];
+  rows[0]._queued = true;
+  const change = item => applyTimelineChange(rows, item.id, item, { hasOlder: true, hasNewer: true, pinned: false });
+  assert.equal(change(row('Z')), rows);
+  assert.equal(change(row('0', '.001')), rows);
+  assert.deepEqual(change(row('X', '.000000002')).map(r => r.id), ['local', 'A', 'X', 'B']);
+  assert.deepEqual(change(row('C', '.000000001')).map(r => r.id), ['local', 'A', 'C', 'B']);
+  assert.equal(compareCaptures(row('A', '.100'), row('A', '.1')), 0);
+  assert.equal(compareCaptures(row('A'), row('A', '.000000000')), 0);
+  const pin = { ...row('X'), pinned_at: row('', '.2').created_at };
+  const earlier = { ...row('Y', '.3'), pinned_at: row('', '.1').created_at };
+  const pins = { hasOlder: false, hasNewer: false, pinned: true };
+  assert.deepEqual(applyTimelineChange([earlier], pin.id, pin, pins), [pin, earlier]);
 });

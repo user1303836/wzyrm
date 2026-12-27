@@ -1,14 +1,15 @@
 <script lang="ts">
   import { flushSync, untrack, type Snippet } from 'svelte';
-  import { registerFeedWindow } from '../lib/feedScroll';
+  import { registerFeedWindow, type FeedAnchor } from '../lib/feedScroll';
   import type { Item } from '../lib/types';
 
-  let { items, viewport, headAtTop, focused, jump, reading, children }: {
+  let { items, viewport, headAtTop, focused, jump, anchor, reading, children }: {
     items: Item[];
     viewport?: HTMLElement;
     headAtTop: boolean;
     focused: string | null;
     jump: string | null;
+    anchor?: FeedAnchor;
     reading: () => boolean;
     children: Snippet<[Item, number]>;
   } = $props();
@@ -50,8 +51,15 @@
 
   const focusedIndex = $derived(focused ? indexById.get(focused) ?? -1 : -1);
   const jumpIndex = $derived(jump ? indexById.get(jump) ?? -1 : -1);
-  const windowTop = $derived(top ?? (jumpIndex >= 0 ? positions[jumpIndex] - viewHeight / 2 :
-    headAtTop ? 0 : Math.max(0, positions[items.length] - viewHeight)));
+  const windowTop = $derived.by(() => {
+    // Keep the reader's row mounted in the first render of the expanded page.
+    if (anchor) {
+      const i = indexById.get(anchor.id);
+      if (i !== undefined) return Math.max(0, Math.min(positions[i] - anchor.offset, positions[i + 1] - 1));
+    }
+    return top ?? (jumpIndex >= 0 ? positions[jumpIndex] - viewHeight / 2 :
+      headAtTop ? 0 : Math.max(0, positions[items.length] - viewHeight));
+  });
   const range = $derived.by(() => {
     if (!virtual) return { rows: entries.map(row => ({ entry: row, gap: 0 })), tail: 0 };
     const first = indexAt(windowTop - overscan);
@@ -88,6 +96,8 @@
   const observer = new ResizeObserver(entries => {
     if (!virtual || !viewport) return;
     const first = indexAt(windowTop);
+    // A fling can reach the estimated end before the last cards have been measured.
+    const atEnd = headAtTop && windowTop + viewHeight >= positions[items.length] - 1;
     let delta = 0, changed = false;
     for (const entry of entries) {
       const node = entry.target as HTMLElement;
@@ -99,8 +109,8 @@
       changed = true;
     }
     if (changed) revision++;
-    if (delta && reading() && viewport.scrollTop === top) {
-      viewport.scrollTop += delta;
+    if (changed && (delta || atEnd) && reading() && viewport.scrollTop === top) {
+      viewport.scrollTop = atEnd ? viewport.scrollHeight : viewport.scrollTop + delta;
       top = viewport.scrollTop;
     }
   });
@@ -144,9 +154,9 @@
     const unregister = registerFeedWindow(el, id => {
       const i = indexById.get(id);
       if (i !== undefined) {
-        flushSync(() => top = Math.max(0, positions[i] - viewHeight / 2));
+        if (anchor?.id !== id) flushSync(() => top = Math.max(0, positions[i] - viewHeight / 2));
         measureAnchor();
-        if (!frame) frame = requestAnimationFrame(update);
+        return () => { top = el.scrollTop; };
       }
     });
     return () => {

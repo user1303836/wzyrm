@@ -28,12 +28,45 @@ export function timelineRows(items: Item[]) {
   });
 }
 
-// Channel pages use descending ULIDs under any local outbox entries.
-export function includeJumpTarget(items: Item[], target: Item): Item[] {
-  if (items.some((item) => item.id === target.id)) return items;
-  const index = items.findIndex((item) => !item._queued && item.id < target.id);
+// Hub times are UTC. Keep sub-millisecond precision and compare whole seconds before fractions.
+function timeKey(iso?: string | null) {
+  return iso ? iso.slice(0, 19) + (iso[19] === '.' ? iso.slice(20, -1) : '').padEnd(9, '0') : '';
+}
+
+export function compareCaptures(a: Item, b: Item, pinned = false) {
+  const left = timeKey(pinned ? a.pinned_at : a.created_at);
+  const right = timeKey(pinned ? b.pinned_at : b.created_at);
+  if (left !== right) return left < right ? -1 : 1;
+  return a.id === b.id ? 0 : a.id < b.id ? -1 : 1;
+}
+
+function insertCapture(items: Item[], target: Item, pinned = false): Item[] {
+  const index = items.findIndex((item) => !item._queued && compareCaptures(item, target, pinned) < 0);
   if (index < 0) return [...items, target];
   return [...items.slice(0, index), target, ...items.slice(index)];
+}
+
+export function includeJumpTarget(items: Item[], target: Item) {
+  return items.some(item => item.id === target.id) ? items : insertCapture(items, target);
+}
+
+export function applyTimelineChange(
+  rows: Item[], id: string, item: Item | null,
+  { hasOlder, hasNewer, pinned }: { hasOlder: boolean; hasNewer: boolean; pinned: boolean }
+) {
+  const index = rows.findIndex(row => row.id === id);
+  if (index >= 0) {
+    const next = rows.slice();
+    if (item) next[index] = item;
+    else next.splice(index, 1);
+    return next;
+  }
+  if (!item) return rows;
+  const first = rows.find(row => !row._queued);
+  const last = rows.at(-1);
+  if (hasNewer && first && compareCaptures(item, first, pinned) > 0) return rows;
+  if (hasOlder && last && !last._queued && compareCaptures(item, last, pinned) < 0) return rows;
+  return insertCapture(rows, item, pinned);
 }
 
 export function waveformPeaks(samples?: number[]): number[] {

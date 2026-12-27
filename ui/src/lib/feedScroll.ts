@@ -9,7 +9,8 @@ export interface FeedAnchor {
   offset: number;
 }
 
-type RevealRow = (id: string, rowKey?: string) => void;
+export type HistoryDirection = 'older' | 'newer';
+type RevealRow = (id: string, rowKey?: string) => void | (() => void);
 const windows = new WeakMap<HTMLElement, RevealRow>();
 
 export function hasFeedWindow(viewport: HTMLElement) {
@@ -44,18 +45,18 @@ export function captureFeedAnchor(viewport: HTMLElement, focused?: string | null
 }
 
 export function restoreFeedAnchor(viewport: HTMLElement, anchor: FeedAnchor, switching = false) {
-  windows.get(viewport)?.(anchor.id, anchor.rowKey);
+  const sync = windows.get(viewport)?.(anchor.id, anchor.rowKey);
   const selector = `[data-item-id="${CSS.escape(anchor.id)}"]`;
   const row = (anchor.rowKey && Array.from(viewport.querySelectorAll<HTMLElement>(selector)).find(el => rowKey(el) === anchor.rowKey))
     || viewport.querySelector<HTMLElement>(selector);
   if (!row) return;
   const rect = row.getBoundingClientRect();
   const top = rect.top - viewport.getBoundingClientRect().top;
-  if (switching && top >= 0 && top + rect.height <= viewport.clientHeight) return row;
   const offset = switching
     ? Math.max(0, Math.min(anchor.offset, viewport.clientHeight - rect.height))
     : anchor.offset <= -rect.height ? 0 : anchor.offset;
-  viewport.scrollTop += top - offset;
+  if (!switching || top < 0 || top + rect.height > viewport.clientHeight) viewport.scrollTop += top - offset;
+  sync?.();
   return row;
 }
 
@@ -86,8 +87,10 @@ export function createFeedScroll(jumpId?: string) {
   let saved: { top: number; pinned: boolean } | undefined;
   let anchor: Anchor = null;
   let setAnchor: ((anchor: Anchor) => void) | undefined;
+  let loadedEdge: HistoryDirection | undefined;
 
   function attach(viewport: HTMLElement, content?: HTMLElement, canFollow = () => true) {
+    loadedEdge = undefined;
     const restore = saved;
     saved = undefined;
     if (!content) {
@@ -157,6 +160,14 @@ export function createFeedScroll(jumpId?: string) {
 
   return {
     attach,
+    edges(viewport: HTMLElement, headAtTop: boolean, loaded?: HistoryDirection) {
+      const edges = feedEdges(viewport, headAtTop);
+      // A resize or a delayed scroll event can report the same edge again after the merge.
+      if (loaded) loadedEdge = loaded;
+      if (loadedEdge && !edges[loadedEdge]) loadedEdge = undefined;
+      if (loadedEdge && viewport.scrollHeight > viewport.clientHeight) edges[loadedEdge] = false;
+      return edges;
+    },
     get reading() { return !!setAnchor && !anchor; },
     save: (top: number) => { saved = { top, pinned: anchor === 'bottom' }; },
     pin: () => setAnchor?.('bottom'),
@@ -175,33 +186,52 @@ export function feedEdges(el: Pick<HTMLElement, 'scrollHeight' | 'scrollTop' | '
   return { older: history <= threshold, newer: live <= threshold, away: live > 96 };
 }
 
-export function visibleAnchor(viewport: HTMLElement) {
-  const top = viewport.getBoundingClientRect().top;
+export function visibleAnchor(viewport: HTMLElement, keepHeader = false) {
+  const { top, bottom } = viewport.getBoundingClientRect();
   const rows = viewport.querySelectorAll<HTMLElement>('[data-item-id]:not([data-item-id^="queued-"])');
   let first;
   for (const row of rows) {
     const rect = row.getBoundingClientRect();
-    if (rect.bottom <= top || !rect.height) continue;
+    if (rect.bottom <= top || rect.top >= bottom || !rect.height) continue;
     const anchor = { id: row.dataset.itemId!, offset: rect.top - top };
-    // The first post can lose its timestamp when an older page joins the same capture group.
-    if (row !== rows[0]) return anchor;
+    // A clipped first post can lose its timestamp when the preceding capture group joins it.
+    if (keepHeader || row !== rows[0] || rect.top >= top) return anchor;
     first = anchor;
   }
   return first;
 }
 
-export function restoreAnchor(viewport: HTMLElement, anchor?: { id: string; offset: number }) {
-  if (!anchor) return false;
-  windows.get(viewport)?.(anchor.id);
-  const row = viewport.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(anchor.id)}"]`);
-  if (!row) return false;
-  viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - anchor.offset;
-  return true;
+export function restoreAnchor(viewport: HTMLElement, anchor?: FeedAnchor) {
+  return !!anchor && !!restoreFeedAnchor(viewport, anchor);
 }
 
-export function mergeHistory(current: Item[], page: Item[], direction: 'older' | 'newer') {
+export function historyPosition(viewport: HTMLElement, prepend: boolean) {
+  const anchor = visibleAnchor(viewport, prepend);
+  const { scrollTop, scrollHeight } = viewport;
+  return {
+    anchor,
+    restore() {
+      if (!restoreAnchor(viewport, anchor) && prepend) {
+        viewport.scrollTop = scrollTop + viewport.scrollHeight - scrollHeight;
+      }
+    }
+  };
+}
+
+export function historyCursor(items: Item[], direction: HistoryDirection, search: boolean): PageCursor | undefined {
+  const rows = items.filter(row => !row._queued);
+  if (!rows.length) return;
+  if (search) return { offset: rows.length };
+  return direction === 'older' ? { before: rows.at(-1)!.id } : { after: rows[0].id };
+}
+
+export function mergeHistory(current: Item[], page: Item[], direction: HistoryDirection) {
   const ids = new Set(current.map(item => item.id));
-  const next = page.filter(item => !ids.has(item.id));
+  const next = page.filter(item => {
+    if (ids.has(item.id)) return false;
+    ids.add(item.id);
+    return true;
+  });
   return direction === 'older' ? [...current, ...next] : [...next, ...current];
 }
 

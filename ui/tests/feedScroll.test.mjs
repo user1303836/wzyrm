@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createFeedScroll, drawerCursors, feedEdges, mergeHistory, nearBottom, restoreAnchor, visibleAnchor } from '../src/lib/feedScroll.ts';
+import {
+  createFeedScroll, drawerCursors, feedEdges, historyCursor, historyPosition, mergeHistory,
+  nearBottom, registerFeedWindow, restoreAnchor, visibleAnchor
+} from '../src/lib/feedScroll.ts';
 
 class Viewport extends EventTarget {
   scrollHeight = 1000;
@@ -154,10 +157,37 @@ test('history uses opposite scroll edges for a chronological stream and a newest
   assert.deepEqual(feedEdges(el, true), { older: true, newer: false, away: true });
 });
 
+test('completing a page cannot repeatedly trigger the same edge until the reader leaves it', () => {
+  for (const headAtTop of [true, false]) {
+    const scroll = createFeedScroll(), el = new Viewport();
+    el.scrollHeight = 4000;
+    const top = headAtTop ? 'newer' : 'older';
+    const bottom = headAtTop ? 'older' : 'newer';
+    assert.ok(scroll.edges(el, headAtTop)[top]);
+    assert.equal(scroll.edges(el, headAtTop, top)[top], false);
+    el.scrollHeight += 100;
+    assert.equal(scroll.edges(el, headAtTop)[top], false);
+    el.scroll(3700);
+    assert.ok(scroll.edges(el, headAtTop)[bottom]);
+    assert.equal(scroll.edges(el, headAtTop, bottom)[bottom], false);
+    el.scroll(0);
+    assert.ok(scroll.edges(el, headAtTop)[top]);
+  }
+});
+
+test('channel cursors exclude local drops and only search uses offsets', () => {
+  const queued = { id: 'queued-local', _queued: true };
+  const rows = [queued, { id: 'a' }, { id: 'z' }];
+  assert.deepEqual(historyCursor(rows, 'older', false), { before: 'z' });
+  assert.deepEqual(historyCursor(rows, 'newer', false), { after: 'a' });
+  assert.deepEqual(historyCursor(rows, 'older', true), { offset: 2 });
+  assert.equal(historyCursor([queued], 'older', false), undefined);
+});
+
 test('prepending grouped posts retains the reader even when the first timestamp disappears', () => {
   const el = new Viewport();
   el.scroll(70);
-  el.getBoundingClientRect = () => ({ top: 60 });
+  el.getBoundingClientRect = () => ({ top: 60, bottom: 460 });
   let added = 0;
   const rows = ['a', 'b'].map((itemId, index) => ({
     dataset: { itemId },
@@ -168,6 +198,7 @@ test('prepending grouped posts retains the reader even when the first timestamp 
   }));
   el.querySelectorAll = () => rows;
   el.querySelector = selector => rows.find(row => selector.includes(`"${row.dataset.itemId}"`));
+  assert.deepEqual(historyPosition(el, true).anchor, { id: 'a', offset: -70 });
   const anchor = visibleAnchor(el);
   assert.deepEqual(anchor, { id: 'b', offset: 20 });
   added = 400;
@@ -177,9 +208,60 @@ test('prepending grouped posts retains the reader even when the first timestamp 
   assert.equal(restoreAnchor(el, { id: 'missing', offset: 0 }), false);
 });
 
+test('only the tall visible card anchors a virtual window with a distant retained row', () => {
+  const el = new Viewport();
+  el.scroll(100);
+  el.getBoundingClientRect = () => ({ top: 60, bottom: 460 });
+  let added = 0, synced;
+  function row(itemId, y, height) {
+    return { dataset: { itemId }, getBoundingClientRect() {
+      const top = 60 + y + added - el.scrollTop;
+      return { top, bottom: top + height, height };
+    } };
+  }
+  const tall = row('tall', 20, 2700);
+  el.querySelectorAll = () => [tall, row('retained', 24000, 100)];
+  el.querySelector = () => tall;
+  const position = historyPosition(el, true);
+  assert.deepEqual(position.anchor, { id: 'tall', offset: -80 });
+  el.scrollHeight += 20000;
+  const unregister = registerFeedWindow(el, id => {
+    assert.equal(id, 'tall');
+    added = 18322;
+    return () => { synced = el.scrollTop; };
+  });
+  position.restore();
+  assert.equal(synced, 18422);
+  assert.deepEqual(visibleAnchor(el), position.anchor);
+  unregister();
+});
+
+test('a virtual gap or removed row falls back to the prepended height exactly once', () => {
+  for (const missing of [true, false]) {
+    const el = new Viewport();
+    el.scroll(125);
+    el.getBoundingClientRect = () => ({ top: 60, bottom: 460 });
+    el.querySelectorAll = () => [{
+      dataset: { itemId: 'old' },
+      getBoundingClientRect: () => ({ top: missing ? 800 : 80, bottom: 900, height: missing ? 100 : 820 })
+    }];
+    el.querySelector = () => null;
+    const position = historyPosition(el, true);
+    assert.equal(position.anchor?.id, missing ? undefined : 'old');
+    el.scrollHeight += 24000;
+    el.scrollTop += 24000;
+    position.restore();
+    assert.equal(el.scrollTop, 24125);
+    const append = historyPosition(el, false);
+    el.scrollHeight += 20000;
+    append.restore();
+    assert.equal(el.scrollTop, 24125);
+  }
+});
+
 test('pages merge in newest-first order and retain live edits across both cursor boundaries', () => {
   const live = { id: 'b', body: 'edited' };
-  const older = mergeHistory([live], [{ id: 'b' }, { id: 'a' }], 'older');
+  const older = mergeHistory([live], [{ id: 'b' }, { id: 'a' }, { id: 'a' }], 'older');
   assert.deepEqual(mergeHistory(older, [{ id: 'c' }, { id: 'b' }], 'newer'), [{ id: 'c' }, live, { id: 'a' }]);
 });
 

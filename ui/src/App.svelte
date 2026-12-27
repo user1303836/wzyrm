@@ -9,7 +9,7 @@
   import { blocksWorkspaceInput, dismissLayer } from './lib/layerStack';
   import { installTooltips } from './lib/tooltip';
   import { installEdgeScroll } from './lib/edgeScroll';
-  import { captureFeedAnchor, createFeedScroll, drawerCursors, feedEdges, hasFeedWindow, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
+  import { captureFeedAnchor, createFeedScroll, drawerCursors, hasFeedWindow, historyCursor, historyPosition, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor, type FeedAnchor, type HistoryDirection } from './lib/feedScroll';
   import { provideMediaTools } from './lib/mediaTools.svelte';
   import { clearFileTypeIconCache } from './lib/fileIcons';
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
@@ -250,7 +250,7 @@
   import { highlightPassage, isAggregatePostMatch, localAudioSeekTarget, verifyQuickFindTarget, youtubeAt } from './lib/quickFind';
   import { notifyUsageChanged, recordTargets, recordUsage, syncUsage } from './lib/usage';
   import { parseSearchFilters } from './lib/searchFilters';
-  import { includeJumpTarget } from './lib/aroundTime';
+  import { applyTimelineChange, compareCaptures, includeJumpTarget } from './lib/aroundTime';
   import { closeContextMenu, installLongPress, moreLikeThisAction, openButtonMenu, openContextMenu, renameFileAction, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
   import { continuesCapture, sameFeedData } from './lib/feed';
   import { lenses, remapSidebarFavorites, sidebarStorageKey } from './lib/sidebar';
@@ -456,7 +456,8 @@
   let feedRequestSeq = 0;
   let feedSearch: AbortController | undefined;
   let historyRequest: AbortController | undefined;
-  let restoringAnchor = false;
+  let restoringAnchor = $state.raw<FeedAnchor>();
+  let historyHeader = $state<string>();
   let historyChanges: Map<string, Item | null> | undefined;
   let countRequest: AbortController | undefined;
   let countTimer: ReturnType<typeof setTimeout>;
@@ -1014,7 +1015,7 @@
     untrack(() => {
       const viewport = feedViewportEl;
       const scroll = feedScroll;
-      if (historyRequest || restoringAnchor || !viewport || (streamEl ? !scroll.reading : !viewport.scrollTop)) return;
+      if (restoringAnchor || !viewport || (streamEl ? !scroll.reading : !viewport.scrollTop)) return;
       const anchor = captureFeedAnchor(viewport);
       if (!anchor) return;
       void tick().then(() => {
@@ -3687,23 +3688,10 @@
     if (recentFeeds.size > 8) recentFeeds.delete(recentFeeds.keys().next().value!);
   }
 
+  const pinnedFeed = $derived(activeNav.kind === 'lens' && activeNav.lens === 'pinned');
+
   function applyFeedChange(rows: Item[], id: string, item: Item | null) {
-    const index = rows.findIndex((row) => row.id === id);
-    if (index < 0) {
-      if (!item) return rows;
-      const first = rows.find(row => !row._queued);
-      const last = rows.at(-1);
-      if (hasNewer && first && item.id > first.id || hasOlder && last && item.id < last.id) return rows;
-      if (activeNav.kind === 'lens' && activeNav.lens === 'pinned') {
-        return [item, ...rows].sort((a, b) =>
-          (b.pinned_at ?? '').localeCompare(a.pinned_at ?? '') || b.id.localeCompare(a.id));
-      }
-      return includeJumpTarget(rows, item);
-    }
-    const next = rows.slice();
-    if (item) next[index] = item;
-    else next.splice(index, 1);
-    return next;
+    return applyTimelineChange(rows, id, item, { hasOlder, hasNewer, pinned: pinnedFeed });
   }
 
   function requestFeed(nav: NavTarget, cursor: PageCursor, signal: AbortSignal, limit = 100) {
@@ -3845,22 +3833,27 @@
     }, 220);
   }
 
-  function checkFeedPosition() {
+  function checkFeedPosition(loaded?: HistoryDirection) {
     const viewport = feedViewportEl;
-    if (libraryView || semanticView || !viewport || loadingFeed || feedError || !items.length) return;
-    const edges = feedEdges(viewport, headAtTop);
+    if (libraryView || semanticView || !viewport?.clientHeight || loadingFeed || feedError || !filteredItems.length) return;
+    const edges = feedScroll.edges(viewport, headAtTop, loaded);
     awayFromLatest = edges.away;
     if (pendingFeedChanges || historyRequest || historyError) return;
     if (edges.older && hasOlder) void extendFeed('older');
     else if (edges.newer && hasNewer) void extendFeed('newer');
   }
 
-  async function extendFeed(direction: 'older' | 'newer') {
-    const rows = items.filter(row => !row._queued);
-    if (!rows.length) return;
+  function cancelHistory() {
+    historyRequest?.abort();
+    historyRequest = historyChanges = undefined;
+    restoringAnchor = undefined;
+  }
+
+  async function extendFeed(direction: HistoryDirection) {
+    const cursor = historyCursor(items, direction, activeNav.kind === 'tag' || activeNav.kind === 'view');
+    if (!cursor) return;
     const request = historyRequest = new AbortController();
     const changes = historyChanges = new Map<string, Item | null>();
-    const cursor = direction === 'older' ? { before: rows.at(-1)!.id, offset: rows.length } : { after: rows[0].id };
     try {
       const page = await requestFeed(activeNav, cursor, request.signal);
       if (request.signal.aborted) return;
@@ -3870,7 +3863,11 @@
         if (item) incoming.push(item);
       }
       const viewport = feedViewportEl;
-      const anchor = viewport && (direction === 'newer') === headAtTop ? visibleAnchor(viewport) : undefined;
+      const prepend = (direction === 'newer') === headAtTop;
+      const position = viewport && (prepend || streamEl) ? historyPosition(viewport, prepend) : undefined;
+      restoringAnchor = position?.anchor;
+      // Keep the visible timestamp when the preceding page belongs to the same capture group.
+      if (prepend && streamEl) historyHeader = streamItems[0]?.id === restoringAnchor?.id ? restoringAnchor?.id : undefined;
       if (direction === 'newer') feedScroll.release();
       const next = mergeHistory(items, incoming, direction);
       const progressed = next.length > items.length;
@@ -3883,13 +3880,14 @@
       items = next;
       if (!hasNewer && offlineDrops.length) syncOptimisticQueuedItems(offlineDrops);
       await tick();
-      if (!request.signal.aborted && viewport && anchor) restoreAnchor(viewport, anchor);
+      if (!request.signal.aborted && viewport === feedViewportEl) position?.restore();
     } catch {
       if (!request.signal.aborted) historyError = true;
     } finally {
       if (request === historyRequest) {
+        restoringAnchor = undefined;
         historyRequest = historyChanges = undefined;
-        checkFeedPosition();
+        checkFeedPosition(historyError ? undefined : direction);
       }
     }
   }
@@ -3908,6 +3906,7 @@
 
   function resetFeedScroll(jump?: Item, restore?: NavSnapshot) {
     clearTimeout(highlightTimer);
+    historyHeader = undefined;
     highlightedItemId = jump?.id ?? null;
     arrivals = [];
     feedScroll = createFeedScroll(jump?.id);
@@ -3936,8 +3935,7 @@
     }
     const reqSeq = ++feedRequestSeq;
     feedSearch?.abort();
-    historyRequest?.abort();
-    historyRequest = historyChanges = undefined;
+    cancelHistory();
     clearTimeout(countTimer);
     countRequest?.abort();
     historyError = false;
@@ -4000,7 +3998,7 @@
       if (reqSeq !== feedRequestSeq) return;
       let fresh = page.items;
       // A reader may already be scrolling the cached head when a jump's context arrives.
-      if (around && feedScroll.reading && page.has_newer && cached?.length && fresh.length && cached[0].id > fresh[0].id) {
+      if (around && feedScroll.reading && page.has_newer && cached?.length && fresh.length && compareCaptures(cached[0], fresh[0], pinnedFeed) > 0) {
         const newer = await requestFeed(nav, { after: fresh[0].id }, request.signal);
         if (reqSeq !== feedRequestSeq) return;
         fresh = mergeHistory(fresh, newer.items, 'newer');
@@ -4010,7 +4008,8 @@
         const visible = visibleAnchor(feedViewportEl);
         const last = fresh[fresh.length - 1];
         // A new arrival may push a row the reader is looking at just past the page boundary.
-        if (visible && visible.id < last.id) {
+        const reading = visible && items.find(item => item.id === visible.id);
+        if (reading && compareCaptures(reading, last, pinnedFeed) < 0) {
           const previous = await requestFeed(nav, { before: last.id }, request.signal);
           if (reqSeq !== feedRequestSeq) return;
           fresh = mergeHistory(fresh, previous.items, 'older');
@@ -4068,14 +4067,14 @@
       if (reqSeq === feedRequestSeq) {
         loadingFeed = false;
         // Don't overwrite Back's saved position with the cached page's temporary offset.
-        restoringAnchor = !!anchor;
+        restoringAnchor = anchor;
         await tick();
-        restoringAnchor = false;
         if (reqSeq !== feedRequestSeq) return;
         if (anchor && feedViewportEl) {
           feedScroll.release();
           restoreAnchor(feedViewportEl, anchor);
         }
+        restoringAnchor = undefined;
         pendingFeedChanges = null;
         checkFeedPosition();
         finishPendingSaves();
@@ -4244,7 +4243,7 @@
       resetFeedScroll();
     }
     const scroll = feedScroll;
-    if (mode !== 'semantic') void tick().then(checkFeedPosition);
+    if (mode !== 'semantic') void tick().then(() => checkFeedPosition());
     navigation.push(before);
     if (viewport && anchor && mode !== 'semantic') void tick().then(async () => {
       // Grid attaches its scroll position after its first width measurement.
@@ -4989,7 +4988,7 @@
       if (ridx >= 0) {
         threadReplies = threadReplies.map((x) => (x.id === it.id ? it : x));
       } else {
-        threadReplies = [...threadReplies, it].sort((a, b) => a.id.localeCompare(b.id));
+        threadReplies = [...threadReplies, it].sort(compareCaptures);
       }
     } else if (activeReplyThreadId) {
       threadReplies = threadReplies.filter((row) => row.id !== it.id);
@@ -5214,8 +5213,7 @@
     interruptedReads.clear();
     clearTimeout(countTimer);
     countRequest?.abort();
-    historyRequest?.abort();
-    historyRequest = historyChanges = undefined;
+    cancelHistory();
     clearTimeout(savedViewRefresh);
     for (const id of liveReads.keys()) cancelLiveRead(id);
   }
@@ -5684,7 +5682,7 @@
       if (reqSeq !== repliesRequestSeq || activeReplyParent?.id !== item.id) return;
       replyPage = drawerCursors(page, cursor, replyPage);
       threadReplies = mergeDrawerPage(page.items, threadReplies, changes, cursor)
-        .sort((a, b) => a.id.localeCompare(b.id));
+        .sort(compareCaptures);
       repliesError = null;
     } catch (err) {
       if (reqSeq !== repliesRequestSeq) return;
@@ -7457,7 +7455,7 @@
             {:else}
               <div bind:this={streamEl} class="max-w-3xl mx-auto pb-4">
                 <StreamWindow items={streamItems} viewport={feedViewportEl} {headAtTop} focused={focusedItemId}
-                  jump={highlightedItemId} reading={() => feedScroll.reading}>
+                  jump={highlightedItemId} anchor={restoringAnchor} reading={() => feedScroll.reading}>
                 {#snippet children(it, idx)}
                   {#if streamDays[idx] !== streamDays[idx - 1]}
                     <div class="flex items-center gap-3 py-2.5">
@@ -7487,7 +7485,7 @@
                       item={it}
                       activeTag={activeNav.kind === 'tag' ? activeNav.tag : undefined}
                       {device}
-                      grouped={continuesCapture(streamItems[idx - 1], it)}
+                      grouped={it.id !== historyHeader && continuesCapture(streamItems[idx - 1], it)}
                       onProvenance={restoreSource}
                       {restoreLoop}
                       showChannelBadge={activeNav.kind !== 'channel'}
