@@ -10,7 +10,7 @@
   import { onDestroy, tick } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { autofocus, escape, focusPanel, rovingList } from '../lib/focus';
-  import { createNoteEditor } from '../lib/noteEditor';
+  import { browserNoteStorage, createNoteEditor, noteDraftKey, type NoteEditor } from '../lib/noteEditor';
   import TagInput from './TagInput.svelte';
   import { fileTags, hasTag, matchedAttachments } from '../lib/tags';
   import type {
@@ -42,6 +42,7 @@
     selectedAttId,
     onSelectAttachment,
     edit,
+    editor,
     getHubPin,
     onClose,
     onTogglePin,
@@ -71,6 +72,7 @@
     selectedAttId: string | null;
     onSelectAttachment: (attachmentId: string) => void;
     edit?: { field: 'tag' | 'note' };
+    editor?: NoteEditor;
     getHubPin: (item: Item, att: Attachment) => HubPinControl | null;
     onClose: () => void;
     onTogglePin: (item: Item) => void;
@@ -98,8 +100,9 @@
   let scroller = $state<HTMLDivElement>();
   let failedThumb = $state('');
   let switcher = $state<HTMLDivElement>();
-  const note = createNoteEditor();
-  const noteKey = $derived(item ? JSON.stringify([libraryId, item.id]) : '');
+  const fallbackNote = createNoteEditor({ storage: browserNoteStorage() });
+  const note = $derived(editor ?? fallbackNote);
+  const noteKey = $derived(item ? noteDraftKey(libraryId, item.id) : '');
   const drafts = $derived.by(() => ({
     libraryId, names: new Map<string, RenameDraft>(), tags: new SvelteMap<string, string>()
   }));
@@ -623,8 +626,12 @@
             {#if $note.pending !== undefined}
               <span class="font-mono-meta text-[10px] text-[var(--ink-muted)]">Saving…</span>
             {:else if $note.failed && $note.conflict === undefined}
-              <button type="button" class="text-[11px] font-medium text-[var(--accent)]" onclick={() => saveNoteIfChanged()}>
+              <button type="button" class="text-[11px] font-medium text-[var(--accent)] cursor-pointer" onclick={() => saveNoteIfChanged()}>
                 Retry save
+              </button>
+            {:else if $note.body !== $note.saved && $note.conflict === undefined}
+              <button type="button" class="text-[11px] font-medium text-[var(--accent)] cursor-pointer" onclick={() => saveNoteIfChanged()}>
+                Save
               </button>
             {:else if noteSavedFlash}
               <span class="font-mono-meta text-[10px] text-[var(--status-ok-ink)]">Saved</span>

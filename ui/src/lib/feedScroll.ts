@@ -229,19 +229,76 @@ export function feedEdges(el: Pick<HTMLElement, 'scrollHeight' | 'scrollTop' | '
   return { older: history <= threshold, newer: live <= threshold, away: live > 96 };
 }
 
-export function visibleAnchor(viewport: HTMLElement, keepHeader = false) {
+export interface HistoryAnchorOptions {
+  viewMode: string;
+  headAtTop: boolean;
+  hasNewer: boolean;
+  awayFromLatest: boolean;
+  itemCount: number;
+}
+
+export interface HistoryAnchorSet {
+  anchor?: FeedAnchor;
+  anchorFallback?: FeedAnchor;
+}
+
+export function visibleAnchorPair(viewport: HTMLElement, keepHeader = false): HistoryAnchorSet {
   const { top, bottom } = viewport.getBoundingClientRect();
   const rows = viewport.querySelectorAll<HTMLElement>('[data-item-id]:not([data-item-id^="queued-"])');
-  let first;
+  let skippedFirst: FeedAnchor | undefined;
+  let anchor: FeedAnchor | undefined;
+  let anchorFallback: FeedAnchor | undefined;
   for (const row of rows) {
     const rect = row.getBoundingClientRect();
     if (rect.bottom <= top || rect.top >= bottom || !rect.height) continue;
-    const anchor = { id: row.dataset.itemId!, offset: rect.top - top };
-    // A clipped first post can lose its timestamp when the preceding capture group joins it.
-    if (keepHeader || row !== rows[0] || rect.top >= top) return anchor;
-    first = anchor;
+    const candidate: FeedAnchor = { id: row.dataset.itemId!, offset: rect.top - top };
+    if (!anchor) {
+      // A clipped first post can lose its timestamp when the preceding capture group joins it.
+      if (keepHeader || row !== rows[0] || rect.top >= top) anchor = candidate;
+      else skippedFirst = candidate;
+      continue;
+    }
+    if (candidate.id !== anchor.id) {
+      anchorFallback = candidate;
+      break;
+    }
   }
-  return first;
+  if (!anchor) return skippedFirst ? { anchor: skippedFirst } : {};
+  if (!anchorFallback && skippedFirst && skippedFirst.id !== anchor.id) anchorFallback = skippedFirst;
+  return anchorFallback ? { anchor, anchorFallback } : { anchor };
+}
+
+export function visibleAnchor(viewport: HTMLElement, keepHeader = false) {
+  return visibleAnchorPair(viewport, keepHeader).anchor;
+}
+
+export function captureHistoryAnchors(viewport: HTMLElement, opts: HistoryAnchorOptions): HistoryAnchorSet {
+  if (opts.hasNewer) return visibleAnchorPair(viewport);
+  if (opts.viewMode === 'stream' && !opts.headAtTop) {
+    return nearBottom(viewport) ? {} : visibleAnchorPair(viewport);
+  }
+  // A windowed stream's estimated height can change even on the first page.
+  const estimated = opts.viewMode === 'stream' && hasFeedWindow(viewport);
+  if ((opts.itemCount > 100 || estimated) && opts.awayFromLatest) return visibleAnchorPair(viewport);
+  return {};
+}
+
+export async function fetchAnchoredPage<T>(
+  request: (around?: string) => Promise<T>,
+  anchors: readonly (FeedAnchor | undefined)[],
+  isNotFound: (err: unknown) => boolean
+): Promise<{ page: T; anchor?: FeedAnchor }> {
+  const seen = new Set<string>();
+  for (const anchor of anchors) {
+    if (!anchor || seen.has(anchor.id)) continue;
+    seen.add(anchor.id);
+    try {
+      return { page: await request(anchor.id), anchor };
+    } catch (err) {
+      if (!isNotFound(err)) throw err;
+    }
+  }
+  return { page: await request(undefined) };
 }
 
 export function restoreAnchor(viewport: HTMLElement, anchor?: FeedAnchor) {

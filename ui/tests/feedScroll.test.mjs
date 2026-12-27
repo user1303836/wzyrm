@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  adjustFeedScroll, createFeedScroll, drawerCursors, feedEdges, historyCursor, historyPosition, mergeHistory,
-  nearBottom, realignPinnedBottom, registerFeedWindow, restoreAnchor, setFeedScrollTop, visibleAnchor
+  adjustFeedScroll, captureHistoryAnchors, createFeedScroll, drawerCursors, feedEdges, fetchAnchoredPage, historyCursor, historyPosition, mergeHistory,
+  nearBottom, realignPinnedBottom, registerFeedWindow, restoreAnchor, setFeedScrollTop, visibleAnchor, visibleAnchorPair
 } from '../src/lib/feedScroll.ts';
 
 class Viewport extends EventTarget {
@@ -331,4 +331,109 @@ test('adjustFeedScroll and setFeedScrollTop sync lastTop and never re-pin bottom
   realignPinnedBottom(viewport);
   assert.equal(viewport.scrollTop, 970);
   detach();
+});
+
+test('captureHistoryAnchors anchors non-bottom Stream reads even on <=100 non-virtualized posts and yields primary + fallback', () => {
+  const el = new Viewport();
+  el.scrollHeight = 4000;
+  el.clientHeight = 400;
+  el.getBoundingClientRect = () => ({ top: 0, bottom: 400 });
+  const rows = [
+    { dataset: { itemId: 'post-39' }, getBoundingClientRect: () => ({ top: -12, bottom: 38, height: 50 }) },
+    { dataset: { itemId: 'post-40' }, getBoundingClientRect: () => ({ top: 38, bottom: 88, height: 50 }) },
+    { dataset: { itemId: 'post-41' }, getBoundingClientRect: () => ({ top: 88, bottom: 138, height: 50 }) }
+  ];
+  el.querySelectorAll = () => rows;
+
+  // At the live bottom of a 100-item stream, no anchor is captured so return tracks latest.
+  el.scroll(3600);
+  assert.deepEqual(captureHistoryAnchors(el, {
+    viewMode: 'stream', headAtTop: false, hasNewer: false, awayFromLatest: false, itemCount: 100
+  }), {});
+
+  // Scrolled up even modestly (50px > 24px nearBottom, < 96px awayFromLatest) on a 100-item non-virtualized stream.
+  el.scroll(3550);
+  const pair = captureHistoryAnchors(el, {
+    viewMode: 'stream', headAtTop: false, hasNewer: false, awayFromLatest: false, itemCount: 100
+  });
+  // First rendered row is clipped, so visibleAnchorPair skips it for primary and takes post-40 + post-41.
+  assert.deepEqual(pair, {
+    anchor: { id: 'post-40', offset: 38 },
+    anchorFallback: { id: 'post-41', offset: 88 }
+  });
+
+  // When a non-first row is partially visible, it is kept as primary with the next row as fallback.
+  const fullList = [
+    { dataset: { itemId: 'post-1' }, getBoundingClientRect: () => ({ top: -1200, bottom: -1150, height: 50 }) },
+    ...rows
+  ];
+  el.querySelectorAll = () => fullList;
+  el.scroll(1273);
+  assert.deepEqual(visibleAnchorPair(el), {
+    anchor: { id: 'post-39', offset: -12 },
+    anchorFallback: { id: 'post-40', offset: 38 }
+  });
+  assert.deepEqual(captureHistoryAnchors(el, {
+    viewMode: 'stream', headAtTop: false, hasNewer: false, awayFromLatest: true, itemCount: 100
+  }), {
+    anchor: { id: 'post-39', offset: -12 },
+    anchorFallback: { id: 'post-40', offset: 38 }
+  });
+
+  // Short non-scrollable feed stays unanchored at bottom.
+  const short = new Viewport();
+  short.scrollHeight = 300;
+  short.clientHeight = 400;
+  short.getBoundingClientRect = () => ({ top: 0, bottom: 400 });
+  short.querySelectorAll = () => fullList;
+  assert.deepEqual(captureHistoryAnchors(short, {
+    viewMode: 'stream', headAtTop: false, hasNewer: false, awayFromLatest: false, itemCount: 5
+  }), {});
+
+  // Reading an older window (hasNewer=true) always captures an anchor even at the bottom of that page.
+  el.scroll(3600);
+  assert.deepEqual(captureHistoryAnchors(el, {
+    viewMode: 'stream', headAtTop: false, hasNewer: true, awayFromLatest: false, itemCount: 100
+  }), {
+    anchor: { id: 'post-39', offset: -12 },
+    anchorFallback: { id: 'post-40', offset: 38 }
+  });
+});
+
+test('fetchAnchoredPage falls back to secondary anchor and then latest page on 404, while propagating other errors', async () => {
+  const a = { id: 'post-39', offset: -12 };
+  const b = { id: 'post-40', offset: 38 };
+  const is404 = err => err?.status === 404;
+
+  // Primary succeeds.
+  const calls1 = [];
+  const res1 = await fetchAnchoredPage(async id => { calls1.push(id); return { ok: id }; }, [a, b], is404);
+  assert.deepEqual(calls1, ['post-39']);
+  assert.deepEqual(res1, { page: { ok: 'post-39' }, anchor: a });
+
+  // Primary deleted (404) -> fallback succeeds.
+  const calls2 = [];
+  const res2 = await fetchAnchoredPage(async id => {
+    calls2.push(id);
+    if (id === 'post-39') throw Object.assign(new Error('gone'), { status: 404 });
+    return { ok: id };
+  }, [a, a, b], is404);
+  assert.deepEqual(calls2, ['post-39', 'post-40']);
+  assert.deepEqual(res2, { page: { ok: 'post-40' }, anchor: b });
+
+  // Both deleted (404) -> graceful fallback to latest page with no anchor.
+  const calls3 = [];
+  const res3 = await fetchAnchoredPage(async id => {
+    calls3.push(id);
+    if (id) throw Object.assign(new Error('gone'), { status: 404 });
+    return { ok: 'latest' };
+  }, [a, b], is404);
+  assert.deepEqual(calls3, ['post-39', 'post-40', undefined]);
+  assert.deepEqual(res3, { page: { ok: 'latest' } });
+
+  // Non-404 errors (e.g. 503) propagate immediately without masking failures.
+  await assert.rejects(
+    fetchAnchoredPage(async () => { throw Object.assign(new Error('down'), { status: 503 }); }, [a, b], is404),
+    /down/
+  );
 });

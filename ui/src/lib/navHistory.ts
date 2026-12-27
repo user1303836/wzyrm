@@ -47,6 +47,7 @@ export interface NavSnapshot extends WorkspaceState, TabDumpHistory {
   recoveryKey?: string;
   scrollTop: number;
   anchor?: { id: string; offset: number };
+  anchorFallback?: { id: string; offset: number };
   following?: boolean;
   focusedItemId: string | null;
   quickFind?: QuickFindState;
@@ -60,6 +61,24 @@ export interface NavSnapshot extends WorkspaceState, TabDumpHistory {
   activeArenaItemId?: string;
   arenaSlug?: string;
   arenaFocusId?: string;
+}
+
+export type StreamReadingPosition = Pick<NavSnapshot, 'scrollTop' | 'anchor' | 'anchorFallback'>;
+
+export function recordStreamReadingPosition(
+  positions: Map<string, StreamReadingPosition>,
+  snapshot: NavSnapshot | null,
+  channelId: string | undefined,
+  opts: { active: boolean; hasNewer: boolean; atBottom: boolean }
+) {
+  if (!opts.active || !channelId || !snapshot || snapshot.activeNav.kind !== 'channel' || snapshot.activeNav.threadId ||
+      snapshot.viewMode !== 'stream' || snapshot.typeFilter !== 'all' || snapshot.dateFilter || snapshot.sort !== 'newest') return;
+  if (!opts.hasNewer && opts.atBottom) positions.delete(channelId);
+  else positions.set(channelId, {
+    scrollTop: snapshot.scrollTop,
+    anchor: snapshot.anchor,
+    ...(snapshot.anchorFallback ? { anchorFallback: snapshot.anchorFallback } : {})
+  });
 }
 
 export function workspaceState(
@@ -298,7 +317,15 @@ export function createNavHistory(
     const entry = entries[cursor];
     // Keep a preview's IDs if traversal interrupts the request to reopen it.
     entry.snapshot = restoring
-      ? { ...entry.snapshot, scrollTop: snapshot.scrollTop, following: snapshot.following }
+      ? {
+          ...entry.snapshot,
+          scrollTop: snapshot.scrollTop,
+          following: snapshot.following,
+          ...(snapshot.anchor !== undefined || entry.snapshot.anchor !== undefined ? { anchor: snapshot.anchor } : {}),
+          ...(snapshot.anchorFallback !== undefined || entry.snapshot.anchorFallback !== undefined
+            ? { anchorFallback: snapshot.anchorFallback }
+            : {})
+        }
       : snapshot;
     restoring = undefined;
   }

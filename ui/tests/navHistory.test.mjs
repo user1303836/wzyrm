@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createNavHistory, listColumnSortLabel, navFromHash, navHash, pinnedViewState, pinViewDefaults, sameWorkspace, savedViewState, workspaceQuery, workspaceState } from '../src/lib/navHistory.ts';
+import { createNavHistory, listColumnSortLabel, navFromHash, navHash, pinnedViewState, pinViewDefaults, recordStreamReadingPosition, sameWorkspace, savedViewState, workspaceQuery, workspaceState } from '../src/lib/navHistory.ts';
 import { comboFromKeyboardEvent, defaultHotkeyMap, historyDirection, matchesHotkey, mergeHotkeys } from '../src/lib/hotkeys.ts';
 import { quietPosition } from '../src/lib/feedScroll.ts';
 import { dismissLayer } from '../src/lib/layerStack.ts';
@@ -439,4 +439,78 @@ test('Quick Find Pin view applies explicit List sort over previous workspace fil
     view: { id: 'old', name: 'ListOld', query: 'in:#general', view_state: { view_mode: 'list', sort: 'oldest' } }
   });
   assert.deepEqual(legacyOldest.filesSort, { column: 'Saved', direction: 'asc' });
+});
+
+test('recordStreamReadingPosition preserves anchored stream reading positions and clears them at live bottom', () => {
+  const positions = new Map();
+  const base = workspace(channel('alpha'), {
+    scrollTop: 1273,
+    anchor: { id: 'post-39', offset: -12 },
+    anchorFallback: { id: 'post-40', offset: 38 }
+  });
+
+  // Scrolled up in Stream -> stores scrollTop, anchor, and anchorFallback.
+  recordStreamReadingPosition(positions, base, 'ch-alpha', { active: true, hasNewer: false, atBottom: false });
+  assert.deepEqual(positions.get('ch-alpha'), {
+    scrollTop: 1273,
+    anchor: { id: 'post-39', offset: -12 },
+    anchorFallback: { id: 'post-40', offset: 38 }
+  });
+
+  // At the bottom of an older window (hasNewer=true) -> keeps anchored reading position.
+  recordStreamReadingPosition(positions, base, 'ch-alpha', { active: true, hasNewer: true, atBottom: true });
+  assert.equal(positions.get('ch-alpha')?.anchor?.id, 'post-39');
+
+  // Inactive viewport (e.g. still loading) -> does not clobber saved position.
+  recordStreamReadingPosition(positions, workspace(channel('alpha')), 'ch-alpha', { active: false, hasNewer: false, atBottom: true });
+  assert.equal(positions.get('ch-alpha')?.anchor?.id, 'post-39');
+
+  // Filtered, non-stream, or thread views are ignored.
+  recordStreamReadingPosition(positions, { ...base, typeFilter: 'image' }, 'ch-alpha', { active: true, hasNewer: false, atBottom: true });
+  recordStreamReadingPosition(positions, { ...base, viewMode: 'grid' }, 'ch-alpha', { active: true, hasNewer: false, atBottom: true });
+  recordStreamReadingPosition(positions, { ...base, activeNav: channel('alpha', 't1') }, 'ch-alpha', { active: true, hasNewer: false, atBottom: true });
+  assert.equal(positions.get('ch-alpha')?.anchor?.id, 'post-39');
+
+  // Returning to the live bottom clears the stored position.
+  recordStreamReadingPosition(positions, workspace(channel('alpha')), 'ch-alpha', { active: true, hasNewer: false, atBottom: true });
+  assert.equal(positions.has('ch-alpha'), false);
+});
+
+test('navHistory preserves anchor and anchorFallback across Back, Forward, and interrupted preview restores', async () => {
+  const origin = workspace(channel('alpha'), {
+    scrollTop: 1273,
+    anchor: { id: 'post-39', offset: -12 },
+    anchorFallback: { id: 'post-40', offset: 38 },
+    following: false
+  });
+  let rendered = origin;
+  const requested = [];
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const history = createNavHistory(() => structuredClone(rendered), next => {
+    requested.push(structuredClone(next));
+    if (!next.lightboxAttachmentId) {
+      rendered = structuredClone(next);
+      return;
+    }
+    rendered = { ...origin, scrollTop: 940, anchor: { id: 'post-31', offset: 4 }, anchorFallback: { id: 'post-32', offset: 54 }, following: false };
+    return pending;
+  }, () => {});
+  history.reset();
+  rendered = workspace(channel('beta'));
+  history.push(origin);
+  history.go(-1);
+  assert.deepEqual(rendered.anchor, { id: 'post-39', offset: -12 });
+  assert.deepEqual(rendered.anchorFallback, { id: 'post-40', offset: 38 });
+  history.go(1);
+  rendered = { ...origin, lightboxAttachmentId: 'img-1', overlayItemId: 'post-39' };
+  history.push(workspace(channel('beta')));
+  history.go(-1);
+  history.go(1);
+  history.go(-1);
+  finish();
+  await pending;
+  history.go(1);
+  assert.deepEqual(requested.at(-1).anchor, { id: 'post-31', offset: 4 });
+  assert.deepEqual(requested.at(-1).anchorFallback, { id: 'post-32', offset: 54 });
 });

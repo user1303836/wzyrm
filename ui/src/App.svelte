@@ -9,7 +9,8 @@
   import { blocksWorkspaceInput, dismissLayer } from './lib/layerStack';
   import { installTooltips } from './lib/tooltip';
   import { installEdgeScroll } from './lib/edgeScroll';
-  import { captureFeedAnchor, createFeedScroll, drawerCursors, hasFeedWindow, historyCursor, historyPosition, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor, type FeedAnchor, type HistoryDirection } from './lib/feedScroll';
+  import { captureFeedAnchor, captureHistoryAnchors, createFeedScroll, drawerCursors, fetchAnchoredPage, historyCursor, historyPosition, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor, type FeedAnchor, type HistoryDirection } from './lib/feedScroll';
+  import { browserNoteStorage, createNoteEditor, noteDraftKey } from './lib/noteEditor';
   import { provideMediaTools } from './lib/mediaTools.svelte';
   import { clearFileTypeIconCache } from './lib/fileIcons';
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
@@ -17,8 +18,8 @@
   import { nameForm, submitName, unchangedForm, savedViewPatch } from './lib/nameForm';
   import { UndoStack, priorLocation, priorRoute, tabRestore, conditionalDelete, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
-    createNavHistory, draftSavedView, navFromHash, sameWorkspace, savedViewState, workspaceQuery, workspaceState,
-    type NavSnapshot, type QuickFindState, type TabDumpHistory, type WorkspaceState
+    createNavHistory, draftSavedView, navFromHash, recordStreamReadingPosition, sameWorkspace, savedViewState, workspaceQuery, workspaceState,
+    type NavSnapshot, type QuickFindState, type StreamReadingPosition, type TabDumpHistory, type WorkspaceState
   } from './lib/navHistory';
   import { sheetStorageKey, type SheetPreferences } from './lib/contactSheet';
   import { firstRun, firstRunKey, globalFindKeys, welcomeTitle } from './lib/firstRun';
@@ -468,7 +469,8 @@
   let feedCount = $state<number | null>(null);
   let archiveCount = $state<number | null>(null);
   let awayFromLatest = $state(false);
-  const readingPositions = new Map<string, Pick<NavSnapshot, 'scrollTop' | 'anchor'>>();
+  const readingPositions = new Map<string, StreamReadingPosition>();
+  const noteEditor = createNoteEditor({ storage: browserNoteStorage() });
   const recentFeeds = new Map<string, Item[] | null>();
   let activeLibraryId = $state<string | null>(initialLibraryId);
   let feedHub = initialHub;
@@ -1203,7 +1205,7 @@
   }
 
   function resetRecovery() {
-    readingPositions.clear();
+    readingPositions.clear(); noteEditor.clear();
     hotkeySync.reset();
     cancelPendingSaves();
     libraryRestore = undefined;
@@ -3886,9 +3888,7 @@
   }
 
   function historyAnchor(viewport: HTMLElement) {
-    // A windowed stream's estimated height can change even on the first page.
-    const estimated = viewMode === 'stream' && hasFeedWindow(viewport);
-    if (hasNewer || (items.length > 100 || estimated) && awayFromLatest) return visibleAnchor(viewport);
+    return captureHistoryAnchors(viewport, { viewMode, headAtTop, hasNewer, awayFromLatest, itemCount: items.length });
   }
 
   async function loadFeed(
@@ -3896,7 +3896,8 @@
     opts?: { silent?: boolean; warm?: boolean; jump?: Item; restore?: NavSnapshot; retryDelays?: readonly number[] }
   ) {
     const history = nav.kind === 'channel' || nav.kind === 'lens';
-    const anchor = opts?.restore?.anchor ?? (history && opts?.silent && feedViewportEl ? historyAnchor(feedViewportEl) : undefined);
+    const { anchor, anchorFallback } = opts?.restore ?? (history && opts?.silent && feedViewportEl ? historyAnchor(feedViewportEl) : {});
+    let resolvedAnchor = anchor;
     if (opts?.silent) invalidateFeeds();
     else if (!opts?.warm) {
       liveChannelId = undefined;
@@ -3955,18 +3956,14 @@
 
     try {
       const limit = opts?.silent ? Math.max(100, Math.min(200, items.length)) : 100;
-      const fetchPage = () => requestFeed(nav, { around }, request.signal, limit).catch(err => {
-        if (around && err instanceof HttpError && err.status === 404) return requestFeed(nav, {}, request.signal, limit);
-        throw err;
-      });
-      const page = opts?.retryDelays?.length
-        ? await retryTransient(fetchPage, {
-            delaysMs: opts.retryDelays,
-            signal: request.signal,
-            shouldContinue: () => reqSeq === feedRequestSeq
-          })
-        : await fetchPage();
+      const aroundCandidates = history ? (opts?.jump ? [{ id: opts.jump.id, offset: 0 }] : [anchor, anchorFallback]) : [];
+      const fetchPage = () => fetchAnchoredPage(id => requestFeed(nav, id ? { around: id } : {}, request.signal, limit),
+        aroundCandidates, err => err instanceof HttpError && err.status === 404);
+      const { page, anchor: matchedAnchor } = await (opts?.retryDelays?.length
+        ? retryTransient(fetchPage, { delaysMs: opts.retryDelays, signal: request.signal, shouldContinue: () => reqSeq === feedRequestSeq })
+        : fetchPage());
       if (reqSeq !== feedRequestSeq) return;
+      resolvedAnchor = opts?.jump ? undefined : matchedAnchor;
       let fresh = page.items;
       // A reader may already be scrolling the cached head when a jump's context arrives.
       if (around && feedScroll.reading && page.has_newer && cached?.length && fresh.length && compareCaptures(cached[0], fresh[0], pinnedFeed) > 0) {
@@ -4038,12 +4035,12 @@
       if (reqSeq === feedRequestSeq) {
         loadingFeed = false;
         // Don't overwrite Back's saved position with the cached page's temporary offset.
-        restoringAnchor = anchor;
+        restoringAnchor = resolvedAnchor;
         await tick();
         if (reqSeq !== feedRequestSeq) return;
-        if (anchor && feedViewportEl) {
+        if (resolvedAnchor && feedViewportEl) {
           feedScroll.release();
-          restoreAnchor(feedViewportEl, anchor);
+          restoreAnchor(feedViewportEl, resolvedAnchor);
         }
         restoringAnchor = undefined;
         pendingFeedChanges = null;
@@ -4405,7 +4402,7 @@
       library: libraryView ? audioBrowser?.libraryHistory() ?? browseRef?.libraryHistory?.() : undefined,
       ...currentWorkspace, dateFilter: $state.snapshot(dateFilter),
       scrollTop: viewport ? viewport.scrollTop : navigation.current?.scrollTop ?? 0,
-      anchor: viewport && (activeNav.kind === 'channel' || activeNav.kind === 'lens') ? historyAnchor(viewport) : undefined,
+      ...(viewport && (activeNav.kind === 'channel' || activeNav.kind === 'lens') ? historyAnchor(viewport) : {}),
       following: viewport ? viewMode === 'stream' && !feedScroll.reading && atEnd(viewport) : navigation.current?.following,
       focusedItemId,
       quickFind: quickFind && (quickFindRef?.snapshot() ?? quickFind),
@@ -4428,6 +4425,12 @@
     ({ viewMode, typeFilter, dateFilter, sort, gridDensity, sheet, filesSort } = state);
   }
 
+  function saveStreamPosition(snap: NavSnapshot | null) {
+    recordStreamReadingPosition(readingPositions, snap, activeChannel?.id, {
+      active: Boolean(feedReady && feedViewportEl && !activeArena && !activeTabDumpId), hasNewer, atBottom: Boolean(feedViewportEl && nearBottom(feedViewportEl))
+    });
+  }
+
   async function restoreNavigation(state: NavSnapshot) {
     overlayRequest?.abort();
     clearTimeout(highlightTimer);
@@ -4436,6 +4439,7 @@
     const same = sameWorkspace(previous, state);
     if (!same || (state.anchor && !items.some(it => it.id === state.anchor?.id)) ||
         (hasNewer && !state.anchor && state.following)) {
+      if (!same) saveStreamPosition(previous);
       inspectedTarget = activeReplyParent = null;
       pinnedDrawerOpen = false;
       void selectNav(state.activeNav, { restore: state });
@@ -4497,11 +4501,7 @@
     const workspace = restore ?? workspaceState(nav, !jump && channel ? channel.default_view : 'stream', activeLibraryId, !jump);
     if (before && !jump && !before.quickFind && !activeArena && !activeTabDumpId && !readerLink && !lightboxEntry &&
         sameWorkspace(before, { ...before, ...workspace, activeNav: nav })) return;
-    if (before?.activeNav.kind === 'channel' && !before.activeNav.threadId && activeChannel && feedReady && feedViewportEl &&
-        !activeArena && !activeTabDumpId && before.viewMode === 'stream' && before.typeFilter === 'all' && !before.dateFilter && before.sort === 'newest') {
-      if (!hasNewer && nearBottom(feedViewportEl)) readingPositions.delete(activeChannel.id);
-      else readingPositions.set(activeChannel.id, { scrollTop: before.scrollTop, anchor: before.anchor });
-    }
+    saveStreamPosition(before);
     const position = !restore && !jump && !initial && channel && nav.kind === 'channel' && !nav.threadId && workspace.viewMode === 'stream'
       ? readingPositions.get(channel.id) : undefined;
     overlayRequest?.abort();
@@ -4991,6 +4991,7 @@
 
   function removeItemFromViews(itemId: string) {
     itemWrites.remove(itemId);
+    noteEditor.remove(noteDraftKey(activeLibraryId, itemId));
     freshDeviceSaves = freshDeviceSaves.filter(save => save.id !== itemId);
     undo.forget('revision:clip:' + itemId);
     if (recallId === itemId) recallId = undefined;
@@ -6616,7 +6617,7 @@
     function warnUnpersisted(event: BeforeUnloadEvent) {
       void capture.draft.flush();
       void replyDraft?.flush();
-      void protectOutbox(event, !!(saving || sendingReplies || changingDrop || $activeRecordings || draftFor.unsafeToClose()))?.then(() => refreshOfflineDrops());
+      void protectOutbox(event, !!(saving || sendingReplies || changingDrop || $activeRecordings || draftFor.unsafeToClose() || noteEditor.unsafeToClose()))?.then(() => refreshOfflineDrops());
     }
     window.addEventListener('beforeunload', warnUnpersisted);
     window.addEventListener('storage', syncDeviceSettings);
@@ -7714,7 +7715,7 @@
           {selectedAttachments}
           selectedAttId={inspectedTarget?.attachmentId ?? null}
           onSelectAttachment={(attachmentId) => focusItem(inspectedItem, attachmentId)}
-          edit={inspectedTarget?.edit}
+          edit={inspectedTarget?.edit} editor={noteEditor}
           onAroundTime={openAroundTime}
           getHubPin={itemHubPin}
           onClose={() => (inspectedTarget = null)}

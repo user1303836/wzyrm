@@ -732,3 +732,107 @@ test('Jump to latest reaches the bottom cleanly from top after focusing a mid-fe
   assert.equal(latest2.visible.at(-1)?.id, ids.at(-1));
   assert.ok(latest2.gap <= 1, `expected gap <= 1 after Grid round trip Jump to latest, got ${JSON.stringify(latest2)}`);
 });
+
+test('Back button, browser Back, Alt+Left, and sidebar return keep a 100-item stream reading position after 25 new posts arrive', { timeout: 30000 }, async t => {
+  const hub = await workspace(t);
+  const { page, feed, home } = hub;
+
+  // Seed exactly 100 short text posts (non-virtualized single page).
+  const db = new DatabaseSync(join(home, 'wzyrm.db'));
+  const ids = [];
+  try {
+    db.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
+    const channel = db.prepare("SELECT id FROM channels WHERE slug='general'").get().id;
+    const insert = db.prepare(`INSERT INTO items(id,seq,channel_id,body,created_at,updated_at,source_device)
+      VALUES(?,?,?,?,?,?,'Desk')`);
+    for (let n = 1; n <= 100; n++) {
+      const id = String(n).padStart(26, '0');
+      ids.push(id);
+      const stamp = new Date(Date.UTC(2026, 0, 1, 0, n * 60)).toISOString();
+      insert.run(id, n, channel, `Post ${n}`, stamp, stamp);
+    }
+    db.exec(`INSERT INTO items_fts(item_id,body) SELECT id,body FROM items;
+      UPDATE meta SET value='100' WHERE key='seq'; COMMIT`);
+  } finally {
+    db.close();
+  }
+
+  const initial = page.waitForResponse(r => {
+    const url = new URL(r.url());
+    return url.pathname.endsWith('/items') && url.searchParams.get('limit') === '100';
+  });
+  await page.goto('/#channel/general');
+  const firstPage = await (await initial).json();
+  assert.equal(firstPage.items.length, 100);
+  assert.equal(firstPage.has_older, false);
+  assert.equal(firstPage.has_newer, false);
+  await feed.locator(`article[data-item-id="${ids[99]}"]`).waitFor();
+  assert.ok((await layout(feed)).gap <= 1);
+
+  // Scroll halfway up so mid-feed posts (~39..60) are visible.
+  await feed.evaluate(el => {
+    el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) * 0.45);
+  });
+  const saved = await layout(feed);
+  assert.ok(saved.top > 200 && saved.gap > 200, JSON.stringify(saved));
+  assert.ok(saved.visible.length >= 4, JSON.stringify(saved));
+  const [anchor, second] = saved.visible;
+  const anchorNum = ids.indexOf(anchor.id) + 1;
+  assert.ok(anchorNum >= 25 && anchorNum <= 65, `expected mid-feed post, got Post ${anchorNum}`);
+
+  // Switch to channel B via sidebar.
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await page.waitForURL('**/#channel/notes');
+
+  // Add 25 new posts (Post 101..Post 125) to channel A from another client.
+  for (let n = 101; n <= 125; n++) {
+    const res = await page.request.post('/api/v1/channels/general/items', { data: { body: `Post ${n}` } });
+    assert.ok(res.ok(), `failed creating Post ${n}`);
+  }
+
+  async function expectRestored(trigger, expectedAnchor, checkOffsets = [anchor, second]) {
+    const around = page.waitForResponse(r => {
+      const url = new URL(r.url());
+      return url.pathname.endsWith('/items') && url.searchParams.get('around') === expectedAnchor.id;
+    });
+    await trigger();
+    await page.waitForURL('**/#channel/general');
+    const batch = await (await around).json();
+    assert.ok(batch.items.some(row => row.id === expectedAnchor.id));
+    await feed.locator(`article[data-item-id="${expectedAnchor.id}"]`).waitFor();
+    await assertPosition(feed, ...checkOffsets);
+    await page.getByRole('button', { name: 'Jump to latest' }).waitFor();
+  }
+
+  // 1) Return via Back button.
+  await expectRestored(() => page.getByRole('button', { name: 'Back', exact: true }).click(), anchor);
+
+  // 2) Forward to B, then return via browser Back.
+  await page.getByRole('button', { name: 'Forward', exact: true }).click();
+  await page.waitForURL('**/#channel/notes');
+  await expectRestored(() => page.goBack(), anchor);
+
+  // 3) Forward to B, then return via Alt+Left.
+  await page.getByRole('button', { name: 'Forward', exact: true }).click();
+  await page.waitForURL('**/#channel/notes');
+  await expectRestored(() => page.keyboard.press('Alt+ArrowLeft'), anchor);
+
+  // 4) Switch to B and return via sidebar click.
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await page.waitForURL('**/#channel/notes');
+  await expectRestored(() => page.locator('[data-channel-drop-slug="general"]').click(), anchor);
+
+  // 5) Delete primary anchor post while away -> falls back cleanly to the next visible post.
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await page.waitForURL('**/#channel/notes');
+  assert.ok((await page.request.delete('/api/v1/items/' + anchor.id)).ok());
+  await expectRestored(() => page.getByRole('button', { name: 'Back', exact: true }).click(), second, [second]);
+
+  // 6) Delete fallback post too while away -> falls back gracefully to the latest page without error.
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await page.waitForURL('**/#channel/notes');
+  assert.ok((await page.request.delete('/api/v1/items/' + second.id)).ok());
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.waitForURL('**/#channel/general');
+  await feed.locator('article[data-item-id]').first().waitFor();
+});

@@ -631,3 +631,219 @@ for (const [write, later] of [
     await showing(b);
   });
 }
+
+test('Inspector note edits protect against reload across dirty, 503 failed, conflict, and in-flight states and recover safely', { timeout: 45000 }, async t => {
+  const { page, card, drawer } = await workspace(t);
+  await drawer.getByRole('button', { name: 'Close inspector' }).click();
+  await drawer.waitFor({ state: 'detached' });
+
+  async function openEditNote(item) {
+    await card(item).scrollIntoViewIfNeeded();
+    await card(item).hover();
+    await card(item).getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit note', exact: true }).click();
+    const input = drawer.locator('[data-inspector-note]');
+    await input.waitFor();
+    return input;
+  }
+
+  async function expectBeforeUnload(action) {
+    const dialog = Promise.withResolvers();
+    const handler = async d => {
+      if (d.type() === 'beforeunload') {
+        if (action === 'accept') await d.accept();
+        else await d.dismiss();
+        dialog.resolve(true);
+      } else {
+        await d.dismiss();
+      }
+    };
+    page.once('dialog', handler);
+    const reload = page.reload({ waitUntil: 'domcontentloaded', timeout: action === 'dismiss' ? 1200 : 4500 }).catch(() => {});
+    try {
+      const fired = await Promise.race([
+        dialog.promise,
+        reload.then(() => false)
+      ]);
+      assert.equal(fired, true, `expected beforeunload dialog on reload (${action})`);
+      if (action === 'accept') {
+        await reload;
+        await page.locator('main textarea').waitFor();
+      }
+    } finally {
+      page.off('dialog', handler);
+    }
+  }
+
+  async function expectCleanReload() {
+    let dialogs = 0;
+    const handler = async dialog => { dialogs++; await dialog.accept(); };
+    page.on('dialog', handler);
+    try {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.locator('main textarea').waitFor();
+    } finally {
+      page.off('dialog', handler);
+    }
+    assert.equal(dialogs, 0, 'expected clean reload with no beforeunload warning');
+  }
+
+  // (a) Dirty focused edit warns on reload, recovers after forced reload, and clears on Escape discard & ordinary save.
+  const p1 = await save('Original note A');
+  await card(p1).waitFor();
+  let input = await openEditNote(p1);
+  await input.fill('Unsaved focused draft');
+  await expectBeforeUnload('dismiss');
+  await expectBeforeUnload('accept');
+  input = await openEditNote(p1);
+  assert.equal(await input.inputValue(), 'Unsaved focused draft');
+  await expectBeforeUnload('dismiss');
+  await input.press('Escape');
+  assert.equal(await input.inputValue(), 'Original note A');
+  await expectCleanReload();
+  input = await openEditNote(p1);
+  assert.equal(await input.inputValue(), 'Original note A');
+  // Ordinary successful save clears both persisted edit and beforeunload warning.
+  await input.fill('Saved note A');
+  const okPatch = page.waitForResponse(r => r.url().endsWith('/items/' + p1.id) && r.request().method() === 'PATCH');
+  await input.press('Control+Enter');
+  assert.ok((await okPatch).ok());
+  await card(p1).getByText('Saved note A').waitFor();
+  await expectCleanReload();
+  await drawer.waitFor({ state: 'detached' });
+
+  // Remote edit while away surfaces conflict UI cleanly on reopen without overwriting remote.
+  input = await openEditNote(p1);
+  await input.fill('Offline local edit A');
+  await expectBeforeUnload('accept');
+  assert.ok((await page.request.patch('/api/v1/items/' + p1.id, { data: { body: 'Remote while away A' } })).ok());
+  await card(p1).getByText('Remote while away A').waitFor();
+  input = await openEditNote(p1);
+  assert.equal(await input.inputValue(), 'Offline local edit A');
+  await drawer.getByText('Remote while away A', { exact: true }).waitFor();
+  await drawer.getByRole('button', { name: 'Use latest', exact: true }).click();
+  assert.equal(await input.inputValue(), 'Remote while away A');
+  await expectCleanReload();
+
+  // (b) 503 failed save warns while open, while closed, and while another item is selected; recovers with Retry save.
+  const p2 = await save('Original note B');
+  await card(p2).waitFor();
+  const failPattern = '**/api/v1/items/' + p2.id;
+  await page.route(failPattern, route =>
+    route.request().method() === 'PATCH'
+      ? route.fulfill({ status: 503, json: { error: 'unavailable' } })
+      : route.continue()
+  );
+  input = await openEditNote(p2);
+  await input.fill('Retryable edit B');
+  await input.press('Control+Enter');
+  await page.getByText(/Your edits are still in Inspector/).first().waitFor();
+  await drawer.getByRole('button', { name: 'Retry save', exact: true }).waitFor();
+  await expectBeforeUnload('dismiss');
+
+  // Close drawer -> beforeunload must STILL fire.
+  await drawer.getByRole('button', { name: 'Close inspector' }).click();
+  await drawer.waitFor({ state: 'detached' });
+  await expectBeforeUnload('dismiss');
+
+  // Select another item -> beforeunload must STILL fire; accept reload and recover.
+  await card(a).getByText(a.body).click();
+  await page.keyboard.press('i');
+  await drawer.waitFor();
+  await expectBeforeUnload('accept');
+  await page.unroute(failPattern);
+
+  input = await openEditNote(p2);
+  assert.equal(await input.inputValue(), 'Retryable edit B');
+  const retryBtn = drawer.getByRole('button', { name: 'Retry save', exact: true });
+  await retryBtn.waitFor();
+  const retryPatch = page.waitForResponse(r => r.url().endsWith('/items/' + p2.id) && r.request().method() === 'PATCH');
+  await retryBtn.click();
+  assert.ok((await retryPatch).ok());
+  await card(p2).getByText('Retryable edit B').waitFor();
+  await expectCleanReload();
+
+  // Also verify 503 triggered directly by closing Inspector protects against reload.
+  await page.route(failPattern, route =>
+    route.request().method() === 'PATCH'
+      ? route.fulfill({ status: 503, json: { error: 'unavailable' } })
+      : route.continue()
+  );
+  input = await openEditNote(p2);
+  await input.fill('Closed drawer failed edit');
+  await drawer.getByRole('button', { name: 'Close inspector' }).click();
+  await page.getByText(/Your edits are still in Inspector/).first().waitFor();
+  await drawer.waitFor({ state: 'detached' });
+  await expectBeforeUnload('dismiss');
+  await page.unroute(failPattern);
+  input = await openEditNote(p2);
+  assert.equal(await input.inputValue(), 'Closed drawer failed edit');
+  await input.press('Escape');
+  await expectCleanReload();
+
+  // (c) Remote conflict warns on reload, recovers conflict UI without overwriting remote, and clears on Use latest / Save my version.
+  const p3 = await save('Original note C1');
+  const p4 = await save('Original note C2');
+  await card(p4).waitFor();
+
+  input = await openEditNote(p3);
+  await input.fill('Local conflict C1');
+  assert.ok((await page.request.patch('/api/v1/items/' + p3.id, { data: { body: 'Remote winner C1' } })).ok());
+  await drawer.getByRole('button', { name: 'Use latest', exact: true }).waitFor();
+  await drawer.getByRole('button', { name: 'Save my version', exact: true }).waitFor();
+  await expectBeforeUnload('accept');
+
+  input = await openEditNote(p3);
+  assert.equal(await input.inputValue(), 'Local conflict C1');
+  await drawer.getByText('Remote winner C1', { exact: true }).waitFor();
+  await drawer.getByRole('button', { name: 'Use latest', exact: true }).waitFor();
+  // Blurring without choosing must NOT overwrite remote.
+  await page.locator('main textarea').click();
+  const afterBlur = await (await page.request.get('/api/v1/items/' + p3.id)).json();
+  assert.equal(afterBlur.body, 'Remote winner C1');
+  await drawer.getByRole('button', { name: 'Use latest', exact: true }).click();
+  assert.equal(await input.inputValue(), 'Remote winner C1');
+  await expectCleanReload();
+
+  input = await openEditNote(p4);
+  await input.fill('Local winner C2');
+  assert.ok((await page.request.patch('/api/v1/items/' + p4.id, { data: { body: 'Remote other C2' } })).ok());
+  await drawer.getByRole('button', { name: 'Save my version', exact: true }).waitFor();
+  await expectBeforeUnload('accept');
+
+  input = await openEditNote(p4);
+  assert.equal(await input.inputValue(), 'Local winner C2');
+  const forcePatch = page.waitForResponse(r => r.url().endsWith('/items/' + p4.id) && r.request().method() === 'PATCH');
+  await drawer.getByRole('button', { name: 'Save my version', exact: true }).click();
+  assert.ok((await forcePatch).ok());
+  await card(p4).getByText('Local winner C2').waitFor();
+  await expectCleanReload();
+
+  // (d) In-flight Saving… PATCH warns on reload (open and closed) and recovers safely when interrupted.
+  const p5 = await save('Original note D');
+  await card(p5).waitFor();
+  const holdPattern = '**/api/v1/items/' + p5.id;
+  const heldReq = Promise.withResolvers();
+  await page.route(holdPattern, route => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    heldReq.resolve(route);
+  });
+  input = await openEditNote(p5);
+  await input.fill('In flight draft D');
+  await input.press('Control+Enter');
+  await heldReq.promise;
+  await drawer.getByText('Saving…', { exact: true }).waitFor();
+  await expectBeforeUnload('dismiss');
+  await drawer.getByRole('button', { name: 'Close inspector' }).click();
+  await drawer.waitFor({ state: 'detached' });
+  await expectBeforeUnload('accept');
+  await page.unroute(holdPattern);
+
+  input = await openEditNote(p5);
+  assert.equal(await input.inputValue(), 'In flight draft D');
+  const finishPatch = page.waitForResponse(r => r.url().endsWith('/items/' + p5.id) && r.request().method() === 'PATCH');
+  await drawer.getByRole('button', { name: 'Retry save', exact: true }).click();
+  assert.ok((await finishPatch).ok());
+  await card(p5).getByText('In flight draft D').waitFor();
+  await expectCleanReload();
+});
