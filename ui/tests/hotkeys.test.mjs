@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  altArrowStep, createHotkeySync, comboFromKeyboardEvent, defaultHotkeyMap, focusedDrawerRow, focusedThreadItem, formatComboDisplay, normalizeComboString, hasAssignedShortcut, historyDirection, isEditableTarget,
+  altArrowStep, createHotkeySync, comboFromKeyboardEvent, defaultHotkeyMap, findHotkeyConflict, focusedDrawerRow, focusedThreadItem, formatComboDisplay, normalizeComboString, hasAssignedShortcut, historyDirection, isEditableTarget,
   isEditing, selectsCollection, isPlainEnter, isPlainKey, matchesHotkey, mergeHotkeys, preventRepeatedEnter, consumeCaptureEnter
 } from '../src/lib/hotkeys.ts';
 import { isUndoShortcut } from '../src/lib/undo.ts';
@@ -294,4 +294,225 @@ test('Select All stays in a focused collection and leaves filename editors alone
     assert.ok(!selectsCollection({ ...event, target: { ...row, tagName: 'INPUT' } }));
     assert.ok(!selectsCollection({ ...event, target: button }));
   }
+});
+
+test('all 18 shifted symbol keys plus +, >, ?, and Shift+D round-trip cleanly and preserve text input (#36)', () => {
+  const shiftedSymbols = [
+    ['!', '1', 'Digit1'],
+    ['@', '2', 'Digit2'],
+    ['#', '3', 'Digit3'],
+    ['$', '4', 'Digit4'],
+    ['%', '5', 'Digit5'],
+    ['^', '6', 'Digit6'],
+    ['&', '7', 'Digit7'],
+    ['*', '8', 'Digit8'],
+    ['(', '9', 'Digit9'],
+    [')', '0', 'Digit0'],
+    ['_', '-', 'Minus'],
+    ['~', '`', 'Backquote'],
+    [':', ';', 'Semicolon'],
+    ['{', '[', 'BracketLeft'],
+    ['}', ']', 'BracketRight'],
+    ['<', ',', 'Comma'],
+    ['"', "'", 'Quote'],
+    ['|', '\\', 'Backslash']
+  ];
+
+  for (const [shifted, unshifted, code] of shiftedSymbols) {
+    for (const mods of [{}, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      const event = key(shifted, { target: button, code, shiftKey: true, ...mods });
+      const combo = comboFromKeyboardEvent(event);
+      assert.ok(combo, `expected combo for Shift+${code}`);
+      const persisted = mergeHotkeys(JSON.parse(JSON.stringify({ quick_find: combo })));
+      assert.equal(persisted.quick_find, normalizeComboString(combo));
+      assert.ok(formatComboDisplay(persisted.quick_find).endsWith(shifted));
+      assert.equal(matchesHotkey(event, persisted.quick_find, true), true, `matchesHotkey failed for ${combo}`);
+      assert.equal(hasAssignedShortcut(event, persisted), true, `hasAssignedShortcut failed for ${combo}`);
+
+      // Unshifted sibling on the same physical key must not trigger the shifted symbol binding.
+      const plain = key(unshifted, { target: button, code, shiftKey: false, ...mods });
+      assert.equal(matchesHotkey(plain, persisted.quick_find, true), false, `unshifted ${unshifted} matched ${combo}`);
+
+      // Legacy saved Shift+<symbol> still matches and reports conflicts against the recorded binding.
+      const legacy = `Shift+${combo}`;
+      assert.equal(matchesHotkey(event, legacy, true), true, `legacy ${legacy} failed`);
+      assert.equal(findHotkeyConflict(persisted, 'channel_find', legacy)?.id, 'quick_find');
+    }
+
+    // Typing shifted symbols inside an editor must insert text even when bound to allowInInput actions.
+    const inEditor = key(shifted, { target: editor, code, shiftKey: true });
+    assert.equal(matchesHotkey(inEditor, comboFromKeyboardEvent(inEditor), true), false, `editor blocked for ${shifted}`);
+  }
+
+  // Shift+Equal (+), Shift+Period (>), Shift+Slash (?), and Shift+D round-trip cleanly too.
+  for (const [shiftedKey, unshiftedKey, code, expected] of [
+    ['+', '=', 'Equal', 'Plus'],
+    ['>', '.', 'Period', 'Shift+.'],
+    ['?', '/', 'Slash', 'Shift+?'],
+    ['D', 'd', 'KeyD', 'Shift+D']
+  ]) {
+    const event = key(shiftedKey, { target: button, code, shiftKey: true });
+    const combo = comboFromKeyboardEvent(event);
+    assert.equal(combo, expected);
+    const persisted = mergeHotkeys(JSON.parse(JSON.stringify({ quick_find: combo })));
+    assert.equal(matchesHotkey(event, persisted.quick_find, true), true, expected);
+    assert.equal(hasAssignedShortcut(event, persisted), true, expected);
+    const unshifted = key(unshiftedKey, { target: button, code, shiftKey: false });
+    assert.equal(matchesHotkey(unshifted, persisted.quick_find, true), false, `unshifted ${unshiftedKey} matched ${expected}`);
+    const inEditor = key(shiftedKey, { target: editor, code, shiftKey: true });
+    assert.equal(matchesHotkey(inEditor, persisted.quick_find, true), false, `editor blocked for ${expected}`);
+  }
+
+  // Conflict detection catches unshifted '?' against default 'Shift+?' and ignores unbound '' entries.
+  const defaults = defaultHotkeyMap();
+  assert.equal(findHotkeyConflict(defaults, 'quick_find', '?')?.id, 'open_hotkeys');
+  const unbound = { ...defaults, quick_find: '', channel_find: '' };
+  assert.equal(findHotkeyConflict(unbound, 'quick_find', ''), null);
+});
+
+test('createHotkeySync adopts remote updates received during a delayed HTTP response without overwriting them (#38)', async () => {
+  const base = defaultHotkeyMap();
+  let hubState = { ...base };
+  const writes = [];
+  const published = [];
+  const sync = createHotkeySync(
+    base,
+    (map, failed) => published.push([{ ...map }, !!failed]),
+    async () => ({ ...hubState })
+  );
+
+  // Window A edits quick_find -> Shift+D; hub commits immediately, but HTTP response to A is delayed.
+  const delayedResponse = Promise.withResolvers();
+  const editA1 = { ...base, quick_find: 'Shift+D' };
+  const saveA1 = sync.save(editA1, async (map) => {
+    writes.push({ ...map });
+    hubState = { ...map };
+    await delayedResponse.promise;
+  });
+  await Promise.resolve();
+
+  // A receives its own WS echo first, then B edits channel_find -> Shift+L and A receives B's WS update while saveA1 is pending.
+  sync.receive({ ...hubState });
+  hubState = { ...hubState, channel_find: 'Shift+L' };
+  sync.receive({ ...hubState });
+  assert.equal(published.at(-1)[0].quick_find, 'Shift+D');
+  assert.equal(published.at(-1)[0].channel_find, 'Shift+L');
+
+  // Deliver A's delayed HTTP response. A must keep Shift+L and issue no extra clobbering write.
+  delayedResponse.resolve();
+  await saveA1;
+  assert.equal(writes.length, 1);
+  assert.equal(published.at(-1)[0].quick_find, 'Shift+D');
+  assert.equal(published.at(-1)[0].channel_find, 'Shift+L');
+
+  // A edits unrelated toggle_sidebar -> Shift+H; all three bindings must survive on A and hub.
+  const editA2 = { ...published.at(-1)[0], toggle_sidebar: 'Shift+H' };
+  await sync.save(editA2, async (map) => {
+    writes.push({ ...map });
+    hubState = { ...map };
+  });
+  assert.equal(hubState.quick_find, 'Shift+D');
+  assert.equal(hubState.channel_find, 'Shift+L');
+  assert.equal(hubState.toggle_sidebar, 'Shift+H');
+  assert.equal(published.at(-1)[0].channel_find, 'Shift+L');
+});
+
+test('createHotkeySync repairs hub clobbering when an outbound PUT is delayed behind another window (#38)', async () => {
+  const base = defaultHotkeyMap();
+  let hubState = { ...base };
+  const writes = [];
+  const published = [];
+  const sync = createHotkeySync(
+    base,
+    (map, failed) => published.push([{ ...map }, !!failed]),
+    async () => ({ ...hubState })
+  );
+
+  // Window A edits quick_find -> Shift+D, but its outbound PUT is held BEFORE reaching the hub.
+  const delayedOutbound = Promise.withResolvers();
+  const editA1 = { ...base, quick_find: 'Shift+D' };
+  let firstWrite = true;
+  const saveA1 = sync.save(editA1, async (map) => {
+    if (firstWrite) {
+      firstWrite = false;
+      await delayedOutbound.promise;
+    }
+    writes.push({ ...map });
+    hubState = { ...map };
+  });
+  await Promise.resolve();
+
+  // Window B saves channel_find -> Shift+L on the hub FIRST; A receives WS update while outbound PUT is still held.
+  hubState = { ...base, channel_find: 'Shift+L' };
+  sync.receive({ ...hubState });
+  assert.equal(published.at(-1)[0].quick_find, 'Shift+D');
+  assert.equal(published.at(-1)[0].channel_find, 'Shift+L');
+
+  // Release A's delayed outbound PUT: it hits hub and clobbers channel_find back to Mod+F, then A repairs hub.
+  delayedOutbound.resolve();
+  await saveA1;
+  assert.equal(writes.length, 2);
+  assert.equal(hubState.quick_find, 'Shift+D');
+  assert.equal(hubState.channel_find, 'Shift+L');
+  assert.equal(published.at(-1)[0].quick_find, 'Shift+D');
+  assert.equal(published.at(-1)[0].channel_find, 'Shift+L');
+
+  // Subsequent edit on A preserves all three bindings.
+  const editA2 = { ...published.at(-1)[0], toggle_sidebar: 'Shift+H' };
+  await sync.save(editA2, async (map) => {
+    writes.push({ ...map });
+    hubState = { ...map };
+  });
+  assert.equal(hubState.quick_find, 'Shift+D');
+  assert.equal(hubState.channel_find, 'Shift+L');
+  assert.equal(hubState.toggle_sidebar, 'Shift+H');
+});
+
+test('createHotkeySync handles same-key remote override, queued edits, and failed saves without losing remote changes (#38)', async () => {
+  const base = defaultHotkeyMap();
+  let hubState = { ...base };
+  const published = [];
+  const sync = createHotkeySync(
+    base,
+    (map, failed) => published.push([{ ...map }, !!failed]),
+    async () => ({ ...hubState })
+  );
+
+  // Same-key newer remote edit after A commits: A adopts B's newer value on settle instead of clobbering it.
+  const gate1 = Promise.withResolvers();
+  const p1 = sync.save({ ...base, quick_find: 'Shift+D' }, async (map) => {
+    hubState = { ...map };
+    await gate1.promise;
+  });
+  await Promise.resolve();
+  hubState = { ...hubState, quick_find: 'Shift+X' };
+  sync.receive({ ...hubState });
+  gate1.resolve();
+  await p1;
+  assert.equal(hubState.quick_find, 'Shift+X');
+  assert.equal(published.at(-1)[0].quick_find, 'Shift+X');
+
+  // Failed local save rolls back the failed local key while preserving a remote edit received during the failure.
+  const gate2 = Promise.withResolvers();
+  const p2 = sync.save({ ...published.at(-1)[0], toggle_sidebar: 'Shift+H' }, async () => {
+    await gate2.promise;
+    throw new Error('503');
+  });
+  await Promise.resolve();
+  hubState = { ...hubState, channel_find: 'Shift+L' };
+  sync.receive({ ...hubState });
+  gate2.reject(new Error('503'));
+  await p2;
+  assert.equal(published.at(-1)[1], true);
+  assert.equal(published.at(-1)[0].toggle_sidebar, base.toggle_sidebar);
+  assert.equal(published.at(-1)[0].channel_find, 'Shift+L');
+
+  // Stale snapshot (older revision) is still ignored.
+  const staleRev = sync.revision;
+  await sync.save({ ...published.at(-1)[0], toggle_sidebar: 'Shift+H' }, async (map) => {
+    hubState = { ...map };
+  });
+  sync.receive({ ...base }, staleRev);
+  assert.equal(published.at(-1)[0].toggle_sidebar, 'Shift+H');
+  assert.equal(published.at(-1)[0].channel_find, 'Shift+L');
 });

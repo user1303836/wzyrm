@@ -147,9 +147,22 @@
     if (focus && track?.isConnected) await focusAt(entries.findIndex(entry => entry.key === key));
   }
 
+  export function preserveFocus(keys: string[], index = 0) {
+    if (!track?.isConnected) return;
+    const removed = new Set(keys);
+    const remaining = entries.filter(row => !removed.has(row.key));
+    if (!remaining.length) return;
+    const next = remaining[Math.max(0, Math.min(index, remaining.length - 1))];
+    tabKey = next.key;
+    const target = track.querySelector<HTMLButtonElement>(`[data-key="${CSS.escape(next.key)}"] .tile`) ?? track;
+    target.focus({ preventScroll: true });
+  }
+
   async function remove(entry: ShelfEntry, index: number, selection = false) {
     leave();
-    await onRemove(selection && selected.has(entry.key) ? entries.filter(row => selected.has(row.key)).map(row => row.key) : [entry.key]);
+    const keys = selection && selected.has(entry.key) ? entries.filter(row => selected.has(row.key)).map(row => row.key) : [entry.key];
+    preserveFocus(keys, index);
+    await onRemove(keys);
     if (track?.isConnected) await focusAt(index);
   }
 
@@ -312,7 +325,7 @@
 <div class="viewport" class:strip class:list class:small class:sliding class:dragging={!!moving} style:--step={step + 'px'}>
   <div bind:this={track} bind:clientWidth={width} bind:clientHeight={height}
     class="track" class:before={strip && offset > 1} class:after={strip && offset + width < length - 1}
-    role="group" aria-label="Shelf items" onwheel={wheel} onscroll={scroll}
+    role="group" tabindex="-1" aria-label="Shelf items" onwheel={wheel} onscroll={scroll}
     ondragover={reorder} ondrop={reorder} ondragleave={e => {
       if (!track.contains(e.relatedTarget as Node | null)) { pointer = undefined; over = ''; }
     }}>
@@ -410,6 +423,7 @@
 <style>
   .viewport { position: relative; flex: 1; min-width: 0; min-height: 0; }
   .track { position: absolute; inset: 0; overflow: hidden auto; overscroll-behavior: contain; overflow-anchor: none; }
+  .track:focus { outline: none; }
   .strip { height: 68px; }
   .strip .track { overflow: auto hidden; scrollbar-width: none; }
   .strip .track::-webkit-scrollbar { display: none; }

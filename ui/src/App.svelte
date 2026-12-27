@@ -394,7 +394,7 @@
     saveHotkeysLocal(map);
     hotkeyError = failed ? 'Could not save shortcuts. Previous shortcuts restored. Try again.' : '';
     if (failed && !settingsOpen) showToast(hotkeyError);
-  });
+  }, () => fetchPrefs().then(p => p.hotkeys ? mergeHotkeys(p.hotkeys) : null).catch(() => null));
   let mediaPrefsReady = $state(false);
   let autoDownloadMedia = $state<boolean>(true);
   let autoDownloadDirectFiles = $state(true);
@@ -5922,7 +5922,7 @@
       const latest = $shelf.history.at(-1);
       if (latest && e.target instanceof Element && e.target.closest('[data-wzyrm-part="shelf"]')) {
         e.preventDefault();
-        void shelf.restore(latest.id).then(() => showToast('Restored to shelf')).catch(err => showToast(err.message));
+        void shelf.restore(latest.id).then(() => { undo.forget('shelf:' + latest.id); showToast('Restored to shelf'); }).catch(err => showToast(err.message));
         return;
       }
       if (undo.current) {

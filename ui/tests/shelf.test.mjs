@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { channelIndex } from '../src/lib/channels.ts';
-import { ShelfStore, hasShelfSource, shelfEntry, shelfFiles, collectionEntries, shelfTargets, shareGrants } from '../src/lib/shelf.ts';
+import { ShelfStore, createShelfRemovalGuard, hasShelfSource, shelfEntry, shelfFiles, collectionEntries, shelfTargets, shareGrants } from '../src/lib/shelf.ts';
 
 const note = { id: 'note', channel_slug: 'ideas', body: 'A note / a link?\ncontinued', updated_at: '2026-01-01' };
 const a = { id: 'a', item_id: 'one', filename: 'mix.wav', mime_type: 'audio/wav', waveform: [0, 0.4] };
@@ -383,4 +383,88 @@ test('attachment renames refresh shelf files, whole posts and undo history acros
   assert.equal(restored.entries[2].item.attachments[0].filename, renamed.filename);
   assert.deepEqual(shelfFiles(restored.entries).map(file => file.filename), [renamed.filename, b.filename]);
   assert.equal((await other.restore()).entries[0].attachment.filename, a.filename);
+});
+
+test('createShelfRemovalGuard intercepts rapid Undo while a shelf removal is in flight (#37)', async t => {
+  storage(t);
+  const store = new ShelfStore('rapid-undo');
+  const otherStore = new ShelfStore('other-library');
+  const entries = [shelfEntry(item, a), shelfEntry(item, b), shelfEntry(note)];
+  await store.add(entries);
+
+  const guard = createShelfRemovalGuard();
+  const gate = Promise.withResolvers();
+  const removeTask = (async () => {
+    const result = await store.remove([entries[0].key, entries[1].key]);
+    await gate.promise;
+    return result;
+  })();
+  const pending = guard.begin(store, removeTask);
+  assert.equal(guard.active, true);
+
+  // An unrelated library must not consume this store's pending removal.
+  let notices = 0;
+  let errors = 0;
+  assert.equal(guard.undoPending(otherStore, () => notices++, () => errors++), false);
+
+  // Rapid Ctrl+Z arrives while the removal lock/write is still settling.
+  assert.equal(guard.undoPending(store, () => notices++, () => errors++), true);
+  // A second immediate Ctrl+Z while restore is still queued must also be consumed rather than falling through.
+  assert.equal(guard.undoPending(store, () => notices++, () => errors++), true);
+
+  gate.resolve();
+  const result = await removeTask;
+  assert.equal(pending.finish(), true);
+  await pending.settled;
+
+  assert.equal(guard.active, false);
+  assert.equal(notices, 1);
+  assert.equal(errors, 0);
+  assert.ok(result.removal);
+  let snapshot;
+  const stop = store.subscribe(value => snapshot = value);
+  stop();
+  assert.deepEqual(snapshot.entries.map(row => row.key), entries.map(row => row.key));
+  assert.equal(snapshot.history.length, 0);
+
+  // Back-to-back removals restore LIFO while leaving the earlier removal available for normal Undo registration.
+  const gateA = Promise.withResolvers();
+  const gateB = Promise.withResolvers();
+  const taskA = (async () => {
+    const res = await store.remove([entries[0].key]);
+    await gateA.promise;
+    return res;
+  })();
+  const pendingA = guard.begin(store, taskA);
+  const taskB = (async () => {
+    await gateA.promise;
+    const res = await store.remove([entries[2].key]);
+    await gateB.promise;
+    return res;
+  })();
+  const pendingB = guard.begin(store, taskB);
+
+  assert.equal(guard.undoPending(store, () => notices++, () => errors++), true);
+  gateA.resolve();
+  await taskA;
+  assert.equal(pendingA.finish(), false);
+  gateB.resolve();
+  await taskB;
+  assert.equal(pendingB.finish(), true);
+  await pendingB.settled;
+
+  const stop2 = store.subscribe(value => snapshot = value);
+  stop2();
+  assert.deepEqual(snapshot.entries.map(row => row.key), [entries[1].key, entries[2].key]);
+  assert.equal(notices, 2);
+
+  // Failed removal cleans up without reporting duplicate restore errors or leaving guard stuck active.
+  const failing = Promise.reject(new Error('quota'));
+  const pendingFail = guard.begin(store, failing);
+  assert.equal(guard.undoPending(store, () => notices++, () => errors++), true);
+  await assert.rejects(failing, /quota/);
+  assert.equal(pendingFail.finish(), true);
+  await pendingFail.settled;
+  assert.equal(guard.active, false);
+  assert.equal(errors, 0);
 });

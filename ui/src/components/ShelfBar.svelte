@@ -17,7 +17,8 @@
   } from '../lib/native';
   import { watchShelfCarry } from '../lib/shelfCarry';
   import { collectTargets, watchShelfDrops } from '../lib/shelfDrop';
-  import { addedMessage, shelfEntry, shelfFiles, shelfSources, shelfTargets, type ShelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
+  import { addedMessage, createShelfRemovalGuard, shelfEntry, shelfFiles, shelfSources, shelfTargets, type ShelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
+  import { isUndoShortcut } from '../lib/undo';
   import { canWarmShelf, duplicateFileKeys, firstFile, shelfKind, shelfKinds, shelfView, type ShelfKind, type ShelfLayout, type ShelfSort } from '../lib/shelfView';
   import type { Attachment, Channel, ChannelRedirects, Item, StatusResponse } from '../lib/types';
   import { recordTargets } from '../lib/usage';
@@ -86,6 +87,7 @@
   let suppressClick = false;
   let dropKind = $state<'items' | 'files' | null>(null);
   let over = $state(false);
+  const removalGuard = createShelfRemovalGuard();
 
   const currentChannels = $derived(channelIndex(channels, [], channelRedirects));
   const current = $derived(currentChannels.resolve($shelf.channelId, $shelf.channel));
@@ -232,6 +234,24 @@
   });
 
   $effect(() => {
+    const store = shelf;
+    const events = new AbortController();
+    window.addEventListener('keydown', e => {
+      if (isCompositionKey(e) || e.defaultPrevented || blocksWorkspaceInput('shelf')) return;
+      if (!isUndoShortcut(e, isEditing(e))) return;
+      if (removalGuard.undoPending(store, () => {
+        if (shelf === store) onNotify('Restored to shelf');
+      }, err => {
+        if (shelf === store) report(err);
+      })) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }, { signal: events.signal, capture: true });
+    return () => events.abort();
+  });
+
+  $effect(() => {
     const el = root;
     if (!el || !open || contextOpen) return;
     const events = new AbortController();
@@ -331,10 +351,28 @@
 
   export async function remove(keys?: string[]) {
     menu = false;
+    if (keys ? !keys.length : !entries.length) return;
+    if (keys && root?.contains(document.activeElement) && !document.activeElement?.closest('.tile')) {
+      track?.preserveFocus(keys, 0);
+    }
+    const store = shelf;
+    const startSelection = selection;
+    const task = store.remove(keys);
+    const guard = removalGuard.begin(store, task);
     try {
-      const store = shelf;
-      const { removal } = await store.remove(keys);
-      if (!removal || shelf !== store) return;
+      const { removal } = await task;
+      const undone = guard.finish();
+      if (shelf !== store) return;
+      if (selection === startSelection && selection.size) {
+        anchor = '';
+        rangeBase = undefined;
+        selection = new Set(picked.map(row => row.key));
+      }
+      if (undone) {
+        await guard.settled;
+        return;
+      }
+      if (!removal) return;
       const message = removal.cleared ? 'Shelf cleared' : removal.entries.length === 1
         ? 'Removed from shelf' : `Removed ${removal.entries.length} from shelf`;
       const restore = () => store.restore(removal.id);
@@ -342,12 +380,10 @@
       else onNotify(message, {
         actionLabel: 'Undo', durationMs: 6500, onAction: () => { void restore().catch(report); }
       });
-      if (selection.size) {
-        anchor = '';
-        rangeBase = undefined;
-        selection = new Set(picked.map(row => row.key));
-      }
-    } catch (err) { report(err); }
+    } catch (err) {
+      guard.finish();
+      report(err);
+    }
   }
 
   async function restoreLatest() {
@@ -429,6 +465,7 @@
     disposed = true;
     cancelWarm();
     endCarry?.();
+    removalGuard.reset();
   });
 
   function destinations(transfer: DataTransfer | null, rows: ShelfEntry[], targets: Attachment[]) {

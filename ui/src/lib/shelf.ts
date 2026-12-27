@@ -671,3 +671,72 @@ export class ShelfStore {
     });
   }
 }
+
+export interface PendingShelfRemoval {
+  readonly undone: boolean;
+  readonly settled: Promise<void>;
+  finish(): boolean;
+}
+
+export function createShelfRemovalGuard() {
+  type Entry = {
+    store: Pick<ShelfStore, 'restore'>;
+    promise: Promise<{ removal?: { id: string } }>;
+    undone: boolean;
+    restorePromise: Promise<void>;
+  };
+  let pending: Entry[] = [];
+  let restoring = 0;
+
+  return {
+    get active() { return pending.length > 0 || restoring > 0; },
+    begin(store: Pick<ShelfStore, 'restore'>, promise: Promise<{ removal?: { id: string } }>): PendingShelfRemoval {
+      const entry: Entry = { store, promise, undone: false, restorePromise: Promise.resolve() };
+      pending.push(entry);
+      return {
+        get undone() { return entry.undone; },
+        get settled() { return entry.restorePromise; },
+        finish() {
+          pending = pending.filter(item => item !== entry);
+          return entry.undone;
+        }
+      };
+    },
+    undoPending(
+      currentStore: Pick<ShelfStore, 'restore'>,
+      onRestored: () => void,
+      onError: (err: unknown) => void
+    ): boolean {
+      let entry: Entry | undefined;
+      for (let i = pending.length - 1; i >= 0; i--) {
+        if (pending[i].store === currentStore && !pending[i].undone) {
+          entry = pending[i];
+          break;
+        }
+      }
+      if (!entry) return restoring > 0;
+      entry.undone = true;
+      pending = pending.filter(item => item !== entry);
+      restoring++;
+      entry.restorePromise = entry.promise.then(
+        async ({ removal }) => {
+          if (!removal) return;
+          try {
+            await entry.store.restore(removal.id);
+            onRestored();
+          } catch (err) {
+            onError(err);
+          }
+        },
+        () => {}
+      ).finally(() => {
+        restoring--;
+      });
+      return true;
+    },
+    reset() {
+      pending = [];
+      restoring = 0;
+    }
+  };
+}

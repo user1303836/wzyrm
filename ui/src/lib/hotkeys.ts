@@ -182,33 +182,199 @@ export function mergeHotkeys(override?: Partial<Record<string, unknown>> | null)
   return out;
 }
 
-export function createHotkeySync(initial: HotkeyMap, publish: (map: HotkeyMap, failed?: boolean) => void) {
+function isHotkeyMapObject(value: unknown): value is HotkeyMap {
+  return value !== null && typeof value === 'object';
+}
+
+function mapsEqual(a: HotkeyMap, b: HotkeyMap): boolean {
+  const keysA = Object.keys(a) as HotkeyActionId[];
+  const keysB = Object.keys(b) as HotkeyActionId[];
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+export function createHotkeySync(
+  initial: HotkeyMap,
+  publish: (map: HotkeyMap, failed?: boolean) => void,
+  read?: () => Promise<HotkeyMap | null | undefined>
+) {
+  type PendingOp = { opId: number; changes: Map<HotkeyActionId, string> };
   let confirmed = initial;
+  let current = initial;
   let pending = 0;
   let revision = 0;
   let session = 0;
+  let nextOp = 0;
   let tail = Promise.resolve();
+  const pendingOps: PendingOp[] = [];
+  let activeSent: HotkeyMap | null = null;
+  let sentHistory: HotkeyMap[] = [];
+  let activeOpKeys = new Set<HotkeyActionId>();
+  let latestRemote: HotkeyMap | null = null;
+  let sawOtherRemote = false;
+  let remoteEpoch = 0;
+  const remoteUntouched = new Map<HotkeyActionId, string>();
+
+  const applyPending = (base: HotkeyMap, maxOpId = Infinity): HotkeyMap => {
+    let out: HotkeyMap | null = null;
+    for (const op of pendingOps) {
+      if (op.opId > maxOpId) break;
+      for (const [key, value] of op.changes) {
+        if (!out) out = { ...base };
+        out[key] = value;
+      }
+    }
+    return out ?? base;
+  };
+
+  const hasPendingKey = (key: HotkeyActionId) => pendingOps.some((op) => op.changes.has(key));
+
+  const emit = (next: HotkeyMap, failed?: boolean) => {
+    if (!failed && isHotkeyMapObject(next) && isHotkeyMapObject(current) && mapsEqual(next, current)) return;
+    current = next;
+    publish(next, failed);
+  };
+
   return {
     get revision() { return revision; },
     receive(map: HotkeyMap, since = revision) {
-      if (pending || since !== revision) return;
-      confirmed = map;
-      publish(map);
+      if (since !== revision) return;
+      if (!pending) {
+        confirmed = map;
+        current = map;
+        publish(map);
+        return;
+      }
+      if (!isHotkeyMapObject(map) || !isHotkeyMapObject(confirmed)) return;
+      if (sentHistory.some((sent) => mapsEqual(map, sent))) return;
+      latestRemote = map;
+      sawOtherRemote = true;
+      remoteEpoch++;
+      const base = activeSent ?? confirmed;
+      for (const key of Object.keys(map) as HotkeyActionId[]) {
+        if (activeOpKeys.has(key) || hasPendingKey(key)) continue;
+        if (map[key] !== base[key]) remoteUntouched.set(key, map[key]);
+        else remoteUntouched.delete(key);
+      }
+      emit(applyPending(map));
     },
     save(map: HotkeyMap, write: (map: HotkeyMap) => Promise<unknown>) {
-      const current = session;
+      const currentSession = session;
+      const opId = ++nextOp;
+      const changes = new Map<HotkeyActionId, string>();
+      const objectMode = isHotkeyMapObject(map) && isHotkeyMapObject(current);
+      if (objectMode) {
+        for (const key of Object.keys(map) as HotkeyActionId[]) {
+          if (map[key] !== current[key]) changes.set(key, map[key]);
+        }
+        pendingOps.push({ opId, changes });
+        current = applyPending(latestRemote ?? confirmed);
+      } else {
+        current = map;
+      }
       revision++;
       pending++;
-      publish(map);
+      publish(current);
       tail = tail.then(async () => {
-        if (current !== session) return;
+        if (currentSession !== session) return;
+        const isObj = objectMode && isHotkeyMapObject(confirmed);
+        let payload = isObj ? applyPending(latestRemote ?? confirmed, opId) : map;
         try {
-          await write(map);
-          if (current === session) confirmed = map;
+          if (!isObj) {
+            await write(payload);
+            if (currentSession === session) confirmed = payload;
+            return;
+          }
+          const opKeys = new Set<HotkeyActionId>();
+          for (const op of pendingOps) {
+            if (op.opId > opId) break;
+            for (const key of op.changes.keys()) opKeys.add(key);
+          }
+          sentHistory = [];
+          let nextOpKeys = opKeys;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            activeSent = payload;
+            sentHistory.push(payload);
+            activeOpKeys = nextOpKeys;
+            sawOtherRemote = false;
+            latestRemote = null;
+            remoteUntouched.clear();
+
+            await write(payload);
+            if (currentSession !== session) return;
+
+            while (pendingOps.length && pendingOps[0].opId <= opId) pendingOps.shift();
+
+            if (!sawOtherRemote) {
+              confirmed = payload;
+              emit(applyPending(confirmed));
+              return;
+            }
+
+            const untouched = new Map(remoteUntouched);
+            const fallbackRemote = latestRemote as HotkeyMap | null;
+            const epochBeforeRead = remoteEpoch;
+            const server = read ? await read().catch(() => null) : null;
+            if (currentSession !== session) return;
+
+            if (server && isHotkeyMapObject(server)) {
+              const repaired = { ...server };
+              const repairedKeys = new Set<HotkeyActionId>();
+              for (const [key, remoteVal] of untouched) {
+                if (!hasPendingKey(key) && server[key] === payload[key] && remoteVal !== payload[key]) {
+                  repaired[key] = remoteVal;
+                  repairedKeys.add(key);
+                }
+              }
+              const remoteAfterRead = latestRemote as HotkeyMap | null;
+              if (remoteEpoch !== epochBeforeRead && remoteAfterRead) {
+                for (const key of Object.keys(remoteAfterRead) as HotkeyActionId[]) {
+                  if (!hasPendingKey(key) && !nextOpKeys.has(key) && remoteAfterRead[key] !== repaired[key]) {
+                    repaired[key] = remoteAfterRead[key];
+                  }
+                }
+              }
+              if (repairedKeys.size && pending === 1) {
+                payload = applyPending(repaired);
+                nextOpKeys = repairedKeys;
+                emit(payload);
+                continue;
+              }
+              confirmed = repairedKeys.size || remoteEpoch !== epochBeforeRead ? repaired : server;
+              emit(applyPending(confirmed));
+              return;
+            }
+
+            const merged: HotkeyMap = fallbackRemote ? { ...fallbackRemote } : { ...payload };
+            for (const key of nextOpKeys) merged[key] = payload[key];
+            for (const [key, remoteVal] of untouched) {
+              if (!hasPendingKey(key)) merged[key] = remoteVal;
+            }
+            confirmed = merged;
+            emit(applyPending(confirmed));
+            return;
+          }
         } catch {
-          if (current === session && pending === 1) publish(confirmed, true);
+          if (currentSession === session) {
+            const remote = latestRemote as HotkeyMap | null;
+            if (isObj && remote) confirmed = remote;
+            if (pending === 1) {
+              pendingOps.length = 0;
+              current = confirmed;
+              publish(confirmed, true);
+            }
+          }
         } finally {
-          if (current === session) {
+          if (currentSession === session) {
+            activeSent = null;
+            sentHistory = [];
+            activeOpKeys = new Set();
+            sawOtherRemote = false;
+            latestRemote = null;
+            remoteUntouched.clear();
             pending--;
             revision++;
           }
@@ -220,7 +386,16 @@ export function createHotkeySync(initial: HotkeyMap, publish: (map: HotkeyMap, f
       session++;
       revision++;
       pending = 0;
+      pendingOps.length = 0;
+      activeSent = null;
+      sentHistory = [];
+      activeOpKeys = new Set();
+      sawOtherRemote = false;
+      latestRemote = null;
+      remoteEpoch = 0;
+      remoteUntouched.clear();
       tail = Promise.resolve();
+      current = confirmed;
       publish(confirmed);
     }
   };
@@ -301,21 +476,36 @@ export function consumeCaptureEnter(event: KeyboardEvent) {
   return !event.repeat;
 }
 
+function isShiftSensitiveKey(key: string): boolean {
+  if (key === 'Plus') return false;
+  return key.length > 1 || key === ' ' || key === '.' || /[a-zA-Z0-9]/.test(key);
+}
+
+function canonicalConflictKey(combo: string): string {
+  const norm = normalizeComboString(combo);
+  if (!norm) return '';
+  const parts = norm.split('+');
+  const mainKey = parts[parts.length - 1];
+  if (!isShiftSensitiveKey(mainKey)) {
+    return parts.filter((p) => p !== 'Shift').join('+');
+  }
+  return norm;
+}
+
 export function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
   if (isCompositionKey(e)) return null;
   const k = eventKey(e);
   if (k === 'Meta' || k === 'Control' || k === 'Shift' || k === 'Alt' || k === 'Dead') {
     return null;
   }
+  const keyName = canonicalKeyName(k);
   const parts: string[] = [];
   if (e.metaKey || e.ctrlKey) parts.push('Mod');
   if (e.altKey) parts.push('Alt');
-  if (e.shiftKey) {
-    if (/[a-zA-Z]/.test(k) || k === '?' || k === '.' || k === ' ' || k.length > 1) {
-      parts.push('Shift');
-    }
+  if (e.shiftKey && (isShiftSensitiveKey(keyName) || keyName === '?')) {
+    parts.push('Shift');
   }
-  parts.push(canonicalKeyName(k));
+  parts.push(keyName);
   return parts.join('+');
 }
 
@@ -378,8 +568,8 @@ export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = fa
   if (wantMod !== hasMod) return false;
   if (wantAlt !== e.altKey) return false;
 
-  // These symbols may already include Shift, depending on the keyboard layout.
-  if (wantKey === '?' || wantKey === 'Plus') {
+  if (!isShiftSensitiveKey(wantKey)) {
+    // Punctuation/symbol keys carry Shift in the produced character across keyboard layouts.
     if (canonicalKeyName(e.key) !== wantKey) return false;
   } else {
     if (wantShift !== e.shiftKey) return false;
@@ -405,8 +595,7 @@ export function altArrowStep(e: KeyboardEvent, axis: 'horizontal' | 'vertical'):
 }
 
 export function hasAssignedShortcut(e: KeyboardEvent, keys: HotkeyMap) {
-  const combo = comboFromKeyboardEvent(e);
-  return !!combo && HOTKEY_DEFS.some(def => keys[def.id] === combo);
+  return HOTKEY_DEFS.some(def => matchesHotkey(e, keys[def.id], Boolean(def.allowInInput)));
 }
 
 export function historyDirection(e: KeyboardEvent, keys: HotkeyMap): -1 | 1 | null {
@@ -452,10 +641,11 @@ export function findHotkeyConflict(
   targetAction: HotkeyActionId,
   candidateCombo: string
 ): HotkeyActionDef | null {
-  const norm = normalizeComboString(candidateCombo);
+  const sig = canonicalConflictKey(candidateCombo);
+  if (!sig) return null;
   for (const def of HOTKEY_DEFS) {
     if (def.id === targetAction) continue;
-    if (normalizeComboString(map[def.id]) === norm) {
+    if (canonicalConflictKey(map[def.id]) === sig) {
       return def;
     }
   }
