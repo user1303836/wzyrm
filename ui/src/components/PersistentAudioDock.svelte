@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
   import { audioEngine, audioPosition, sampleEditor } from '../lib/audioEngine';
   import { formatDurationPrecise } from '../lib/format';
   import { channelLabel } from '../lib/channels';
+  import { recordFiles } from '../lib/usage';
   import type { Item } from '../lib/types';
   import AudioWave from './AudioWave.svelte';
   import AudioVolume from './AudioVolume.svelte';
@@ -25,7 +27,17 @@
       <small>{channelLabel(current.item.channel_slug)}{#if $audioEngine.region} · {$audioEngine.region.name}{/if}</small>
     </button>
     {#if $audioEngine.error}
-      <span role="alert">{$audioEngine.error}</span>
+      <div class="error">
+        <span role="alert">{$audioEngine.error}</span>
+        {#if $audioEngine.errorRetryable}
+          <button type="button" class="header-button" onclick={() => audioEngine.toggle()}>Retry</button>
+        {/if}
+        {#if $audioEngine.errorKind === 'unsupported' && !file.source_offline && file.content_url}
+          <a class="header-button" href={resolveAssetUrl(file.content_url)} target="_blank" rel="noopener noreferrer">Open original</a>
+          <a class="header-button" href={getDownloadUrl(file.content_url)} download={file.filename}
+            onclick={() => recordFiles('download', [file])}>Download</a>
+        {/if}
+      </div>
     {:else}
       <div class="wave">
         <AudioWave peaks={file.waveform} name={file.filename} duration={$audioEngine.duration} active
@@ -65,7 +77,8 @@
   small { font-size: 11px; font-weight: 400; color: var(--ink-muted); }
   .wave { flex: 1; display: flex; padding: 0 6px; }
   .times { font: 11px var(--font-mono); color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
-  [role=alert] { color: var(--status-danger); flex: 1; }
+  .error { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 0; }
+  [role=alert] { color: var(--status-danger); }
   @media (max-width: 760px) {
     .times, .jump { display: none; }
     .dock { gap: 4px; padding-inline: 8px; }

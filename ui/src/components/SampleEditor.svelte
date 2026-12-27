@@ -1,9 +1,14 @@
 <script lang="ts">
   import { recordFiles } from '../lib/usage';
   import { onMount, untrack } from 'svelte';
-  import { fetchItem, savePiece, updateItem } from '../lib/api';
-  import { audioEngine, loadSample, sampleEditor, type EditorTarget } from '../lib/audioEngine';
+  import { fetchItem, getDownloadUrl, resolveAssetUrl, savePiece, updateItem } from '../lib/api';
+  import {
+    audioEngine, classifyAudioError, loadSample, sampleEditor,
+    WEB_AUDIO_UNAVAILABLE_EDITOR, webAudioSupport,
+    type AudioErrorKind, type EditorTarget
+  } from '../lib/audioEngine';
   import { musicInfo, namedRegions, regionPatch, type NamedRegion } from '../lib/audioMetadata';
+  import { olderItem } from '../lib/itemWrites';
   import { channelLabel } from '../lib/channels';
   import type { SavedLink } from '../lib/saveFeedback';
   import SaveNotice from './SaveNotice.svelte';
@@ -40,10 +45,24 @@
   const algorithms = timeStretchAlgorithms();
   let item = $state.raw(untrack(() => target.item));
   $effect(() => {
+    if (target.sourceUnavailable) {
+      if (item) {
+        item = undefined;
+        if (errorKind !== 'unsupported') fail('The source post is unavailable. You can still export the WAV.');
+      }
+      return;
+    }
     const next = target.item;
-    if (!next || !item || next.id !== item.id) return;
-    if (next.channel_id !== item.channel_id || next.channel_slug !== item.channel_slug) {
-      item = { ...item, channel_id: next.channel_id, channel_slug: next.channel_slug };
+    if (!next) return;
+    if (!item) {
+      item = next;
+      return;
+    }
+    if (next.id !== item.id) return;
+    if (next !== item && !olderItem(next, item)) {
+      item = next;
+    } else if (next.channel_id !== item.channel_id || next.channel_slug !== item.channel_slug || next.thread_id !== item.thread_id) {
+      item = { ...item, channel_id: next.channel_id, channel_slug: next.channel_slug, thread_id: next.thread_id };
     }
   });
   let session = $state.raw<ReturnType<typeof editorSession>>();
@@ -58,6 +77,7 @@
   let warmed = false;
   let mode = $state('');
   let error = $state('');
+  let errorKind = $state<AudioErrorKind | undefined>();
   let notice = $state<string | SavedLink>('');
   let playing = $state(false);
   let held = $state(false);
@@ -68,7 +88,7 @@
   let activeRegion = $state('');
   let disposed = false;
   const controller = new AbortController();
-  let loadFailed = $state(false);
+  let loadRetryable = $state(false);
   const source = $derived(session?.source);
   const frames = $derived(source?.left.length ?? 1);
   const rate = $derived(source?.sampleRate ?? 48000);
@@ -116,20 +136,21 @@
     e.currentTarget.blur();
   }
 
-  function fail(message: string) {
+  function fail(message: string, kind?: AudioErrorKind) {
     error = message;
+    if (kind !== undefined) errorKind = kind;
   }
 
   onMount(() => {
     audioEngine.pause();
     window.dispatchEvent(new CustomEvent('wzyrm-audio-play'));
-    if (!item) fetchItem(file.item_id, controller.signal).then(result => {
+    if (!item && !target.sourceUnavailable) fetchItem(file.item_id, controller.signal).then(result => {
       if (disposed) return;
       const resolved = audioEngine.resolveItem(result);
       item = resolved;
       sampleEditor.update(cur => cur && cur.file.id === file.id && !cur.item ? { ...cur, item: resolved } : cur);
     }).catch(() => {
-      if (!disposed) fail('The source post is unavailable. You can still export the WAV.');
+      if (!disposed && errorKind !== 'unsupported') fail('The source post is unavailable. You can still export the WAV.');
     });
     loadSource();
     return () => {
@@ -141,8 +162,13 @@
   });
 
   function loadSource() {
-    loadFailed = false;
+    loadRetryable = false;
     error = '';
+    errorKind = undefined;
+    if (!webAudioSupport().supported) {
+      fail(WEB_AUDIO_UNAVAILABLE_EDITOR, 'unsupported');
+      return;
+    }
     loadSample(file, controller.signal).then(({ buffer }) => {
       if (disposed) return;
       session = editorSession(buffer, {
@@ -154,13 +180,17 @@
           playing = Boolean(data[0]);
           if (!playing) held = false;
         },
-        error: fail
+        error: message => {
+          const info = classifyAudioError(message, message, undefined, WEB_AUDIO_UNAVAILABLE_EDITOR);
+          fail(info.message, info.kind);
+        }
       });
       change(target.patch ?? defaultPatch(buffer.duration));
     }).catch(e => {
       if (disposed) return;
-      loadFailed = !session;
-      fail(e instanceof Error ? e.message : 'Could not load this sample.');
+      const info = classifyAudioError(e, 'Could not load this sample.', undefined, WEB_AUDIO_UNAVAILABLE_EDITOR);
+      loadRetryable = !session && info.retryable;
+      fail(info.message, info.kind);
     });
   }
 
@@ -495,8 +525,13 @@
   {#if error}
     <div role="alert" class="error">
       <span>{error}</span>
-      {#if loadFailed}<button type="button" class="header-button" onclick={loadSource}>Retry</button>{/if}
-      {#if source && pyramid}<button type="button" class="header-button" onclick={() => error = ''}><Icon name="x" size={14} /></button>{/if}
+      {#if loadRetryable}<button type="button" class="header-button" onclick={loadSource}>Retry</button>{/if}
+      {#if errorKind === 'unsupported' && !file.source_offline && file.content_url}
+        <a class="header-button" href={resolveAssetUrl(file.content_url)} target="_blank" rel="noopener noreferrer">Open original</a>
+        <a class="header-button" href={getDownloadUrl(file.content_url)} download={file.filename}
+          onclick={() => recordFiles('download', [file])}>Download original</a>
+      {/if}
+      {#if source && pyramid}<button type="button" class="header-button" onclick={() => { error = ''; errorKind = undefined; }}><Icon name="x" size={14} /></button>{/if}
     </div>
   {/if}
 </dialog>
@@ -605,7 +640,7 @@
   .play:hover, .save:hover { background: var(--action-primary-hover); }
   button:disabled { color: var(--ink-muted); cursor: default; }
   .play:disabled, .save:disabled { color: var(--action-primary-ink); background: var(--ink-secondary); }
-  .error { gap: 6px; padding: 10px 20px; }
+  .error { gap: 8px; flex-wrap: wrap; padding: 12px 20px; }
   .loading { display: grid; place-items: center; height: 42vh; color: var(--ink-secondary); }
   @media (max-width: 1150px) {
     section { padding-inline: 13px; }

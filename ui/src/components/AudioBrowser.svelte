@@ -3,7 +3,8 @@
   import { isBrowseFocus, isPostClick } from '../lib/inspector';
   import { onDestroy, tick } from 'svelte';
   import type { Attachment, Item } from '../lib/types';
-  import { fetchLibraryPage } from '../lib/api';
+  import { fetchLibraryPage, getDownloadUrl, resolveAssetUrl } from '../lib/api';
+  import { recordFiles } from '../lib/usage';
   import { clearLibrarySearch, createLibraryPager, type LibraryScope, type PageChanged } from '../lib/library';
   import { audioAnalyses, audioEngine, analyzeFile, sampleEditor, type AudioTarget } from '../lib/audioEngine';
   import { audioEstimates, audioRows, type AudioRow } from '../lib/audioMetadata';
@@ -79,6 +80,13 @@
   }
 
   $effect.pre(() => pager.open({ lens: 'audio', scope: libraryScope, text: query, sort, minimum, maximum, key, channel, estimates }));
+
+  $effect(() => {
+    if ($pager.loading || $pager.error || !$pager.page) return;
+    const complete = !filtered && libraryScope.kind === 'all' && !libraryScope.after &&
+      !libraryScope.before && !libraryScope.search && !$pager.page.has_more;
+    audioEngine.reconcileAudioPage(rows, complete);
+  });
 
   onDestroy(() => analysis?.abort());
 
@@ -248,7 +256,15 @@
     {#if $audioEngine.error}
       <div class="error">
         <span role="alert">{$audioEngine.error}</span>
-        <button type="button" class="header-button" onclick={() => audioEngine.toggle()}>Retry</button>
+        {#if $audioEngine.errorRetryable}
+          <button type="button" class="header-button" onclick={() => audioEngine.toggle()}>Retry</button>
+        {/if}
+        {#if $audioEngine.errorKind === 'unsupported' && $audioEngine.current && !$audioEngine.current.file.source_offline && $audioEngine.current.file.content_url}
+          {@const original = $audioEngine.current.file}
+          <a class="header-button" href={resolveAssetUrl(original.content_url)} target="_blank" rel="noopener noreferrer">Open original</a>
+          <a class="header-button" href={getDownloadUrl(original.content_url)} download={original.filename}
+            onclick={() => recordFiles('download', [original])}>Download original</a>
+        {/if}
       </div>
     {/if}
     <div class="columns labels" aria-hidden="true">
@@ -446,7 +462,7 @@
   button:disabled { cursor: default; opacity: 0.45; }
   .regions { padding: 0 12px 7px calc(var(--inset) + var(--controls) + var(--column-gap)); gap: 5px; flex-wrap: wrap; }
   .empty { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 12vh; color: var(--ink-secondary); }
-  .error { padding: 4px 18px; color: var(--status-danger); }
+  .error { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 18px; color: var(--status-danger); }
   @container samples (width < 910px) {
     .columns { grid-template-columns: var(--controls) minmax(115px, 1.12fr) minmax(100px, 1fr) 50px 37px 32px minmax(60px, .5fr) 100px; }
     .format { display: none; }

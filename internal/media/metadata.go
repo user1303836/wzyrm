@@ -177,30 +177,39 @@ func friendlyContainer(formatName, ext string) string {
 	}
 }
 
-func parseFrameRate(raw string) float64 {
+func parseFrameRateRational(raw string) (float64, string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "0/0" || raw == "0" {
-		return 0
+		return 0, ""
 	}
 	var fps float64
+	normalized := raw
 	if numStr, denStr, ok := strings.Cut(raw, "/"); ok {
+		numStr = strings.TrimSpace(numStr)
+		denStr = strings.TrimSpace(denStr)
 		num, err1 := strconv.ParseFloat(numStr, 64)
 		den, err2 := strconv.ParseFloat(denStr, 64)
-		if err1 != nil || err2 != nil || den <= 0 || num <= 0 {
-			return 0
+		if err1 != nil || err2 != nil || math.IsNaN(num) || math.IsInf(num, 0) || math.IsNaN(den) || math.IsInf(den, 0) || den <= 0 || num <= 0 {
+			return 0, ""
 		}
 		fps = num / den
+		normalized = numStr + "/" + denStr
 	} else {
 		v, err := strconv.ParseFloat(raw, 64)
-		if err != nil || v <= 0 {
-			return 0
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			return 0, ""
 		}
 		fps = v
 	}
-	if fps > 1000 {
-		return 0
+	if math.IsNaN(fps) || math.IsInf(fps, 0) || fps > 1000 {
+		return 0, ""
 	}
-	return math.Round(fps*100) / 100
+	return math.Round(fps*100) / 100, normalized
+}
+
+func parseFrameRate(raw string) float64 {
+	fps, _ := parseFrameRateRational(raw)
+	return fps
 }
 
 type colorBucket struct {
@@ -410,6 +419,9 @@ func buildVideoMetadata(ext, mimeType string, m probedMedia) map[string]any {
 	}
 	if m.FPS > 0 {
 		meta["fps"] = m.FPS
+	}
+	if m.FrameRate != "" {
+		meta["frame_rate"] = m.FrameRate
 	}
 	if m.Bitrate > 0 {
 		meta["bitrate"] = m.Bitrate

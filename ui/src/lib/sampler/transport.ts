@@ -1,4 +1,5 @@
 import { compilePatch, type SampleSource, type SamplerPatch } from './types';
+import { AudioCapabilityError, WEB_AUDIO_UNAVAILABLE_EDITOR } from '../audioPlaybackState';
 import { workletSource } from './dsp/workletSource';
 import { samplerVoice } from './dsp/voice';
 
@@ -26,7 +27,7 @@ export async function createTransport(context: AudioContext, source: SampleSourc
   report: (status: Float64Array) => void, onError: () => void) {
   const settings = (p: SamplerPatch) => compilePatch(p, source.left.length, source.sampleRate, context.sampleRate);
   const id = initial.timestretch.algorithm;
-  if (context.audioWorklet) {
+  if (context.audioWorklet && typeof AudioWorkletNode === 'function') {
     await install(context, id);
     const node = new AudioWorkletNode(context, 'wzyrm-' + id, {
       numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2]
@@ -53,6 +54,9 @@ export async function createTransport(context: AudioContext, source: SampleSourc
   }
 
   // AudioWorklet is unavailable on plain HTTP LAN origins.
+  if (typeof context.createScriptProcessor !== 'function') {
+    throw new AudioCapabilityError(WEB_AUDIO_UNAVAILABLE_EDITOR);
+  }
   const node = context.createScriptProcessor(1024, 0, 2);
   const voice = samplerVoice(source, initial, context.sampleRate);
   node.onaudioprocess = ({ outputBuffer }) => {

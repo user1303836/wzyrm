@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  adjustTrim, clipRange, handleBounds, markClip, playbackMs, sliderKeyMs,
-  timelineMs, timelinePercent, videoDurationMs
+  adjustTrim, clipRange, estimateFpsFromDelta, frameStepMs, handleBounds, markClip, parseFrameRate,
+  playbackMs, resolveVideoFps, sliderKeyMs, stepVideoFrameSeconds, timelineMs, timelinePercent, videoDurationMs
 } from '../src/lib/videoTimeline.ts';
 
 const duration = 10_000;
@@ -112,4 +112,80 @@ test('slider nudges, large steps and Home/End share the advertised keyboard limi
   assert.equal(sliderKeyMs('Home', false, 5000, range), 2400);
   assert.equal(sliderKeyMs('End', true, 5000, range), 7800);
   assert.equal(sliderKeyMs('Tab', false, 5000, range), null);
+  assert.equal(sliderKeyMs('ArrowRight', false, 2400, left, frameStepMs(5)), 2600);
+  assert.equal(sliderKeyMs('ArrowRight', false, 2400, left, frameStepMs(60)), 2417);
+});
+
+test('frame rate parsing and delta estimation recover exact integer and NTSC rates', () => {
+  assert.equal(parseFrameRate('5/1'), 5);
+  assert.equal(parseFrameRate('24/1'), 24);
+  assert.equal(parseFrameRate('30/1'), 30);
+  assert.equal(parseFrameRate('60/1'), 60);
+  assert.ok(Math.abs(parseFrameRate('24000/1001') - 24000 / 1001) < 1e-12);
+  assert.equal(parseFrameRate('0/0'), null);
+  assert.equal(parseFrameRate('0'), null);
+  assert.equal(parseFrameRate('2000/1'), null);
+  assert.equal(resolveVideoFps({ frame_rate: '24000/1001', fps: 23.98 }, 30), 24000 / 1001);
+  assert.equal(resolveVideoFps({ fps: 24 }, 30), 24);
+  assert.equal(resolveVideoFps(undefined, 5), 5);
+  assert.equal(estimateFpsFromDelta(0.2), 5);
+  assert.equal(estimateFpsFromDelta(1 / 24), 24);
+  assert.equal(estimateFpsFromDelta(1 / 30), 30);
+  assert.equal(estimateFpsFromDelta(1 / 60), 60);
+  assert.ok(Math.abs(estimateFpsFromDelta(1001 / 24000) - 24000 / 1001) < 1e-9);
+});
+
+test('paused frame stepping advances to every distinct frame without drift at 5, 24, 30, 60 and 23.976 fps', () => {
+  for (const fps of [5, 24, 30, 60]) {
+    const bounds = { minSec: 0, maxSec: 1, durationSec: 1 };
+    let t = 0;
+    const forwardFrames = [0];
+    for (let i = 1; i < fps; i++) {
+      t = stepVideoFrameSeconds(t, 1, fps, bounds);
+      const frameStart = i / fps;
+      const frameEnd = (i + 1) / fps;
+      assert.ok(t >= frameStart && t < frameEnd, `fps=${fps} step=${i} t=${t} not in [${frameStart}, ${frameEnd})`);
+      // Rounded millisecond saved-frame timestamps also remain inside the displayed frame's interval.
+      const savedSec = Math.round(t * 1000) / 1000;
+      assert.ok(savedSec >= frameStart && savedSec < frameEnd, `fps=${fps} step=${i} savedSec=${savedSec}`);
+      forwardFrames.push(Math.floor((t + 0.0001) * fps));
+    }
+    assert.deepEqual(forwardFrames, Array.from({ length: fps }, (_, i) => i), `forward fps=${fps}`);
+
+    // Stepping forward past the final frame stays cleanly on the final frame.
+    assert.equal(stepVideoFrameSeconds(t, 1, fps, bounds), t);
+
+    // Stepping backward traverses every distinct frame back to 0 without skipping or repeating.
+    const backwardFrames = [fps - 1];
+    for (let i = fps - 2; i >= 0; i--) {
+      t = stepVideoFrameSeconds(t, -1, fps, bounds);
+      const frameStart = i / fps;
+      const frameEnd = (i + 1) / fps;
+      assert.ok(t >= frameStart && t < frameEnd, `fps=${fps} back=${i} t=${t}`);
+      backwardFrames.push(Math.floor((t + 0.0001) * fps));
+    }
+    assert.deepEqual(backwardFrames, Array.from({ length: fps }, (_, i) => fps - 1 - i), `backward fps=${fps}`);
+    assert.equal(t, 0);
+  }
+
+  // Mid-frame pause at 5fps (0.350s displays Frame 1) steps forward to Frame 2 and backward to Frame 0.
+  const fiveBounds = { minSec: 0, maxSec: 1, durationSec: 1 };
+  const midFwd = stepVideoFrameSeconds(0.35, 1, 5, fiveBounds);
+  assert.ok(midFwd >= 0.4 && midFwd < 0.6);
+  const midBack = stepVideoFrameSeconds(0.35, -1, 5, fiveBounds);
+  assert.equal(midBack, 0);
+
+  // Ended at duration (1.0s displays Frame 4 at 5fps) steps backward directly to Frame 3.
+  const fromEnd = stepVideoFrameSeconds(1.0, -1, 5, fiveBounds);
+  assert.ok(fromEnd >= 0.6 && fromEnd < 0.8);
+
+  // Exact rational 24000/1001 keeps alignment even 100 seconds into a clip.
+  const ntsc = 24000 / 1001;
+  const longBounds = { minSec: 0, maxSec: 100.1, durationSec: 100.1 };
+  let ntscT = 2300 / ntsc;
+  for (let i = 1; i <= 10; i++) {
+    ntscT = stepVideoFrameSeconds(ntscT, 1, ntsc, longBounds);
+    const k = 2300 + i;
+    assert.ok(ntscT >= k / ntsc && ntscT < (k + 1) / ntsc, `ntsc step ${k}`);
+  }
 });

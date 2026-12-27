@@ -63,6 +63,7 @@ export interface AttachmentMetadata {
   bit_depth?: number;
   bitrate?: number;
   fps?: number;
+  frame_rate?: string;
   pixel_format?: string;
   container?: string;
   [key: string]: unknown;

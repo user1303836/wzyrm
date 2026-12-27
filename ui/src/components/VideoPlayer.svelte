@@ -6,8 +6,9 @@
   import { regionAttachment, type MediaPiece, type Region } from '../lib/pieces';
   import type { Attachment } from '../lib/types';
   import {
-    adjustTrim, clipRange, FRAME_MS, handleBounds, markClip, playbackMs,
-    sliderKeyMs, timelineMs, timelinePercent, videoDurationMs, type TrimHandle
+    adjustTrim, clipRange, DEFAULT_FPS, estimateFpsFromDelta, frameStepMs, handleBounds, markClip, playbackMs,
+    resolveVideoFps, sliderKeyMs, stepVideoFrameSeconds, timelineMs, timelinePercent, videoDurationMs,
+    type TrimHandle
   } from '../lib/videoTimeline';
   import Icon from './Icon.svelte';
   import MediaToolsPrompt from './MediaToolsPrompt.svelte';
@@ -45,10 +46,22 @@
   let selection = $state.raw<Region | null>(untrack(() => initial?.derived_kind === 'video_clip' ? initial : null));
   let hover = $state<number | null>(null);
   let spriteFailed = $state(false);
+  let measuredFps = $state<number | null>(null);
   let drag = $state.raw<{
     id: number; handle?: TrimHandle; rect: DOMRect; x: number;
     range: Region; time: number; resume: boolean;
   }>();
+
+  let lastFrameMediaTime: number | null = null;
+  let lastPresentedFrames: number | null = null;
+  let minFrameDelta = Infinity;
+  let stepCheckFrame = 0;
+  let pendingStep: {
+    targetSec: number;
+    direction: -1 | 1;
+    fromMediaTime: number | null;
+    retries: number;
+  } | null = null;
 
   const sprite = $derived(resolveAssetUrl(att.sprite_url));
   const frames = $derived(att.sprite_frames ?? 0);
@@ -58,12 +71,70 @@
   const changed = $derived(range.start_ms > 0 || range.end_ms < duration);
   const clip = $derived(trimming && changed && !drag && !att.source_offline ? regionAttachment(att, range) : null);
   const length = $derived(range.end_ms - range.start_ms);
+  const knownFps = $derived(resolveVideoFps(att.metadata, measuredFps));
+  const effectiveFps = $derived(knownFps ?? DEFAULT_FPS);
+
+  function cancelStepCheck() {
+    if (stepCheckFrame) {
+      cancelAnimationFrame(stepCheckFrame);
+      stepCheckFrame = 0;
+    }
+  }
+
+  function clearPendingStep() {
+    cancelStepCheck();
+    pendingStep = null;
+  }
+
+  function recordFrameDelta(deltaSec: number) {
+    if (!(deltaSec > 0.001 && deltaSec <= 1)) return;
+    if (deltaSec < minFrameDelta) {
+      minFrameDelta = deltaSec;
+      const estimated = estimateFpsFromDelta(minFrameDelta);
+      if (estimated) measuredFps = estimated;
+    }
+  }
 
   onMount(() => {
     const node = video;
     fullscreenAction = videoFullscreen(player, node);
     pauseActiveMedia(node);
-    return () => node.pause();
+    let rvfcId: number | undefined;
+    const observeFrame = (_now: number, meta: VideoFrameCallbackMetadata) => {
+      if (!node.paused && lastFrameMediaTime !== null && lastPresentedFrames !== null &&
+          meta.presentedFrames === lastPresentedFrames + 1) {
+        const dt = meta.mediaTime - lastFrameMediaTime;
+        if (dt > 0.001 && dt <= 1) recordFrameDelta(dt);
+      }
+      lastFrameMediaTime = meta.mediaTime;
+      lastPresentedFrames = meta.presentedFrames;
+      if (pendingStep) {
+        const moved = pendingStep.fromMediaTime === null || Math.abs(meta.mediaTime - pendingStep.fromMediaTime) > 1e-4;
+        if (moved) {
+          if (!knownFps && pendingStep.fromMediaTime !== null) {
+            const dt = Math.abs(meta.mediaTime - pendingStep.fromMediaTime);
+            if (dt > 0.001 && dt <= 1) {
+              const estimated = estimateFpsFromDelta(dt);
+              if (estimated) measuredFps = estimated;
+            }
+          }
+          clearPendingStep();
+        }
+      }
+      if (typeof node.requestVideoFrameCallback === 'function') {
+        rvfcId = node.requestVideoFrameCallback(observeFrame);
+      }
+    };
+    if (typeof node.requestVideoFrameCallback === 'function') {
+      rvfcId = node.requestVideoFrameCallback(observeFrame);
+    }
+    return () => {
+      clearPendingStep();
+      if (rvfcId !== undefined && typeof node.cancelVideoFrameCallback === 'function') {
+        node.cancelVideoFrameCallback(rvfcId);
+      }
+      node.pause();
+    };
   });
 
   $effect(() => {
@@ -88,6 +159,7 @@
   });
 
   function load() {
+    clearPendingStep();
     seconds = video.duration;
     if (initial) {
       video.pause();
@@ -106,11 +178,94 @@
   }
 
   function seek(ms: number) {
+    clearPendingStep();
     current = playbackMs(ms, bounds, false);
     if (Math.round(video.currentTime * 1000) !== current) video.currentTime = current / 1000;
   }
 
+  function seekBoundsSec() {
+    const durationSec = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration / 1000;
+    const minSec = bounds.start_ms / 1000;
+    const maxSec = Math.min(durationSec, bounds.end_ms / 1000);
+    return { minSec, maxSec, durationSec };
+  }
+
+  function seekSeconds(sec: number) {
+    const { minSec, maxSec } = seekBoundsSec();
+    const clamped = Math.max(minSec, Math.min(maxSec, sec));
+    current = playbackMs(Math.round(clamped * 1000), bounds, false);
+    if (Math.abs(video.currentTime - clamped) > 1e-6) video.currentTime = clamped;
+  }
+
+  function nudgePendingStep() {
+    const step = pendingStep;
+    if (!step || !video.paused || video.seeking) return;
+    if (step.retries >= 6) {
+      clearPendingStep();
+      return;
+    }
+    const { minSec, maxSec } = seekBoundsSec();
+    const hitEdge = step.direction > 0 ? step.targetSec >= maxSec - 1e-4 : step.targetSec <= minSec + 1e-4;
+    if (hitEdge) {
+      clearPendingStep();
+      return;
+    }
+    const increment = knownFps ? Math.max(0.002, 0.35 / effectiveFps) : 1 / effectiveFps;
+    const nextSec = Math.max(minSec, Math.min(maxSec, step.targetSec + step.direction * increment));
+    if (Math.abs(nextSec - step.targetSec) < 1e-6) {
+      clearPendingStep();
+      return;
+    }
+    cancelStepCheck();
+    step.targetSec = nextSec;
+    step.retries++;
+    seekSeconds(nextSec);
+  }
+
+  function onVideoSeeked() {
+    syncTime();
+    const step = pendingStep;
+    if (!step || !video.paused) return;
+    if (typeof video.requestVideoFrameCallback !== 'function') {
+      clearPendingStep();
+      return;
+    }
+    if (step.fromMediaTime !== null && lastFrameMediaTime !== null &&
+        Math.abs(lastFrameMediaTime - step.fromMediaTime) > 1e-4) {
+      clearPendingStep();
+      return;
+    }
+    // Wait two paint frames so rVFC fires for any newly presented frame before deciding the frame did not change.
+    cancelStepCheck();
+    stepCheckFrame = requestAnimationFrame(() => {
+      stepCheckFrame = requestAnimationFrame(() => {
+        stepCheckFrame = 0;
+        if (pendingStep === step && !video.seeking && video.paused) nudgePendingStep();
+      });
+    });
+  }
+
+  function stepFrame(direction: -1 | 1) {
+    if (!duration || !video.paused) return;
+    const limits = seekBoundsSec();
+    const frameDur = 1 / effectiveFps;
+    const useLastFrame = !pendingStep && !video.seeking && lastFrameMediaTime !== null &&
+      Math.abs(video.currentTime - lastFrameMediaTime) < frameDur * 1.5;
+    const baseSec = pendingStep ? pendingStep.targetSec : (useLastFrame ? lastFrameMediaTime! : video.currentTime);
+    const nextSec = stepVideoFrameSeconds(baseSec, direction, effectiveFps, limits);
+    if (Math.abs(nextSec - baseSec) < 1e-6 && !pendingStep) return;
+    cancelStepCheck();
+    pendingStep = {
+      targetSec: nextSec,
+      direction,
+      fromMediaTime: pendingStep ? pendingStep.fromMediaTime : lastFrameMediaTime,
+      retries: 0
+    };
+    seekSeconds(nextSec);
+  }
+
   function play() {
+    clearPendingStep();
     if (video.ended || (trimming && current >= range.end_ms)) seek(bounds.start_ms);
     void video.play().catch((err) => {
       if (err.name !== 'AbortError') onNotice('Could not play this video.');
@@ -213,7 +368,7 @@
       selection = markClip(range, key, at, duration);
       seek(key === 'i' ? range.start_ms : range.end_ms);
     } else if (key === ',' || key === '.') {
-      if (video.paused) seek(at + (key === ',' ? -FRAME_MS : FRAME_MS));
+      if (video.paused) stepFrame(key === ',' ? -1 : 1);
     } else if (key === 'j' || key === 'l') {
       seek(at + (key === 'j' ? -5000 : 5000));
     } else {
@@ -222,7 +377,7 @@
       if (!trimming && !fullscreen && !timeline.contains(target) && !e.shiftKey) return false;
       const handle = target.dataset.handle as TrimHandle | undefined;
       const limits = handle ? handleBounds(range, handle, duration) : bounds;
-      const next = sliderKeyMs(e.key, e.shiftKey, handle ? cut(handle, range) : at, limits);
+      const next = sliderKeyMs(e.key, e.shiftKey, handle ? cut(handle, range) : at, limits, frameStepMs(effectiveFps));
       if (next === null) return false;
       if (handle) {
         edit(handle, adjustTrim(range, handle, next, duration));
@@ -243,7 +398,7 @@
       onloadeddata={() => onReady(video)} onerror={onError}
       onplay={() => playing = true} onpause={() => { playing = false; syncTime(); }}
       onwaiting={() => buffering = true} onplaying={() => buffering = false}
-      ontimeupdate={syncTime} onseeked={syncTime}
+      ontimeupdate={syncTime} onseeked={onVideoSeeked}
       onended={() => { if (trimming && !drag) play(); }}></video>
     {#if !playing && !trimming && !drag}
       <span class="paused"><Icon name="play" size={22} /></span>

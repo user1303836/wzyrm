@@ -793,6 +793,7 @@ type probedMedia struct {
 	BPM           float64
 	MusicalKey    string
 	FPS           float64
+	FrameRate     string
 	Bitrate       int
 	PixelFormat   string
 	Container     string
@@ -868,10 +869,12 @@ func (p *Processor) probeMedia(ctx context.Context, inputPath string) probedMedi
 				res.PixelFormat = st.PixFmt
 			}
 			if res.FPS == 0 {
-				if fps := parseFrameRate(st.AvgFrameRate); fps > 0 {
+				if fps, rational := parseFrameRateRational(st.AvgFrameRate); fps > 0 {
 					res.FPS = fps
-				} else if fps := parseFrameRate(st.RFrameRate); fps > 0 {
+					res.FrameRate = rational
+				} else if fps, rational := parseFrameRateRational(st.RFrameRate); fps > 0 {
 					res.FPS = fps
+					res.FrameRate = rational
 				}
 			}
 		}

@@ -244,8 +244,41 @@ func TestExtractAttachmentMetadataVideoAndAudioFFprobe(t *testing.T) {
 	if fps, _ := vMeta["fps"].(float64); fps < 29 || fps > 31 {
 		t.Fatalf("unexpected fps: %+v", vMeta["fps"])
 	}
+	if rate, _ := vMeta["frame_rate"].(string); rate != "30/1" {
+		t.Fatalf("unexpected frame_rate: %+v", vMeta["frame_rate"])
+	}
 	if vUpd.Width == nil || *vUpd.Width != 320 || vUpd.Height == nil || *vUpd.Height != 240 {
 		t.Fatalf("unexpected video dims: %v x %v", vUpd.Width, vUpd.Height)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		rateArg  string
+		wantRate string
+		wantFPS  float64
+	}{
+		{"5fps", "5", "5/1", 5},
+		{"24fps", "24", "24/1", 24},
+		{"ntsc23976", "24000/1001", "24000/1001", 23.98},
+		{"60fps", "60", "60/1", 60},
+	} {
+		path := filepath.Join(tmp, tc.name+".mp4")
+		if out, err := exec.Command(proc.FFmpegPath(), "-y", "-v", "error",
+			"-f", "lavfi", "-i", "color=c=blue:s=64x64:r="+tc.rateArg+":d=1",
+			"-c:v", "libx264", "-pix_fmt", "yuv420p", path,
+		).CombinedOutput(); err != nil {
+			t.Fatalf("gen %s: %v %s", tc.name, err, string(out))
+		}
+		meta, _ := proc.ExtractAttachmentMetadata(context.Background(), &model.Attachment{
+			ID: "att_" + tc.name, Kind: "video", StorageMode: "linked",
+			LinkedPath: path, Filename: tc.name + ".mp4", MimeType: "video/mp4",
+		})
+		if gotFPS, _ := meta["fps"].(float64); gotFPS != tc.wantFPS {
+			t.Errorf("%s fps = %v, want %v (meta=%+v)", tc.name, gotFPS, tc.wantFPS, meta)
+		}
+		if gotRate, _ := meta["frame_rate"].(string); gotRate != tc.wantRate {
+			t.Errorf("%s frame_rate = %q, want %q (meta=%+v)", tc.name, gotRate, tc.wantRate, meta)
+		}
 	}
 
 	wavPath := filepath.Join(tmp, "loop.wav")

@@ -2380,7 +2380,10 @@ test('Lightbox drags both cuts, previews the clip and restores the saved millise
   const end = await drag('end', -0.31);
   assert.ok(Math.abs(start - 1380) < 10 && Math.abs(end - 4140) < 10);
   await page.keyboard.press(',');
-  assert.equal(await playhead(), end - 33);
+  const prevFrame = Math.floor((end + 0.5) * 30 / 1000) - 1;
+  const stepped = await playhead();
+  assert.ok(stepped >= Math.floor(prevFrame * 1000 / 30) && stepped < Math.ceil((prevFrame + 1) * 1000 / 30),
+    `expected previous 30fps frame ${prevFrame}, got ${stepped}ms from ${end}ms`);
   await page.keyboard.press('Space');
   await page.waitForFunction(start => {
     const v = document.querySelector('dialog video');
@@ -2474,11 +2477,15 @@ test('Lightbox drags both cuts, previews the clip and restores the saved millise
   assert.equal(await playhead(), start);
   await page.keyboard.press('Escape');
   await page.keyboard.press('.');
+  const nextFrame = Math.floor((start + 0.5) * 30 / 1000) + 1;
+  const nextStart = await playhead();
+  assert.ok(nextStart >= Math.floor(nextFrame * 1000 / 30) && nextStart < Math.ceil((nextFrame + 1) * 1000 / 30),
+    `expected next 30fps frame ${nextFrame}, got ${nextStart}ms from ${start}ms`);
   await page.keyboard.press('i');
   assert.equal(await trim.getAttribute('aria-pressed'), 'true');
   await page.keyboard.press('Shift+ArrowRight');
   await page.keyboard.press('o');
-  assert.deepEqual([await position('start'), await position('end')], [start + 33, start + 1033]);
+  assert.deepEqual([await position('start'), await position('end')], [nextStart, nextStart + 1000]);
   const next = page.waitForResponse(endpoint);
   await saveClip.click();
   const second = await (await next).json();
@@ -2489,7 +2496,7 @@ test('Lightbox drags both cuts, previews the clip and restores the saved millise
   for (const id of [source.item_id, saved.id]) {
     assert.equal((await page.request.get(`/api/v1/items/${id}`)).status(), 200);
   }
-  assert.deepEqual([await position('start'), await position('end')], [start + 33, start + 1033]);
+  assert.deepEqual([await position('start'), await position('end')], [nextStart, nextStart + 1000]);
   await dialog.getByRole('button', { name: 'Close lightbox' }).click();
   const legacy = await (await page.request.post('/api/v1/channels/general/items', { data: {
     metadata: saved.metadata, ref_item_ids: [source.item_id], ref_relation: 'derived'

@@ -2,8 +2,94 @@ import type { Region } from './pieces';
 
 export type TrimHandle = 'start' | 'end' | 'move';
 
-export const FRAME_MS = Math.round(1000 / 30);
+export const DEFAULT_FPS = 30;
+export const FRAME_MS = Math.round(1000 / DEFAULT_FPS);
 const MIN_CLIP_MS = 100;
+const STANDARD_FPS = [5, 10, 12, 15, 24000 / 1001, 24, 25, 30000 / 1001, 30, 48, 50, 60000 / 1001, 60, 120];
+
+export function parseFrameRate(raw?: string | number | null): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 && raw <= 1000 ? raw : null;
+  }
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '0/0' || trimmed === '0') return null;
+  const slash = trimmed.indexOf('/');
+  if (slash >= 0) {
+    const num = Number(trimmed.slice(0, slash));
+    const den = Number(trimmed.slice(slash + 1));
+    if (!Number.isFinite(num) || !Number.isFinite(den) || num <= 0 || den <= 0) return null;
+    const fps = num / den;
+    return Number.isFinite(fps) && fps > 0 && fps <= 1000 ? fps : null;
+  }
+  const fps = Number(trimmed);
+  return Number.isFinite(fps) && fps > 0 && fps <= 1000 ? fps : null;
+}
+
+export function resolveVideoFps(
+  meta?: { frame_rate?: string; fps?: number } | null,
+  measuredFps?: number | null
+): number | null {
+  return parseFrameRate(meta?.frame_rate) ?? parseFrameRate(meta?.fps) ?? parseFrameRate(measuredFps);
+}
+
+export function estimateFpsFromDelta(deltaSec: number): number | null {
+  if (!Number.isFinite(deltaSec) || deltaSec <= 0.001 || deltaSec > 1) return null;
+  const raw = 1 / deltaSec;
+  if (raw < 1 || raw > 1000) return null;
+  let best: number | null = null;
+  let bestRel = 0.015;
+  for (const candidate of STANDARD_FPS) {
+    const rel = Math.abs(raw - candidate) / candidate;
+    if (rel < bestRel) {
+      bestRel = rel;
+      best = candidate;
+    }
+  }
+  return best ?? Math.round(raw * 100) / 100;
+}
+
+export function frameStepMs(fps?: number | null): number {
+  const rate = parseFrameRate(fps) ?? DEFAULT_FPS;
+  return Math.max(1, Math.round(1000 / rate));
+}
+
+export interface FrameStepBounds {
+  minSec: number;
+  maxSec: number;
+  durationSec: number;
+}
+
+export function stepVideoFrameSeconds(
+  currentSec: number,
+  direction: -1 | 1,
+  fps: number,
+  bounds: FrameStepBounds
+): number {
+  const rate = parseFrameRate(fps) ?? DEFAULT_FPS;
+  const minSec = Math.max(0, Number.isFinite(bounds.minSec) ? bounds.minSec : 0);
+  const durationSec = Math.max(minSec, Number.isFinite(bounds.durationSec) ? bounds.durationSec : 0);
+  const maxSec = Math.max(minSec, Math.min(durationSec, Number.isFinite(bounds.maxSec) ? bounds.maxSec : durationSec));
+  if (maxSec <= minSec) return minSec;
+
+  const frameDur = 1 / rate;
+  const tol = Math.min(frameDur * 0.05, 0.0005);
+  // Land safely past the frame boundary so H.264 PTS rounding and saved ms timestamps never snap back.
+  const eps = Math.min(frameDur * 0.25, 0.002);
+
+  const minFrame = Math.max(0, Math.floor((minSec + tol) * rate));
+  const atEnd = maxSec >= durationSec - tol;
+  const maxFrame = atEnd
+    ? Math.max(minFrame, Math.ceil((maxSec - tol) * rate) - 1)
+    : Math.max(minFrame, Math.floor((maxSec + tol) * rate));
+
+  const clampedCurrent = Math.max(minSec, Math.min(maxSec, Number.isFinite(currentSec) ? currentSec : minSec));
+  const currentFrame = Math.min(maxFrame, Math.max(minFrame, Math.floor((clampedCurrent + tol) * rate)));
+  const nextFrame = Math.min(maxFrame, Math.max(minFrame, currentFrame + direction));
+
+  const target = nextFrame === 0 ? 0 : nextFrame / rate + eps;
+  return Math.max(minSec, Math.min(maxSec, target));
+}
 
 function clamp(ms: number, min: number, max: number) {
   return Math.max(min, Math.min(max, Math.round(ms)));
@@ -54,8 +140,8 @@ export function markClip(range: Region, key: 'i' | 'o', playheadMs: number, dura
   return adjustTrim(range, key === 'i' ? 'start' : 'end', playheadMs, duration);
 }
 
-export function sliderKeyMs(key: string, shift: boolean, at: number, bounds: Region): number | null {
-  const step = shift ? 1000 : FRAME_MS;
+export function sliderKeyMs(key: string, shift: boolean, at: number, bounds: Region, stepMs = FRAME_MS): number | null {
+  const step = shift ? 1000 : stepMs;
   switch (key) {
     case 'Home': return bounds.start_ms;
     case 'End': return bounds.end_ms;

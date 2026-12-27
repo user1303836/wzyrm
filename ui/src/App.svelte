@@ -1279,6 +1279,7 @@
       throw err;
     });
     if (revision !== connectionRevision) return;
+    audioEngine.reconcileTrashPurge(entry, trashEntries ?? undefined);
     forgetUndoKeys(trashSync.observePurge(entry));
     if (entry?.kind === 'item') for (const file of trashEntries ?? []) if (file.item_id === entry.id) forgetTrashUndo('attachment', file.id);
     await refreshTrash();
@@ -2146,6 +2147,7 @@
         clear_thread: true
       });
       showToast(`Moved ${res.affected} ${res.affected === 1 ? 'item' : 'items'} to ${channelLabel(targetSlug)}`);
+      for (const id of itemIds) refreshLive(id);
       scheduleTabDumpRefresh();
       arenaViewRef?.refresh();
       await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
@@ -4856,7 +4858,7 @@
     pendingPinnedChanges?.add(id);
     pendingReplyChanges?.add(id);
     reconcileDragFiles(id, source);
-    if (source?.attachments?.some(file => file.kind === 'audio')) audioEngine.syncFilenames(source);
+    audioEngine.reconcileItem(id, source);
     incoming?.reconcile(id, source);
     const fresh = freshDeviceSaves.find(save => save.id === id);
     if (source && fresh && (source.channel_id !== fresh.channel_id || source.thread_id !== fresh.thread_id)) {
@@ -5060,6 +5062,7 @@
       if (!channel && ev.thread_id && row.reply_thread_id === ev.thread_id) refreshLive(row.id);
     }
     incoming?.removeWhere(removed);
+    audioEngine.removeContainer(channel ? { channelId: ev.channel_id } : { threadId: ev.thread_id });
     freshDeviceSaves = freshDeviceSaves.filter(save => !removed(save));
     handleItemsRemoved(ids);
     if (!channel && ev.thread_id === activeReplyThreadId) {
@@ -5326,7 +5329,7 @@
       const candidates = [
         ...items, ...pinnedItems, ...threadReplies, ...selectedPosts,
         activeReplyParent, inspectedItem, lightboxEntry?.item, firstDrop,
-        ...shelfSources($shelf).map((e) => e.item)
+        ...shelfSources($shelf).map((e) => e.item), ...audioEngine.trackedItems()
       ];
       const rolledBackIds = collectRolledBackItemIds(batch, candidates);
       trashSync.recordRemovedItems(rolledBackIds, ev.seq, ev.timestamp);
