@@ -131,7 +131,7 @@
           {/if}
           <span>·</span>
           <time datetime={item.created_at} title={formatTimeExact(item.created_at)}>{formatTimeShort(item.created_at)}</time>
-          {#if item.expires_at}<ExpiryBadge {item} {onKeep} />{/if}
+          {#if item.expires_at && !item.pinned}<ExpiryBadge {item} {onKeep} />{/if}
         </div>
       </div>
     </div>

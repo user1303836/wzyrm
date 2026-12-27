@@ -1358,10 +1358,21 @@
   async function keepItem(item: Item) {
     if (!item.expires_at) return;
     const expires_at = item.expires_at;
+    const revision = connectionRevision;
     try {
       const kept = await patchAndRefresh(item.id, { clear_expiry: true });
       if (kept) offerUndo('Kept permanently', () => patchAndRefresh(item.id, { expires_at }, kept.seq ?? 0), 'revision:' + item.id);
-    } catch { showToast('Could not keep this post'); }
+    } catch (err) {
+      if (revision !== connectionRevision) return;
+      if (err instanceof HttpError && err.status === 404) {
+        handleItemsRemoved([item.id]);
+        refreshAfterDelete();
+        const expired = Number.isFinite(Date.parse(expires_at)) && Date.parse(expires_at) <= Date.now();
+        showToast(expired ? 'This post already expired. Check Recently Deleted.' : 'This post was already removed. Check Recently Deleted.');
+        return;
+      }
+      showToast('Could not keep this post');
+    }
   }
 
   function acceptSaved(item: Item) {

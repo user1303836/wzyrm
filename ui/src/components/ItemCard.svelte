@@ -606,7 +606,7 @@
         <span class="font-mono-meta truncate text-[11px] text-[var(--ink-muted)]">· {item.source_device?.toLowerCase()}</span>
       {/if}
 
-      {#if item.expires_at}
+      {#if item.expires_at && !item.pinned}
         <ExpiryBadge {item} {onKeep} />
       {/if}
       {#if item._queued}
