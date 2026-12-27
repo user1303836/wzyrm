@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { connectEventSocket, fetchBootstrap, fetchItem, HttpError, renameAttachment, setAuthToken, setHubBaseUrl } from '../lib/api';
-  import { applyChannelMerge, channelIndex, channelLabel, mergeChannelRedirects, permanentDestination } from '../lib/channels';
+  import { applyChannelMerge, channelIndex, channelLabel, clearSlugRedirect, mergeChannel, mergeChannelRedirects, permanentDestination } from '../lib/channels';
   import { isCompositionKey, isEditing } from '../lib/hotkeys';
   import { closeShelfWindow, getHubConfig, isTauri, shelfEvents, subscribeNativeOutboundDragEvents } from '../lib/native';
   import { getStoredLibraryId } from '../lib/offline';
@@ -138,7 +138,18 @@
             channelRedirects = nextRedirects;
             channels = nextChannels;
             void shelf.syncChannels(index).catch(() => notify('Could not update shelf'));
+          } else if (ev.type === 'channel.updated' && ev.payload?.id && ev.payload?.slug) {
+            channelRedirects = clearSlugRedirect(channelRedirects, ev.payload.slug);
+            const nextChannels = mergeChannel(channels, ev.payload);
+            const index = channelIndex(nextChannels, channels, channelRedirects);
+            channels = nextChannels;
+            void shelf.syncChannels(index).catch(() => notify('Could not update shelf'));
+          } else if (ev.type === 'channel.created' && ev.payload?.slug) {
+            channelRedirects = clearSlugRedirect(channelRedirects, ev.payload.slug);
           } else if ((ev.type === 'channel.deleted' && ev.channel_id) || (ev.type === 'thread.deleted' && ev.thread_id)) {
+            if (ev.type === 'channel.deleted' && ev.channel_id) {
+              channels = channels.filter((ch) => ch.id !== ev.channel_id);
+            }
             const removed = shelfSources($shelf).filter(({ item }) => ev.type === 'channel.deleted'
               ? item.channel_id === ev.channel_id : item.thread_id === ev.thread_id);
             if (removed.length) void shelf.reconcileMany(new Map(removed.map(({ item }) => [item.id, undefined])))

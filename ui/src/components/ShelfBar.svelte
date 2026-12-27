@@ -671,7 +671,7 @@
   </ShelfPopover>
 {/if}
 {#if sending && send}
-  <ShelfSend anchor={send} {channels} {channelRedirects} {current} entries={scope} onPosted={posted} onClose={() => sending = false} />
+  <ShelfSend anchor={send} {channels} {channelRedirects} {current} entries={scope} libraryId={shelf.libraryId} onPosted={posted} onClose={() => sending = false} />
 {/if}
 {#if preview}
   <AssetQuickLook item={preview.item} {currentChannels} attachment={preview.attachment ?? preview.region} refresh onClose={() => preview = undefined} />

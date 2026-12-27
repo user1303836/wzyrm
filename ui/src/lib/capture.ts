@@ -8,6 +8,8 @@ import type { Attachment, Channel, Item, QueuedDrop } from './types';
 
 export const unavailableDestination = 'This channel or thread is unavailable. Choose another channel and try again.';
 export const deletedCaptureMessage = 'This capture was already saved and deleted.';
+export const uncertainShelfSendMessage =
+  'Could not confirm whether this was saved (response lost). Retry to finish safely without duplicating.';
 
 export function isDeletedCaptureError(err: unknown): boolean {
   return err instanceof HttpError && err.status === 410 && err.data?.code === 'capture_deleted';
@@ -86,22 +88,242 @@ export function createClipSaver(onMissingTools: () => void) {
   };
 }
 
-export function createShelfReferenceSender() {
-  let attempt: { key: string; id: string } | undefined;
+const PENDING_SHELF_SEND_PREFIX = 'wzyrm_shelf_pending_send:';
+const PENDING_SHELF_SEND_TTL_MS = 30 * 60 * 1000;
+const PENDING_SHELF_SEND_LIMIT = 12;
+
+export interface PendingShelfSendAttempt {
+  key: string;
+  id: string;
+  hub: string;
+  scope: string;
+  channelId: string;
+  threadId: string;
+  body: string;
+  entriesKey: string;
+  uncertain: boolean;
+  createdAt: number;
+}
+
+export interface ShelfReferenceAttemptStore {
+  get(
+    fingerprint: {
+      hub: string;
+      scope: string;
+      channelId: string;
+      threadId: string;
+      body: string;
+      entriesKey: string;
+    },
+    resolveChannelId?: (id: string) => string
+  ): PendingShelfSendAttempt | undefined;
+  save(attempt: Omit<PendingShelfSendAttempt, 'createdAt'> & { createdAt?: number }): void;
+  remove(key: string, scope: string): void;
+  findForEntries(hub: string, scope: string, entriesKey: string): PendingShelfSendAttempt[];
+  clear(scope?: string): void;
+}
+
+export function shelfEntriesKey(entries: ShelfTarget[]): string {
+  return JSON.stringify(entries.map((entry) => [entry.item_id, entry.attachment_id ?? '']));
+}
+
+function isPendingShelfSendRecord(value: unknown): value is PendingShelfSendAttempt {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Partial<PendingShelfSendAttempt>;
+  return (
+    typeof row.key === 'string' &&
+    typeof row.id === 'string' &&
+    typeof row.hub === 'string' &&
+    typeof row.scope === 'string' &&
+    typeof row.channelId === 'string' &&
+    typeof row.threadId === 'string' &&
+    typeof row.body === 'string' &&
+    typeof row.entriesKey === 'string' &&
+    typeof row.uncertain === 'boolean' &&
+    typeof row.createdAt === 'number' &&
+    Number.isFinite(row.createdAt)
+  );
+}
+
+export function createShelfReferenceAttemptStore(options: {
+  persist?: boolean;
+  now?: () => number;
+} = {}): ShelfReferenceAttemptStore {
+  const persist = options.persist ?? false;
+  const now = options.now ?? (() => Date.now());
+  const memory = new Map<string, PendingShelfSendAttempt>();
+
+  function canPersist(scope: string): boolean {
+    return persist && Boolean(scope) && typeof localStorage !== 'undefined';
+  }
+
+  function storageKey(scope: string): string {
+    return PENDING_SHELF_SEND_PREFIX + scope;
+  }
+
+  function prune(records: PendingShelfSendAttempt[]): PendingShelfSendAttempt[] {
+    const cutoff = now() - PENDING_SHELF_SEND_TTL_MS;
+    const active = records.filter((row) => row.createdAt >= cutoff);
+    if (active.length <= PENDING_SHELF_SEND_LIMIT) return active;
+    return active.sort((a, b) => a.createdAt - b.createdAt).slice(-PENDING_SHELF_SEND_LIMIT);
+  }
+
+  function readScope(scope: string): PendingShelfSendAttempt[] {
+    if (canPersist(scope)) {
+      try {
+        const raw = localStorage.getItem(storageKey(scope));
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return prune(parsed.filter(isPendingShelfSendRecord));
+      } catch {
+        // Fall through to in-memory records when storage is unreadable.
+      }
+    }
+    const records: PendingShelfSendAttempt[] = [];
+    const cutoff = now() - PENDING_SHELF_SEND_TTL_MS;
+    for (const [k, row] of memory) {
+      if (row.createdAt < cutoff) {
+        memory.delete(k);
+        continue;
+      }
+      if (row.scope === scope) records.push(row);
+    }
+    return records;
+  }
+
+  function writeScope(scope: string, records: PendingShelfSendAttempt[]): void {
+    const trimmed = prune(records);
+    if (canPersist(scope)) {
+      try {
+        if (!trimmed.length) localStorage.removeItem(storageKey(scope));
+        else localStorage.setItem(storageKey(scope), JSON.stringify(trimmed));
+        return;
+      } catch {
+        // Fall back to in-memory tracking if quota or storage access fails.
+      }
+    }
+    for (const [k, row] of memory) {
+      if (row.scope === scope) memory.delete(k);
+    }
+    for (const row of trimmed) memory.set(row.key, row);
+  }
+
+  return {
+    get(fingerprint, resolveChannelId) {
+      const records = readScope(fingerprint.scope);
+      const exactKey = JSON.stringify([
+        fingerprint.hub,
+        fingerprint.scope,
+        fingerprint.channelId,
+        fingerprint.threadId,
+        fingerprint.body,
+        fingerprint.entriesKey
+      ]);
+      const exact = records.find((row) => row.key === exactKey);
+      if (exact) return exact;
+      if (!resolveChannelId) return undefined;
+      return records.find(
+        (row) =>
+          row.hub === fingerprint.hub &&
+          row.scope === fingerprint.scope &&
+          row.threadId === fingerprint.threadId &&
+          row.body === fingerprint.body &&
+          row.entriesKey === fingerprint.entriesKey &&
+          resolveChannelId(row.channelId) === fingerprint.channelId
+      );
+    },
+    save(attempt) {
+      const record: PendingShelfSendAttempt = {
+        ...attempt,
+        createdAt: attempt.createdAt ?? now()
+      };
+      const records = readScope(record.scope).filter((row) => row.key !== record.key);
+      records.push(record);
+      writeScope(record.scope, records);
+    },
+    remove(key, scope) {
+      const records = readScope(scope);
+      const next = records.filter((row) => row.key !== key);
+      if (next.length !== records.length) writeScope(scope, next);
+    },
+    findForEntries(hub, scope, entriesKey) {
+      return readScope(scope).filter((row) => row.hub === hub && row.entriesKey === entriesKey);
+    },
+    clear(scope) {
+      if (scope !== undefined) {
+        writeScope(scope, []);
+        return;
+      }
+      memory.clear();
+    }
+  };
+}
+
+export const sharedShelfReferenceAttempts = createShelfReferenceAttemptStore({ persist: true });
+
+function isUncertainTransportError(err: unknown): boolean {
+  if (err instanceof TypeError) return true;
+  if (typeof DOMException !== 'undefined' && err instanceof DOMException && err.name === 'AbortError') return true;
+  return err instanceof Error && err.name === 'AbortError';
+}
+
+function isDefinitiveRejectionError(err: unknown): boolean {
+  return err instanceof HttpError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429;
+}
+
+export interface ShelfReferenceSenderOptions {
+  store?: ShelfReferenceAttemptStore;
+  scope?: string | null;
+  resolveChannelId?: (id: string) => string;
+}
+
+export function createShelfReferenceSender(options: ShelfReferenceSenderOptions = {}) {
+  const store = options.store ?? createShelfReferenceAttemptStore();
   return async (channelId: string, body: string, entries: ShelfTarget[], threadId?: string) => {
-    const key = JSON.stringify([channelId, threadId, body]);
-    if (attempt?.key !== key) attempt = { key, id: captureId() };
+    const hub = getEffectiveHubUrl();
+    const scope = options.scope ?? '';
+    const thread = threadId ?? '';
+    const entriesKey = shelfEntriesKey(entries);
+    const key = JSON.stringify([hub, scope, channelId, thread, body, entriesKey]);
+    const existing = store.get(
+      { hub, scope, channelId, threadId: thread, body, entriesKey },
+      options.resolveChannelId
+    );
+    const attempt = existing
+      ? { ...existing, key, channelId, createdAt: undefined }
+      : {
+          key,
+          id: captureId(),
+          hub,
+          scope,
+          channelId,
+          threadId: thread,
+          body,
+          entriesKey,
+          uncertain: false
+        };
+    if (existing && existing.key !== key) store.remove(existing.key, scope);
+    store.save(attempt);
     try {
       const item = await postShelfReference(channelId, body, entries, threadId, attempt.id);
-      attempt = undefined;
+      store.remove(attempt.key, scope);
       return item;
     } catch (err) {
       if (isDeletedCaptureError(err)) {
-        attempt = undefined;
+        store.remove(attempt.key, scope);
         throw new Error(deletedCaptureMessage);
       }
-      if (err instanceof HttpError && err.status === 404) {
-        throw new Error('That destination is no longer available.');
+      if (isDefinitiveRejectionError(err)) {
+        store.remove(attempt.key, scope);
+        if (err instanceof HttpError && err.status === 404) {
+          throw new Error('That destination is no longer available.');
+        }
+        throw err;
+      }
+      if (isUncertainTransportError(err)) {
+        store.save({ ...attempt, uncertain: true, createdAt: undefined });
+        throw new Error(uncertainShelfSendMessage);
       }
       throw err instanceof Error ? err : new Error('Could not save the collection.');
     }

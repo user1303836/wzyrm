@@ -55,7 +55,7 @@
   }
 </script>
 
-<dialog use:display use:position aria-label={label}
+<dialog tabindex="-1" use:display use:position aria-label={label}
   oncancel={e => { e.preventDefault(); if (!busy) onClose(); }}>
   {@render children()}
 </dialog>
