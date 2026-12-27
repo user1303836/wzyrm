@@ -102,12 +102,12 @@ export function blockMatches(item: Item, filter: ArenaFilter, search: string) {
     case 'Text': if (type !== 'Text') return false; break;
     case 'Files': if (kind !== 'file' && kind !== 'document' && !(type === 'Attachment' && !kind)) return false; break;
   }
-  const q = search.trim().toLowerCase();
+  const q = search.trim().normalize('NFC').toLowerCase();
   if (!q) return true;
   const link = item.links?.[0];
   return [item.body, link?.title, link?.description, link?.article_text, link?.url, link?.canonical_url,
     item.attachments?.[0]?.filename, ...(item.tags?.map((tag) => '#' + tag.name) ?? [])]
-    .some((s) => s?.toLowerCase().includes(q));
+    .some((s) => s?.normalize('NFC').toLowerCase().includes(q));
 }
 
 export function blockTitle(item: Item, file = item.attachments?.[0]) {

@@ -68,7 +68,7 @@ func indexFiles(ctx context.Context, tx *sql.Tx, condition string, args ...any) 
 			&body, &itemMeta, &extracted, &fileTags, &postTags); err != nil {
 			return err
 		}
-		ext := model.FileExtension(name)
+		ext := strings.ToLower(normalizeSearchText(model.FileExtension(name)))
 		var meta map[string]any
 		if (kind == "audio" || ext == "") && metadata != "{}" {
 			_ = json.Unmarshal([]byte(metadata), &meta)
@@ -108,7 +108,7 @@ func indexFiles(ctx context.Context, tx *sql.Tx, condition string, args ...any) 
 					terms = append(terms, strconv.FormatFloat(v, 'f', -1, 64))
 				}
 			}
-			text = strings.ToLower(strings.Join(terms, " "))
+			text = strings.ToLower(normalizeSearchText(strings.Join(terms, " ")))
 		}
 		postedAt := formatSortableTime(parseTime(posted))
 		savedAt := postedAt
@@ -116,7 +116,7 @@ func indexFiles(ctx context.Context, tx *sql.Tx, condition string, args ...any) 
 			savedAt = formatSortableTime(parseTime(saved))
 		}
 		buf.Reset()
-		if _, err := stmt.ExecContext(ctx, id, item, channel, kind, ext, strings.ToLower(name), natural.KeyFromString(&buf, name),
+		if _, err := stmt.ExecContext(ctx, id, item, channel, kind, ext, strings.ToLower(normalizeSearchText(name)), natural.KeyFromString(&buf, name),
 			typeKey, size, savedAt, postedAt, music.BPM, music.Key, text); err != nil {
 			return err
 		}

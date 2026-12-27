@@ -9,12 +9,14 @@ import (
 	"image/png"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
+	"golang.org/x/text/unicode/norm"
 )
 
 func TestSimilarImageSearch(t *testing.T) {
@@ -220,4 +222,72 @@ func TestVisualSearchReportsPendingBatches(t *testing.T) {
 		}
 	}
 	t.Fatal("batch indexer did not finish")
+}
+
+func TestSearchUnicodeNormalizationAPIRoundTrip(t *testing.T) {
+	s, _ := newTestServer(t)
+	h := s.Handler()
+
+	names := []struct {
+		stem string
+		nfc  string
+		nfd  string
+	}{
+		{"がくせい", norm.NFC.String("がくせい-5.txt"), norm.NFD.String("がくせい-6.txt")},
+		{"바람", norm.NFC.String("바람-1.txt"), norm.NFD.String("바람-2.txt")},
+		{"κόσμος", norm.NFC.String("κόσμος-1.txt"), norm.NFD.String("κόσμος-2.txt")},
+		{"Йога", norm.NFC.String("Йога-1.txt"), norm.NFD.String("Йога-2.txt")},
+		{"Їжа", norm.NFC.String("Їжа-1.txt"), norm.NFD.String("Їжа-2.txt")},
+		{"Café", norm.NFC.String("Café-1.txt"), norm.NFD.String("Café-2.txt")},
+	}
+
+	type uploaded struct {
+		item     model.Item
+		saved    string
+		opposite string
+	}
+	var pairs []uploaded
+	for _, tc := range names {
+		nfcItem := uploadFileItem(t, h, "general", tc.nfc, []byte("nfc"), "")
+		nfdItem := uploadFileItem(t, h, "general", tc.nfd, []byte("nfd"), "")
+		if nfcItem.Attachments[0].Filename != tc.nfc {
+			t.Fatalf("upload altered NFC filename: got %x, want %x", nfcItem.Attachments[0].Filename, tc.nfc)
+		}
+		if nfdItem.Attachments[0].Filename != tc.nfd {
+			t.Fatalf("upload altered NFD filename: got %x, want %x", nfdItem.Attachments[0].Filename, tc.nfd)
+		}
+		pairs = append(pairs,
+			uploaded{item: nfcItem, saved: tc.nfc, opposite: norm.NFD.String(tc.nfc)},
+			uploaded{item: nfdItem, saved: tc.nfd, opposite: norm.NFC.String(tc.nfd)},
+		)
+	}
+
+	for _, p := range pairs {
+		rec := doReq(h, "GET", "/api/v1/search?q="+url.QueryEscape(p.opposite), nil, nil)
+		var out struct {
+			Results    []model.Item `json:"results"`
+			TotalCount int          `json:"total_count"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+			t.Fatalf("search %q failed: %d %s", p.opposite, rec.Code, rec.Body.String())
+		}
+		if len(out.Results) != 1 || out.Results[0].ID != p.item.ID {
+			t.Fatalf("search %q for saved %q: got %d results (%+v)", p.opposite, p.saved, len(out.Results), out.Results)
+		}
+		if out.Results[0].Attachments[0].Filename != p.saved {
+			t.Fatalf("search %q mutated filename: got %x, want %x", p.opposite, out.Results[0].Attachments[0].Filename, p.saved)
+		}
+
+		frec := doReq(h, "GET", "/api/v1/files?filename="+url.QueryEscape(p.opposite), nil, nil)
+		var filesOut struct {
+			Items      []model.Item `json:"items"`
+			TotalCount int          `json:"total_count"`
+		}
+		if frec.Code != http.StatusOK || json.Unmarshal(frec.Body.Bytes(), &filesOut) != nil {
+			t.Fatalf("files %q failed: %d %s", p.opposite, frec.Code, frec.Body.String())
+		}
+		if filesOut.TotalCount != 1 || len(filesOut.Items) != 1 || filesOut.Items[0].Attachments[0].Filename != p.saved {
+			t.Fatalf("files %q for saved %q: got %+v", p.opposite, p.saved, filesOut)
+		}
+	}
 }

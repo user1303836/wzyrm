@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/user1303836/wzyrm/internal/model"
+	"golang.org/x/text/unicode/norm"
 )
 
 func recallPost(t *testing.T, d *DB, input CreateItemInput) *model.Item {
@@ -376,6 +377,264 @@ func TestSearchRecallMigrationPreservesOlderAttachments(t *testing.T) {
 			t.Fatalf("legacy search: %+v %v", hits, err)
 		}
 		d.Close()
+	}
+}
+
+func TestSearchUnicodeNormalizationNFCAndNFD(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+
+	cases := []struct {
+		label string
+		stem  string
+		file  string
+	}{
+		{"Japanese", "がくせい", "がくせい-5.txt"},
+		{"Korean", "바람", "바람.txt"},
+		{"Greek", "κόσμος", "κόσμος.txt"},
+		{"Cyrillic-Yo", "Йога", "Йога.txt"},
+		{"Cyrillic-Yi", "Їжа", "Їжа.txt"},
+		{"Latin-French", "Café", "Café.txt"},
+		{"Latin-Vietnamese", "biển", "biển.txt"},
+		{"Latin-Nordic", "Ångström", "Ångström.txt"},
+		{"Latin-Spanish", "mañana", "mañana.txt"},
+		{"Latin-Cedilla", "Français", "Français.txt"},
+	}
+
+	for _, tc := range cases {
+		nfcName := norm.NFC.String(tc.file)
+		nfdName := norm.NFD.String(tc.file)
+		if nfcName == nfdName {
+			t.Fatalf("%s fixture %q must differ between NFC and NFD", tc.label, tc.file)
+		}
+		nfcStem := norm.NFC.String(tc.stem)
+		nfdStem := norm.NFD.String(tc.stem)
+
+		for _, dir := range []struct {
+			name, savedFile, queryFull, queryStem string
+			wantNFC                               bool
+		}{
+			{"NFC_saved_NFD_query", nfcName, nfdName, nfdStem, true},
+			{"NFD_saved_NFC_query", nfdName, nfcName, nfcStem, false},
+		} {
+			t.Run(tc.label+"/"+dir.name, func(t *testing.T) {
+				sub := openTestDB(t)
+				post := recallPost(t, sub, CreateItemInput{
+					Attachments: []CreateAttachmentInput{{Kind: "file", Filename: dir.savedFile}},
+				})
+
+				// Exact original filename bytes/codepoints must be preserved in storage.
+				if got := post.Attachments[0].Filename; got != dir.savedFile {
+					t.Fatalf("saved filename mutated: got %x, want %x", got, dir.savedFile)
+				}
+				if norm.NFC.IsNormalString(post.Attachments[0].Filename) != dir.wantNFC {
+					t.Fatalf("saved filename NFC=%v, want %v", norm.NFC.IsNormalString(post.Attachments[0].Filename), dir.wantNFC)
+				}
+
+				// Full filename, quoted filename, and stem queries in opposite normalization form must all match.
+				for _, q := range []string{dir.queryFull, `"` + dir.queryFull + `"`, dir.queryStem} {
+					hits, err := sub.Search(ctx, ParseSearchQuery(q))
+					if err != nil || len(hits) != 1 || hits[0].ID != post.ID {
+						t.Fatalf("Search(%q) for saved %q: got %d hits (%+v), err=%v", q, dir.savedFile, len(hits), hits, err)
+					}
+					if hits[0].Attachments[0].Filename != dir.savedFile {
+						t.Fatalf("Search(%q) altered returned filename: got %x, want %x", q, hits[0].Attachments[0].Filename, dir.savedFile)
+					}
+					if hits[0].MatchContext == nil || hits[0].MatchContext.AttachmentID != post.Attachments[0].ID {
+						t.Fatalf("Search(%q) missing attachment match context: %+v", q, hits[0].MatchContext)
+					}
+				}
+
+				// Files view (file_index) substring search must also match across NFC/NFD while returning original filename.
+				page, err := sub.ListFiles(ctx, FileQuery{Filename: dir.queryStem, Limit: 10})
+				if err != nil || page.TotalCount != 1 || len(page.Rows) != 1 || page.Rows[0].AttachmentID != post.Attachments[0].ID {
+					t.Fatalf("ListFiles(Filename=%q): got %+v, err=%v", dir.queryStem, page, err)
+				}
+				if page.Items[0].Attachments[0].Filename != dir.savedFile {
+					t.Fatalf("ListFiles altered returned filename: got %x, want %x", page.Items[0].Attachments[0].Filename, dir.savedFile)
+				}
+			})
+		}
+	}
+
+	// Mixed-attachment post: exact canonical match beats distractor without dakuten/diacritic,
+	// and preserves exact original NFD/NFC filenames on sibling attachments.
+	jpPlain := "かくせい-5.txt"
+	jpNFD := norm.NFD.String("がくせい-5.txt")
+	koNFC := norm.NFC.String("바람-5.txt")
+	cyPlain := "Иога.txt"
+	cyNFD := norm.NFD.String("Йога.txt")
+	mixed := recallPost(t, d, CreateItemInput{
+		Body: "Mixed notes with " + norm.NFD.String("κόσμος"),
+		Tags: []string{norm.NFD.String("がくせい")},
+		ArchivedLink: &model.LinkEmbed{
+			URL:   "https://example.invalid/unicode",
+			Title: norm.NFD.String("Їжа Guide"),
+		},
+		SourceDevice: norm.NFD.String("Élodie Studio"),
+		AuthorName:   norm.NFD.String("Йога"),
+		Attachments: []CreateAttachmentInput{
+			{Kind: "file", Filename: jpPlain},
+			{Kind: "file", Filename: jpNFD},
+			{Kind: "file", Filename: koNFC},
+			{Kind: "file", Filename: cyPlain},
+			{Kind: "file", Filename: cyNFD},
+		},
+	})
+
+	for _, tc := range []struct {
+		query  string
+		wantID string
+		wantFn string
+	}{
+		{norm.NFC.String("がくせい-5.txt"), mixed.Attachments[1].ID, jpNFD},
+		{norm.NFC.String("がくせい"), mixed.Attachments[1].ID, jpNFD},
+		{norm.NFD.String("바람-5.txt"), mixed.Attachments[2].ID, koNFC},
+		{norm.NFD.String("바"), mixed.Attachments[2].ID, koNFC},
+		{norm.NFC.String("Йога"), mixed.Attachments[4].ID, cyNFD},
+	} {
+		hits, err := d.Search(ctx, ParseSearchQuery(tc.query))
+		if err != nil || len(hits) != 1 || hits[0].MatchContext == nil {
+			t.Fatalf("mixed Search(%q): %+v, err=%v", tc.query, hits, err)
+		}
+		if hits[0].MatchContext.AttachmentID != tc.wantID {
+			t.Fatalf("mixed Search(%q) attributed to %q, want %q (%+v)", tc.query, hits[0].MatchContext.AttachmentID, tc.wantID, hits[0].MatchContext)
+		}
+		if hits[0].MatchContext.Snippet != tc.wantFn {
+			t.Fatalf("mixed Search(%q) snippet %x, want original %x", tc.query, hits[0].MatchContext.Snippet, tc.wantFn)
+		}
+	}
+
+	// Body, link title, tag filter, device filter, and from filter across NFC/NFD.
+	for _, q := range []string{
+		norm.NFC.String("κόσμος"),
+		norm.NFC.String("Їжа"),
+		"#" + norm.NFC.String("がくせい"),
+		"tag:" + norm.NFC.String("がくせい"),
+		"device:" + norm.NFC.String("Élodie"),
+		"from:" + norm.NFC.String("Йога"),
+	} {
+		hits, err := d.Search(ctx, ParseSearchQuery(q))
+		if err != nil || len(hits) != 1 || hits[0].ID != mixed.ID {
+			t.Fatalf("field Search(%q): got %d hits, err=%v", q, len(hits), err)
+		}
+	}
+}
+
+func TestSearchUnicodeNormalizationMigrationReindexesExistingDB(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "legacy-nfd.db")
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nfdJP := norm.NFD.String("がくせい-5.txt")
+	nfdKO := norm.NFD.String("바람.txt")
+	nfdGR := norm.NFD.String("κόσμος.txt")
+	nfdCY1 := norm.NFD.String("Йога.txt")
+	nfdCY2 := norm.NFD.String("Їжа.wav")
+
+	jpItem := recallPost(t, d, CreateItemInput{
+		Body:        norm.NFD.String("日本語メモ がくせい"),
+		Attachments: []CreateAttachmentInput{{Kind: "file", Filename: nfdJP}},
+	})
+	koItem := recallPost(t, d, CreateItemInput{
+		Attachments: []CreateAttachmentInput{{Kind: "file", Filename: nfdKO}},
+	})
+	grItem := recallPost(t, d, CreateItemInput{
+		Attachments: []CreateAttachmentInput{{Kind: "file", Filename: nfdGR}},
+	})
+	cyItem := recallPost(t, d, CreateItemInput{
+		Attachments: []CreateAttachmentInput{{Kind: "file", Filename: nfdCY1}},
+	})
+	audioItem := recallPost(t, d, CreateItemInput{
+		Attachments: []CreateAttachmentInput{{Kind: "audio", Filename: nfdCY2}},
+	})
+
+	// Simulate a pre-NFC database: raw NFD rows in items_fts and file_index,
+	// a legacy row with NULL optional columns, and no search_nfc_version marker.
+	if _, err := d.sql.ExecContext(ctx, `DELETE FROM items_fts`); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		id, body, fn string
+	}{
+		{jpItem.ID, norm.NFD.String("日本語メモ がくせい"), nfdJP},
+		{koItem.ID, "", nfdKO},
+		{grItem.ID, "", nfdGR},
+		{cyItem.ID, "", nfdCY1},
+		{audioItem.ID, "", nfdCY2},
+	} {
+		if _, err := d.sql.ExecContext(ctx,
+			`INSERT INTO items_fts (item_id, body, filenames, extracted_text, link_text, tags) VALUES (?, ?, ?, '', '', '')`,
+			row.id, row.body, row.fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.sql.ExecContext(ctx, `INSERT INTO items_fts (item_id, body) VALUES ('legacy-null-cols', ?)`, norm.NFD.String("がくせい")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.sql.ExecContext(ctx, `UPDATE file_index SET filename = ? WHERE id = ?`, strings.ToLower(nfdJP), jpItem.Attachments[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.sql.ExecContext(ctx, `UPDATE file_index SET filename = ?, audio_text = ? WHERE id = ?`, strings.ToLower(nfdCY2), strings.ToLower(nfdCY2), audioItem.Attachments[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.sql.ExecContext(ctx, `DELETE FROM meta WHERE key = 'search_nfc_version'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen twice to verify migration runs cleanly and is idempotent on subsequent startups.
+	for run := range 2 {
+		d, err = Open(path)
+		if err != nil {
+			t.Fatalf("reopen run %d: %v", run, err)
+		}
+		if ver, _, err := d.GetMeta(ctx, "search_nfc_version"); err != nil || ver != searchNFCVersion {
+			t.Fatalf("run %d: search_nfc_version = %q, err = %v", run, ver, err)
+		}
+		if ver, _, err := d.GetMeta(ctx, "schema_version"); err != nil || ver != "9" {
+			t.Fatalf("run %d: schema_version = %q, err = %v", run, ver, err)
+		}
+
+		for _, tc := range []struct {
+			query  string
+			wantID string
+			wantFn string
+		}{
+			{norm.NFC.String("がくせい-5.txt"), jpItem.ID, nfdJP},
+			{norm.NFD.String("がくせい-5.txt"), jpItem.ID, nfdJP},
+			{norm.NFC.String("바람.txt"), koItem.ID, nfdKO},
+			{norm.NFC.String("κόσμος.txt"), grItem.ID, nfdGR},
+			{norm.NFC.String("Йога.txt"), cyItem.ID, nfdCY1},
+			{norm.NFC.String("Їжа.wav"), audioItem.ID, nfdCY2},
+		} {
+			hits, err := d.Search(ctx, ParseSearchQuery(tc.query))
+			if err != nil || len(hits) != 1 || hits[0].ID != tc.wantID {
+				t.Fatalf("run %d migrated Search(%q): got %d hits (%+v), err=%v", run, tc.query, len(hits), hits, err)
+			}
+			if hits[0].Attachments[0].Filename != tc.wantFn {
+				t.Fatalf("run %d migrated filename mutated: got %x, want %x", run, hits[0].Attachments[0].Filename, tc.wantFn)
+			}
+		}
+
+		// Files & Audio index queries also work after migration.
+		page, err := d.ListFiles(ctx, FileQuery{Filename: norm.NFC.String("がくせい"), Limit: 10})
+		if err != nil || page.TotalCount != 1 || page.Rows[0].AttachmentID != jpItem.Attachments[0].ID {
+			t.Fatalf("run %d migrated ListFiles(Filename): %+v, err=%v", run, page, err)
+		}
+		audioPage, err := d.ListFiles(ctx, FileQuery{Audio: true, Text: norm.NFC.String("Їжа"), Limit: 10})
+		if err != nil || audioPage.TotalCount != 1 || audioPage.Rows[0].AttachmentID != audioItem.Attachments[0].ID {
+			t.Fatalf("run %d migrated ListFiles(Audio): %+v, err=%v", run, audioPage, err)
+		}
+
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

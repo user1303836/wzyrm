@@ -16,6 +16,7 @@ import (
 
 type searchWord struct {
 	text       string
+	nfc        string
 	start, end int
 }
 
@@ -36,16 +37,18 @@ func nextSearchWord(s string, offset int) (searchWord, bool) {
 	if start < 0 {
 		return searchWord{}, false
 	}
-	word := strings.ToLower(s[start:end])
-	if nonASCII {
-		word = strings.Map(func(r rune) rune {
-			if unicode.IsMark(r) {
-				return -1
-			}
-			return r
-		}, norm.NFD.String(word))
+	if !nonASCII {
+		word := strings.ToLower(s[start:end])
+		return searchWord{text: word, nfc: word, start: start, end: end}, true
 	}
-	return searchWord{word, start, end}, true
+	nfc := strings.ToLower(normalizeSearchText(s[start:end]))
+	word := strings.Map(func(r rune) rune {
+		if unicode.IsMark(r) {
+			return -1
+		}
+		return r
+	}, norm.NFD.String(nfc))
+	return searchWord{text: word, nfc: nfc, start: start, end: end}, true
 }
 
 type searchTerm struct {
@@ -69,28 +72,41 @@ func matchTerms(text string) []searchTerm {
 	return terms
 }
 
-func (t searchTerm) matches(words []searchWord) bool {
+func (t searchTerm) matches(words []searchWord) (matched bool, canonical bool) {
 	if len(words) < len(t.words) {
-		return false
+		return false, false
 	}
+	canonical = true
 	for k, w := range t.words {
 		if k == len(t.words)-1 && !t.exact {
-			return strings.HasPrefix(words[k].text, w.text)
+			if !strings.HasPrefix(words[k].text, w.text) {
+				return false, false
+			}
+			if !strings.HasPrefix(words[k].nfc, w.nfc) {
+				canonical = false
+			}
+			return true, canonical
 		}
 		if words[k].text != w.text {
-			return false
+			return false, false
+		}
+		if words[k].nfc != w.nfc {
+			canonical = false
 		}
 	}
-	return true
+	return true, canonical
 }
 
-type termHit struct{ start, end, term int }
+type termHit struct {
+	start, end, term int
+	canonical        bool
+}
 
 type passage struct {
-	context                       model.MatchContext
-	text                          string
-	hits                          []termHit
-	count, priority, start, width int
+	context                                  model.MatchContext
+	text                                     string
+	hits                                     []termHit
+	count, canonical, priority, start, width int
 }
 
 const (
@@ -111,7 +127,7 @@ const (
 
 // FTS ranks the whole item. Prefer the tightest passage covering the most distinct terms.
 func (best *passage) consider(terms []searchTerm, text, source, label, attachmentID, linkID string, priority int) {
-	if text == "" || (len(terms) == 1 && best.count == 1 && priority <= best.priority) {
+	if text == "" || (len(terms) == 1 && best.count == 1 && (priority < best.priority || (priority == best.priority && best.canonical == 1))) {
 		return
 	}
 	// Keep only the lookahead needed for a phrase, even in a long article.
@@ -124,7 +140,8 @@ func (best *passage) consider(terms []searchTerm, text, source, label, attachmen
 	var hits []termHit
 	chosen := false
 	counts := make([]int, len(terms))
-	first, distinct := 0, 0
+	canonicalCounts := make([]int, len(terms))
+	first, distinct, canonicalDistinct := 0, 0, 0
 	for {
 		for len(words) < size && offset < len(text) {
 			word, ok := nextSearchWord(text, offset)
@@ -139,19 +156,26 @@ func (best *passage) consider(terms []searchTerm, text, source, label, attachmen
 			break
 		}
 		word := words[0]
-		if chosen && len(terms) == 1 && word.start-best.start > 112*utf8.UTFMax {
+		if chosen && len(terms) == 1 && best.canonical == 1 && word.start-best.start > 112*utf8.UTFMax {
 			break
 		}
 		for n, term := range terms {
-			if !term.matches(words) {
+			ok, canonical := term.matches(words)
+			if !ok {
 				continue
 			}
 			end := words[len(term.words)-1].end
-			hits = append(hits, termHit{word.start, end, n})
+			hits = append(hits, termHit{word.start, end, n, canonical})
 			if counts[n] == 0 {
 				distinct++
 			}
 			counts[n]++
+			if canonical {
+				if canonicalCounts[n] == 0 {
+					canonicalDistinct++
+				}
+				canonicalCounts[n]++
+			}
 			for counts[hits[first].term] > 1 || (hits[first].start < word.start &&
 				end-hits[first].start > 112 && utf8.RuneCountInString(text[hits[first].start:end]) > 112) {
 				idx := hits[first].term
@@ -159,14 +183,23 @@ func (best *passage) consider(terms []searchTerm, text, source, label, attachmen
 				if counts[idx] == 0 {
 					distinct--
 				}
+				if hits[first].canonical {
+					canonicalCounts[idx]--
+					if canonicalCounts[idx] == 0 {
+						canonicalDistinct--
+					}
+				}
 				first++
 			}
 			start := hits[first].start
-			if distinct > best.count ||
-				(distinct == best.count && (priority > best.priority || (priority == best.priority && distinct > 1 && end-start < best.width))) {
+			better := distinct > best.count ||
+				(distinct == best.count && (priority > best.priority ||
+					(priority == best.priority && (canonicalDistinct > best.canonical ||
+						(canonicalDistinct == best.canonical && distinct > 1 && end-start < best.width)))))
+			if better {
 				chosen = true
 				*best = passage{context: model.MatchContext{Source: source, Label: label, AttachmentID: attachmentID, LinkID: linkID},
-					text: text, count: distinct, priority: priority, start: start, width: end - start}
+					text: text, count: distinct, canonical: canonicalDistinct, priority: priority, start: start, width: end - start}
 			}
 		}
 		words = words[:copy(words, words[1:])]
@@ -275,7 +308,7 @@ func exactFilenameMatch(filename, rawQuery string) bool {
 	if len(clean) >= 2 && clean[0] == '"' && clean[len(clean)-1] == '"' {
 		clean = strings.TrimSpace(clean[1 : len(clean)-1])
 	}
-	return clean != "" && strings.EqualFold(filename, clean)
+	return clean != "" && strings.EqualFold(normalizeSearchText(filename), normalizeSearchText(clean))
 }
 
 func firstFileTag(postTags []model.Tag, requested []string) string {

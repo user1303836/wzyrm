@@ -20,7 +20,7 @@
   import { detectDefaultDevice, formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import { isCompositionKey, altArrowStep, isEditing, isMacPlatform } from '../lib/hotkeys';
   import { firstRun, firstRunKey } from '../lib/firstRun';
-  import { clipboardSearch, hasNestedQuickFindPanel, itemTitle, matchedLink, matchingAttachments, matchParts, queryOwnsKey, quickFindJump, quickFindPageSize, quickFindResults, resolveQuickFindEvidence, resultSwatches, searchTerms, splitByDevice, usageHistory, type QuickFindTarget } from '../lib/quickFind';
+  import { clipboardSearch, hasNestedQuickFindPanel, highlightTitleParts, itemTitle, matchedLink, matchingAttachments, matchParts, queryOwnsKey, quickFindJump, quickFindPageSize, quickFindResults, resolveQuickFindEvidence, resultSwatches, searchTerms, splitByDevice, usageHistory, type QuickFindTarget } from '../lib/quickFind';
   import { loadUsage, recordUsage, syncUsage, usageChanged } from '../lib/usage';
   import { capitalize, editSearch, normalizePageUrl, orientations, panelFor, parseSearchFilters, toggleFilter, typeLabels, updateSearchText, type FilterPanel } from '../lib/searchFilters';
   import ChannelSymbol from './ChannelSymbol.svelte';
@@ -208,10 +208,7 @@
   const imageFilters = $derived(Boolean(visual || chips.some(c =>
     (c.kind === 'type' && c.value === 'image') || ['color', 'orient', 'is'].includes(c.kind)
   )));
-  const highlight = $derived.by(() => {
-    const terms = searchTerms(term).filter((word) => word.length >= 2).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-    return terms.length ? new RegExp(`(${terms.join('|')})`, 'gi') : null;
-  });
+  const highlightTerms = $derived(searchTerms(term).filter((word) => word.length >= 2));
 
   $effect(() => {
     const changes = channelIndex(channels, previousChannels);
@@ -410,8 +407,8 @@
     if (!term || visual || scope) return [];
     if (query.trim() === '#_') return channels.filter(c => c.slug === '_');
     if (chips.length || term.includes(':')) return [];
-    const value = term.toLowerCase().replace(/^#/, '');
-    return channels.filter((c) => c.slug.includes(value) || c.name.toLowerCase().includes(value)).slice(0, 4);
+    const value = term.normalize('NFC').toLowerCase().replace(/^#/, '');
+    return channels.filter((c) => c.slug.normalize('NFC').includes(value) || c.name.normalize('NFC').toLowerCase().includes(value)).slice(0, 4);
   });
 
   const channelHits = $derived(held
@@ -439,7 +436,8 @@
     } else if (usageSearch) {
       add('Recently used', results);
     } else if (term) {
-      const q = term.toLowerCase();
+      const q = term.normalize('NFC').toLowerCase();
+      const fold = (s?: string) => s ? s.normalize('NFC').toLowerCase() : '';
       const tagNames = chips.filter(chip => chip.kind === 'tag').map(chip => chip.value);
       const instant: Item[] = [];
       if ((loading || searchError) && (!chips.length || (tagNames.length === chips.length && !parsed.text.trim()))) {
@@ -448,10 +446,10 @@
             if (tagNames.length) {
               const tagged = taggedItem(it, tagNames);
               if (tagged) instant.push(tagged);
-            } else if (it.body?.toLowerCase().includes(q) || itemTitle(it).toLowerCase().includes(q) ||
-              it.attachments?.some(a => a.filename.toLowerCase().includes(q) || a.tags?.some(t => t.name.toLowerCase().includes(q))) ||
-              it.links?.some(l => l.title?.toLowerCase().includes(q) || l.domain?.includes(q)) ||
-              it.tags?.some(t => t.name.toLowerCase().includes(q))) {
+            } else if (fold(it.body).includes(q) || fold(itemTitle(it)).includes(q) ||
+              it.attachments?.some(a => fold(a.filename).includes(q) || a.tags?.some(t => fold(t.name).includes(q))) ||
+              it.links?.some(l => fold(l.title).includes(q) || fold(l.domain).includes(q)) ||
+              it.tags?.some(t => fold(t.name).includes(q))) {
               instant.push(it);
             }
             if (instant.length === 12) break sources;
@@ -1433,7 +1431,7 @@
                 {:else}
                   <span class="thumb"><AssetThumbnail {item} attachment={file} size={group.strip || grid ? 44 : 36} fill={grid || group.strip} /></span>
                   {#if !group.strip}
-                    {@const parts = highlight ? title.split(highlight) : [title]}
+                    {@const parts = highlightTerms.length ? highlightTitleParts(title, highlightTerms) : [title]}
                     <span class="result-text">
                       <span class="result-title">{#each parts as part, p}{#if p % 2}<mark class="qf-mark">{part}</mark>{:else}{part}{/if}{/each}</span>
                       <span class="details">

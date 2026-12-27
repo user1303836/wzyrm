@@ -42,8 +42,8 @@ export function legacyLibrary(items: Item[], query: LibraryQuery) {
   const audio = lens === 'audio';
   const after = scope.after ? Date.parse(scope.after) : -Infinity;
   const before = scope.before ? Date.parse(scope.before) : Infinity;
-  const filename = query.filename?.trim().toLowerCase();
-  const words = query.text?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+  const filename = query.filename?.trim().normalize('NFC').toLowerCase();
+  const words = query.text?.normalize('NFC').toLowerCase().split(/\s+/).filter(Boolean) ?? [];
   const channels = new Map<string, number>(), keys = new Map<string, number>(), extensions = new Map<string, number>();
   const matches: Match[] = [];
   let total = 0;
@@ -57,7 +57,7 @@ export function legacyLibrary(items: Item[], query: LibraryQuery) {
       if (scope.kind !== 'all' && !matchesType({ ...item, attachments: [file] }, scope.kind)) continue;
       const extension = fileExtension(file.filename);
       if (!audio) {
-        if (filename && !file.filename.toLowerCase().includes(filename)) continue;
+        if (filename && !file.filename.normalize('NFC').toLowerCase().includes(filename)) continue;
         total++;
         add(extensions, extension);
         if (query.extension == null || query.extension === extension) matches.push({ item, file, extension });
@@ -72,7 +72,7 @@ export function legacyLibrary(items: Item[], query: LibraryQuery) {
         const text = [file.filename, item.body, file.extracted_text, '#' + slug, key, bpm, ...tags,
           ...namedRegions(item, file).map(r => r.name),
           ...Object.values(file.metadata ?? {}).filter(v => typeof v === 'string' || typeof v === 'number')
-        ].join(' ').toLowerCase();
+        ].join(' ').normalize('NFC').toLowerCase();
         if (!words.every(word => text.includes(word))) continue;
       }
       total++;

@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { itemTitle, matchParts, matchingAttachments, queryOwnsKey, quickFindJump, quickFindResults, rememberUse, resultSwatches, searchTerms, splitByDevice, usedTargets, youtubeAt } from '../src/lib/quickFind.ts';
+import { highlightTitleParts, itemTitle, matchParts, matchingAttachments, queryOwnsKey, quickFindJump, quickFindResults, rememberUse, resolveQuickFindEvidence, resultSwatches, searchTerms, splitByDevice, usedTargets, youtubeAt } from '../src/lib/quickFind.ts';
+import { legacyLibrary } from '../src/lib/legacyLibrary.ts';
+import { mergeUsage } from '../src/lib/exploreMemory.ts';
+import { blockMatches } from '../src/lib/arena.ts';
+import { hasTag } from '../src/lib/tags.ts';
 import { altArrowStep } from '../src/lib/hotkeys.ts';
 
 test('Quick Find never changes the preview or removes filters on text navigation commands', () => {
@@ -210,4 +214,93 @@ test('only plain Home and End transfer from the query to the open Actions menu',
       assert.ok(queryOwnsKey({ key, [modifier]: true }, mac, true));
     }
   }
+});
+
+test('Quick Find client matching, title highlighting, and library filters handle NFC and NFD canonically across scripts', () => {
+  const names = [
+    { stem: 'がくせい', filename: 'がくせい-5.txt' },
+    { stem: '바람', filename: '바람.txt' },
+    { stem: 'κόσμος', filename: 'κόσμος.txt' },
+    { stem: 'Йога', filename: 'Йога.txt' },
+    { stem: 'Їжа', filename: 'Їжа.txt' },
+    { stem: 'Café', filename: 'Café.txt' },
+    { stem: 'biển', filename: 'biển.txt' },
+    { stem: 'Ångström', filename: 'Ångström.txt' },
+    { stem: 'mañana', filename: 'mañana.txt' },
+    { stem: 'Français', filename: 'Français.txt' }
+  ];
+
+  for (const { stem, filename } of names) {
+    const nfcName = filename.normalize('NFC');
+    const nfdName = filename.normalize('NFD');
+    const nfcStem = stem.normalize('NFC');
+    const nfdStem = stem.normalize('NFD');
+    assert.notEqual(nfcName, nfdName, `fixture ${filename} must differ between NFC and NFD`);
+
+    for (const [savedName, queryFull, queryStem] of [
+      [nfcName, nfdName, nfdStem],
+      [nfdName, nfcName, nfcStem]
+    ]) {
+      const mixed = {
+        id: 'post-1',
+        created_at: '2026-01-01T00:00:00Z',
+        channel_slug: 'general',
+        body: '',
+        attachments: [
+          { id: 'distractor', kind: 'file', filename: 'notes.txt', created_at: '2026-01-01T00:00:00Z' },
+          { id: 'target', kind: 'file', filename: savedName, created_at: '2026-01-01T00:00:00Z' }
+        ]
+      };
+
+      assert.deepEqual(matchingAttachments(mixed, queryFull).map(f => f.id), ['target'], `${savedName} <- ${queryFull}`);
+      assert.deepEqual(matchingAttachments(mixed, queryStem).map(f => f.id), ['target'], `${savedName} <- ${queryStem}`);
+
+      const evidence = resolveQuickFindEvidence(mixed, queryFull);
+      assert.equal(evidence.attachment?.id, 'target');
+      assert.equal(evidence.attachment?.filename, savedName);
+      assert.equal(evidence.match?.snippet, savedName);
+
+      const parts = highlightTitleParts(savedName, searchTerms(queryStem));
+      assert.equal(parts.join(''), savedName, 'highlighting must preserve exact original codepoints');
+      assert.ok(parts.length >= 3 && parts[1].normalize('NFC').toLowerCase() === nfcStem.toLowerCase(),
+        `expected highlight for ${savedName} with ${queryStem}, got ${JSON.stringify(parts)}`);
+
+      const page = legacyLibrary([mixed], {
+        lens: 'file',
+        scope: { kind: 'all' },
+        filename: queryStem,
+        sort: 'date_desc'
+      })(0, 20);
+      assert.deepEqual(page.rows.map(r => r.attachment_id), ['target']);
+      assert.equal(page.items[0].attachments[1].filename, savedName);
+
+      assert.ok(blockMatches({ ...mixed, attachments: [mixed.attachments[1]] }, 'All', queryStem));
+    }
+  }
+
+  // Japanese dakuten distractor vs canonically matched attachment
+  const kanaPost = {
+    attachments: [
+      { id: 'plain', kind: 'file', filename: 'かくせい-5.txt' },
+      { id: 'voiced', kind: 'file', filename: 'がくせい-5.txt'.normalize('NFD') }
+    ]
+  };
+  assert.deepEqual(matchingAttachments(kanaPost, 'がくせい'.normalize('NFC')).map(f => f.id), ['voiced']);
+
+  // Canonical tag & local usage matching across NFC/NFD
+  const nfdTag = 'がくせい'.normalize('NFD');
+  const nfcTag = 'がくせい'.normalize('NFC');
+  assert.ok(hasTag([{ name: nfdTag }], nfcTag));
+  assert.ok(hasTag([{ name: nfcTag }], nfdTag));
+  const now = Date.parse('2026-01-02T00:00:00Z');
+  const usageItem = {
+    id: 'u1',
+    created_at: '2026-01-01T00:00:00Z',
+    body: '',
+    tags: [{ name: nfdTag }],
+    attachments: [{ id: 'a1', kind: 'file', filename: 'がくせい-5.txt'.normalize('NFD') }]
+  };
+  const merged = mergeUsage([], [{ id: 'u1', attachmentId: 'a1', lastUsed: { action: 'copy', used_at: '2026-01-02T00:00:00Z', source_device: 'Mac' } }], [usageItem], nfcTag, now);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].attachments[0].filename, 'がくせい-5.txt'.normalize('NFD'));
 });

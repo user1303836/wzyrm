@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/oklog/ulid/v2"
+	"golang.org/x/text/unicode/norm"
 	_ "modernc.org/sqlite"
 
 	"github.com/user1303836/wzyrm/internal/model"
@@ -377,6 +378,9 @@ func (d *DB) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := d.migrateFileIndex(ctx); err != nil {
+		return err
+	}
+	if err := d.migrateSearchNFC(ctx); err != nil {
 		return err
 	}
 	if err := d.normalizeLegacyExpiresAt(ctx); err != nil {
@@ -959,6 +963,9 @@ func (d *DB) replaceLibrary(ctx context.Context, snapPath, safetyPath string, re
 			return "", fmt.Errorf("reindex restored item %s: %w", id, err)
 		}
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO main.meta (key, value) VALUES ('search_nfc_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, searchNFCVersion); err != nil {
+		return "", fmt.Errorf("set restored search_nfc_version: %w", err)
+	}
 
 	var libID string
 	_ = tx.QueryRowContext(ctx, `SELECT value FROM main.meta WHERE key = 'library_id'`).Scan(&libID)
@@ -1258,13 +1265,147 @@ func (d *DB) indexItemTx(ctx context.Context, tx *sql.Tx, itemID string, updateF
 		strings.Join(extracted, " "), strings.Join(linkParts, " "), tagNames, urls...)
 }
 
+const searchNFCVersion = "1"
+
+func normalizeSearchText(s string) string {
+	if s == "" || norm.NFC.IsNormalString(s) {
+		return s
+	}
+	return norm.NFC.String(s)
+}
+
+func (d *DB) migrateSearchNFC(ctx context.Context) error {
+	var version string
+	err := d.sql.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'search_nfc_version'`).Scan(&version)
+	if err == nil && version == searchNFCVersion {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read search_nfc_version: %w", err)
+	}
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	type ftsRow struct {
+		rowID     int64
+		itemID    string
+		body      string
+		filenames string
+		extracted string
+		links     string
+		tags      string
+	}
+	var dirtyFTS []ftsRow
+	rows, err := tx.QueryContext(ctx, `
+		SELECT rowid, COALESCE(item_id, ''), COALESCE(body, ''), COALESCE(filenames, ''),
+		       COALESCE(extracted_text, ''), COALESCE(link_text, ''), COALESCE(tags, '')
+		FROM items_fts
+	`)
+	if err != nil {
+		return fmt.Errorf("scan items_fts for NFC migration: %w", err)
+	}
+	for rows.Next() {
+		var r ftsRow
+		if err := rows.Scan(&r.rowID, &r.itemID, &r.body, &r.filenames, &r.extracted, &r.links, &r.tags); err != nil {
+			rows.Close()
+			return err
+		}
+		if !norm.NFC.IsNormalString(r.body) ||
+			!norm.NFC.IsNormalString(r.filenames) ||
+			!norm.NFC.IsNormalString(r.extracted) ||
+			!norm.NFC.IsNormalString(r.links) ||
+			!norm.NFC.IsNormalString(r.tags) {
+			dirtyFTS = append(dirtyFTS, r)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, r := range dirtyFTS {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE rowid = ? AND item_id = ?`, r.rowID, r.itemID); err != nil {
+			return fmt.Errorf("delete non-NFC fts row %s: %w", r.itemID, err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO items_fts (item_id, body, filenames, extracted_text, link_text, tags) VALUES (?, ?, ?, ?, ?, ?)`,
+			r.itemID,
+			normalizeSearchText(r.body),
+			normalizeSearchText(r.filenames),
+			normalizeSearchText(r.extracted),
+			normalizeSearchText(r.links),
+			normalizeSearchText(r.tags),
+		); err != nil {
+			return fmt.Errorf("reinsert NFC fts row %s: %w", r.itemID, err)
+		}
+	}
+
+	type fileRow struct {
+		id        string
+		extension string
+		filename  string
+		audioText string
+	}
+	var dirtyFiles []fileRow
+	frows, err := tx.QueryContext(ctx, `SELECT id, COALESCE(extension, ''), COALESCE(filename, ''), COALESCE(audio_text, '') FROM file_index`)
+	if err != nil {
+		return fmt.Errorf("scan file_index for NFC migration: %w", err)
+	}
+	for frows.Next() {
+		var r fileRow
+		if err := frows.Scan(&r.id, &r.extension, &r.filename, &r.audioText); err != nil {
+			frows.Close()
+			return err
+		}
+		normExt := strings.ToLower(normalizeSearchText(r.extension))
+		normName := strings.ToLower(normalizeSearchText(r.filename))
+		normAudio := strings.ToLower(normalizeSearchText(r.audioText))
+		if normExt != r.extension || normName != r.filename || normAudio != r.audioText {
+			dirtyFiles = append(dirtyFiles, fileRow{id: r.id, extension: normExt, filename: normName, audioText: normAudio})
+		}
+	}
+	if err := frows.Err(); err != nil {
+		frows.Close()
+		return err
+	}
+	frows.Close()
+
+	for _, r := range dirtyFiles {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE file_index SET extension = ?, filename = ?, audio_text = NULLIF(?, '') WHERE id = ?`,
+			r.extension, r.filename, r.audioText, r.id,
+		); err != nil {
+			return fmt.Errorf("normalize file_index row %s: %w", r.id, err)
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO meta (key, value) VALUES ('search_nfc_version', ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+	`, searchNFCVersion); err != nil {
+		return fmt.Errorf("set search_nfc_version: %w", err)
+	}
+	return tx.Commit()
+}
+
 func (d *DB) writeItemFTSTx(ctx context.Context, tx *sql.Tx, itemID, body, filenames, extracted, links, tags string, urls ...string) error {
 	if err := indexURLs(ctx, tx, itemID, body, urls...); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO items_fts (item_id, body, filenames, extracted_text, link_text, tags) VALUES (?, ?, ?, ?, ?, ?)`,
-		itemID, body, filenames, extracted, links, tags)
+		itemID,
+		normalizeSearchText(body),
+		normalizeSearchText(filenames),
+		normalizeSearchText(extracted),
+		normalizeSearchText(links),
+		normalizeSearchText(tags),
+	)
 	if err != nil {
 		return err
 	}

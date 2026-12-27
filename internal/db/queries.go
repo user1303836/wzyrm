@@ -1702,7 +1702,7 @@ func itemListConditions(f ListItemsFilter) (string, []any) {
 	}
 	if f.Tag != "" {
 		where = append(where, taggedItemFilter)
-		args = append(args, normalizeTag(f.Tag))
+		args = append(args, normalizeSearchText(normalizeTag(f.Tag)))
 	}
 
 	if f.Ext != "" {
@@ -3234,7 +3234,7 @@ func (d *DB) LookupLink(ctx context.Context, raw string, channels []string) ([]L
 		(SELECT json_group_array(t.name ORDER BY t.name) FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id)
 		FROM items_fts f JOIN items i ON i.id=f.item_id JOIN channels c ON c.id=i.channel_id
 		WHERE i.deleted_at IS NULL AND items_fts MATCH ?`
-	args := []any{`{body link_text} : "` + strings.ReplaceAll(host, `"`, `""`) + `"`}
+	args := []any{`{body link_text} : "` + strings.ReplaceAll(normalizeSearchText(host), `"`, `""`) + `"`}
 	if channels != nil {
 		filter, values, err := itemIDFilter(channels)
 		if err != nil {
@@ -3656,11 +3656,14 @@ const tagAssignments = `
 	SELECT a.item_id, at.tag_id, at.source FROM attachment_tags at JOIN attachments a ON a.id = at.attachment_id AND a.deleted_at IS NULL`
 
 const taggedItemFilter = `i.id IN (
-	SELECT item_id FROM (` + tagAssignments + `) WHERE tag_id = (SELECT id FROM tags WHERE name = ?)
+	SELECT item_id FROM (` + tagAssignments + `) WHERE tag_id IN (SELECT id FROM tags WHERE wzyrm_lower(name) = ?)
 )`
 
 func hasTag(tags []model.Tag, name string) bool {
-	return slices.ContainsFunc(tags, func(t model.Tag) bool { return strings.EqualFold(t.Name, name) })
+	normName := normalizeSearchText(name)
+	return slices.ContainsFunc(tags, func(t model.Tag) bool {
+		return strings.EqualFold(normalizeSearchText(t.Name), normName)
+	})
 }
 
 func matchSingleTag(items []model.Item, name string) {

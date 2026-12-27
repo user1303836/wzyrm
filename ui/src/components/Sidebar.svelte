@@ -192,16 +192,33 @@
     prefs = readPrefs(storageKey);
   }
 
+  async function restoreRenameFocus(target: Channel | Category) {
+    await tick();
+    if (renaming) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && !rail?.contains(active)) return;
+    if ('slug' in target) focusChannelById(target.id);
+    else focusCategoryById(target.id);
+  }
+
   function startInlineRename(target: Channel | Category) {
     selectedChannelIds = new Set();
     renaming = target;
     renameDraft = target.name;
   }
 
-  function commitInlineRename() {
+  function cancelInlineRename() {
     const target = renaming;
     renaming = null;
     if (!target) return;
+    void restoreRenameFocus(target);
+  }
+
+  function commitInlineRename(restore = false) {
+    const target = renaming;
+    renaming = null;
+    if (!target) return;
+    if (restore) void restoreRenameFocus(target);
     const next = inlineRename(target, renameDraft);
     if (!next) return;
     if ('slug' in target) void onRenameChannel?.(target, next);
@@ -242,7 +259,7 @@
     : editingView ? 'Edit saved view' : channelForm ? 'New channel' : categoryForm ? 'New category' : null);
 
   function cancelEditor() {
-    if (renaming) renaming = null;
+    if (renaming) cancelInlineRename();
     else if (editingView) editingView = null;
     else if (channelForm) cancelChannel();
     else cancelCategory();
@@ -770,13 +787,29 @@
     if (row) focusNearest(row);
   }
 
-  // Moving between groups recreates the button, including on rollback or remote updates.
+  function focusChannelById(id: string) {
+    const row = rail?.querySelector<HTMLElement>(`button.destination[data-channel-drop-id="${CSS.escape(id)}"]`);
+    if (row) focusNearest(row);
+  }
+
+  function focusCategoryById(id: string) {
+    const row = rail?.querySelector<HTMLElement>(`button[data-category-id="${CSS.escape(id)}"]`);
+    if (row) focusNearest(row);
+  }
+
+  // Moving between groups or renaming recreates/updates the button, including on rollback or remote updates.
   $effect.pre(() => {
     void channels;
+    void categories;
     const active = document.activeElement;
-    const slug = active instanceof HTMLElement && rail?.contains(active) && active.dataset.channelDropSlug;
-    if (slug) void tick().then(() => {
-      if (document.activeElement === document.body) focusChannel(slug);
+    if (!(active instanceof HTMLElement) || !rail?.contains(active)) return;
+    const channelId = active.dataset.channelDropSlug ? active.dataset.channelDropId : undefined;
+    const categoryId = active.dataset.categoryId;
+    if (channelId) void tick().then(() => {
+      if (document.activeElement === document.body) focusChannelById(channelId);
+    });
+    else if (categoryId) void tick().then(() => {
+      if (document.activeElement === document.body) focusCategoryById(categoryId);
     });
   });
 
@@ -945,9 +978,9 @@
 <svelte:window ondragend={endReorder} ondrop={endReorder} />
 
 {#snippet renameField(label: string)}
-  <form class="px-1.5 py-0.5" use:escape={() => renaming = null}
-    onsubmit={(e) => { e.preventDefault(); commitInlineRename(); }}>
-    <input use:autofocus={'select'} bind:value={renameDraft} onblur={compact ? undefined : commitInlineRename} aria-label={label}
+  <form class="px-1.5 py-0.5" use:escape={cancelInlineRename}
+    onsubmit={(e) => { e.preventDefault(); commitInlineRename(true); }}>
+    <input use:autofocus={'select'} bind:value={renameDraft} onblur={compact ? undefined : () => commitInlineRename(false)} aria-label={label}
       class="w-full h-[28px] px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[13px] text-[var(--ink-primary)] outline-none" />
     {#if compact}
       <div class="flex justify-end gap-2 mt-3 text-xs">
@@ -1466,6 +1499,7 @@
             <button
               type="button"
               data-wzyrm-part="category-row"
+              data-category-id={group.cat.id}
               class="category-btn"
               class:menu-target={catMenuTarget}
               class:just-updated={catUpdated}

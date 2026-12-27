@@ -215,7 +215,7 @@ func (d *DB) selectFiles(ctx context.Context, tx *sql.Tx, q FileQuery) (fileSele
 		s.and("f.posted_at <= ?", formatSortableTime(*q.Before))
 	}
 	if q.Filename != "" {
-		s.and("instr(f.filename,?) > 0", strings.ToLower(q.Filename))
+		s.and("instr(f.filename,?) > 0", strings.ToLower(normalizeSearchText(q.Filename)))
 	}
 	switch q.Kind {
 	case "", "all":
@@ -249,13 +249,13 @@ func (d *DB) selectFiles(ctx context.Context, tx *sql.Tx, q FileQuery) (fileSele
 	if q.MaxBPM != nil {
 		s.and(s.bpm+" <= ?", *q.MaxBPM)
 	}
-	for _, word := range strings.Fields(strings.ToLower(q.Text)) {
+	for _, word := range strings.Fields(strings.ToLower(normalizeSearchText(q.Text))) {
 		text := "f.audio_text"
 		if len(q.Estimates) > 0 {
 			text = "CASE WHEN e.id IS NULL THEN f.audio_text ELSE f.audio_text || ' ' || coalesce(" + s.bpm + ",'') || ' ' || lower(coalesce(" + s.key + ",'')) END"
 		}
 		s.and(`(instr(`+text+`,?) > 0 OR f.channel_id IN (
-			SELECT id FROM channels WHERE instr('#'||slug||' '||lower(name),?) > 0))`, word, word)
+			SELECT id FROM channels WHERE instr('#'||slug||' '||wzyrm_lower(name),?) > 0))`, word, word)
 	}
 	return s, nil
 }
@@ -278,7 +278,7 @@ func (s *fileSelection) fileFacets(ctx context.Context, tx *sql.Tx, q FileQuery,
 	}
 	page.TotalCount = page.TotalFiles
 	if q.Extension != nil {
-		ext := normalizeExtension(*q.Extension)
+		ext := strings.ToLower(normalizeSearchText(normalizeExtension(*q.Extension)))
 		s.and("f.extension = ?", ext)
 		page.TotalCount = page.Extensions[ext]
 	}

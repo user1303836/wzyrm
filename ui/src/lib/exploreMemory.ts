@@ -121,7 +121,7 @@ export function mergeUsage(hub: Item[], local: LocalUsage[], cached: Item[], que
     const item = byId.get(id);
     if (!item || !lastUsed || (channels.length && !channels.includes(item.channel_slug ?? ''))) continue;
     const file = item.attachments?.find(a => a.id === attachmentId);
-    if (extensions.length && !extensions.some(ext => file?.filename.toLowerCase().endsWith('.' + ext))) continue;
+    if (extensions.length && !extensions.some(ext => file?.filename.normalize('NFC').toLowerCase().endsWith('.' + ext.normalize('NFC')))) continue;
     if (types.length && !types.some(type => file?.kind === type ||
       (type === 'media' && (file?.kind === 'image' || file?.kind === 'video')) ||
       (type === 'link' && item.links?.length) || (type === 'note' && item.body && !item.attachments?.length) ||
@@ -130,13 +130,14 @@ export function mergeUsage(hub: Item[], local: LocalUsage[], cached: Item[], que
       switch (kind) {
         case 'used': return value === 'true' || now - Date.parse(lastUsed.used_at) <= parseInt(value, 10) * 86400000;
         case 'action': return value === lastUsed.action;
-        case 'tag': return [...item.tags ?? [], ...file?.tags ?? []].some(tag => tag.name === value);
+        case 'tag': return [...item.tags ?? [], ...file?.tags ?? []].some(tag => tag.name.normalize('NFC').toLowerCase() === value.normalize('NFC').toLowerCase());
         case 'pinned': return item.pinned === /^(true|1|yes)$/.test(value);
         case 'type': case 'ext': case 'in': return true;
         default: return false;
       }
     })) continue;
-    if (text && ![item.body, file?.filename, file?.extracted_text].some(s => s?.toLowerCase().includes(text.trim().toLowerCase()))) continue;
+    const needle = text.trim().normalize('NFC').toLowerCase();
+    if (needle && ![item.body, file?.filename, file?.extracted_text].some(s => s?.normalize('NFC').toLowerCase().includes(needle))) continue;
     add(item, { ...lastUsed, attachment_id: attachmentId });
   }
   return [...latest.values()].sort((a, b) => Date.parse(b.last_used!.used_at) - Date.parse(a.last_used!.used_at)).slice(0, usageLimit);

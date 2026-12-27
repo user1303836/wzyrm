@@ -141,18 +141,62 @@ export function rememberUses(libraryId: string | null, targets: UsedTarget[], ac
   return { entries, saved: saveUsageHistory(libraryId, [...entries, ...usageHistory(libraryId)]) };
 }
 
+function foldSearchText(value: string) {
+  return value.normalize('NFC').toLowerCase();
+}
+
 function words(value: string) {
   return value.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
 function freeWords(text: string) {
-  return (text.toLowerCase().match(/"[^"]+"|\S+/g) ?? [])
+  return (foldSearchText(text).match(/"[^"]+"|\S+/g) ?? [])
     .map((term) => term.replace(/^"|"$/g, '').replace(/\*$/, ''))
     .filter(Boolean);
 }
 
 export function searchTerms(query: string) {
   return freeWords(parseSearchFilters(query, undefined, true).text);
+}
+
+const canonicalSegment = /[\u1100-\u1112][\u1161-\u1175][\u11A8-\u11C2]?\p{M}*|\P{M}\p{M}*|\p{M}+/gu;
+
+export function highlightTitleParts(title: string, terms: readonly string[]): string[] {
+  if (!title || !terms.length) return [title];
+  const escaped = terms
+    .map((word) => foldSearchText(word))
+    .filter((word) => word.length >= 2)
+    .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (!escaped.length) return [title];
+  let norm = '';
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (const match of title.matchAll(canonicalSegment)) {
+    const seg = match[0];
+    const start = match.index;
+    const end = start + seg.length;
+    const folded = foldSearchText(seg);
+    norm += folded;
+    for (let i = 0; i < folded.length; i++) {
+      starts.push(start);
+      ends.push(end);
+    }
+  }
+  const re = new RegExp(escaped.join('|'), 'g');
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const match of norm.matchAll(re)) {
+    const m = match[0];
+    if (!m.length) continue;
+    const origStart = starts[match.index];
+    const origEnd = ends[match.index + m.length - 1];
+    if (origStart == null || origEnd == null || origStart < cursor || origEnd <= origStart) continue;
+    parts.push(title.slice(cursor, origStart), title.slice(origStart, origEnd));
+    cursor = origEnd;
+  }
+  if (!parts.length) return [title];
+  parts.push(title.slice(cursor));
+  return parts;
 }
 
 export interface QuickFindTarget {
@@ -252,17 +296,17 @@ export function matchingAttachments(item: Item, query: string): Attachment[] {
   }
   if (url && !kinds.length && !extensions.length && !item.matched_attachment_ids?.length) return [];
   const hasFileFilters = Boolean(kinds.some(kind => !['link', 'note', 'tab_dump'].includes(kind)) || extensions.length || item.matched_attachment_ids?.length);
-  const filename = text.trim().replace(/^"|"$/g, '').toLowerCase();
+  const filename = foldSearchText(text.trim().replace(/^"|"$/g, ''));
   if (!hasFileFilters && !tags.length && !item.similarity?.attachment_id) {
     if (isAggregatePostMatch(item.match_context)) return [];
     if (item.match_context?.link_id && !item.match_context.attachment_id && ['article', 'title', 'link'].includes(item.match_context.source)) {
-      const exact = filename ? attachments.filter(file => file.filename.toLowerCase() === filename) : [];
+      const exact = filename ? attachments.filter(file => foldSearchText(file.filename) === filename) : [];
       if (!exact.length) return [];
     }
   }
   const matchesKind = (file: Attachment) => kinds.includes(file.kind) ||
     (kinds.includes('media') && ['image', 'video'].includes(file.kind));
-  const matchesExtension = (file: Attachment) => extensions.some(ext => file.filename.toLowerCase().endsWith(`.${ext}`));
+  const matchesExtension = (file: Attachment) => extensions.some(ext => foldSearchText(file.filename).endsWith(`.${foldSearchText(ext)}`));
   if (tags.length && !item.matched_attachment_ids?.length && (item.tags || attachments.some(a => a.tags))) {
     const match = taggedItem(item, tags);
     if (!match) return [];
@@ -275,7 +319,7 @@ export function matchingAttachments(item: Item, query: string): Attachment[] {
   if (extensions.length) attachments = attachments.filter(matchesExtension);
   if (attachments.length <= 1) return attachments;
   if (filename && !item.similarity) {
-    const exact = attachments.filter(file => file.filename.toLowerCase() === filename);
+    const exact = attachments.filter(file => foldSearchText(file.filename) === filename);
     if (exact.length) return exact;
   }
   const direct = item.similarity?.attachment_id ?? item.match_context?.attachment_id;
@@ -287,8 +331,8 @@ export function matchingAttachments(item: Item, query: string): Attachment[] {
   const best: Attachment[] = [];
   let high = -1;
   for (const attachment of attachments) {
-    const name = attachment.filename.toLowerCase();
-    const extracted = terms.length ? attachment.extracted_text?.toLowerCase() : '';
+    const name = foldSearchText(attachment.filename);
+    const extracted = terms.length && attachment.extracted_text ? foldSearchText(attachment.extracted_text) : '';
     const plain = words(name);
     let score = 0;
     if (matchesExtension(attachment)) score += 100;
@@ -299,7 +343,7 @@ export function matchingAttachments(item: Item, query: string): Attachment[] {
       else if (name.includes(term)) score += 10;
       else if (normalized[i] && plain.includes(normalized[i])) score += 9;
       else if (extracted?.includes(term)) score += 5;
-      else if (attachment.tags?.some(tag => tag.name.toLowerCase().includes(term))) score += 4;
+      else if (attachment.tags?.some(tag => foldSearchText(tag.name).includes(term))) score += 4;
     }
     if (score > high) {
       high = score;
@@ -327,7 +371,7 @@ export function resolveQuickFindEvidence(
     ? candidates.find(file => file.id === explicitAttachmentId) ?? item.attachments?.find(file => file.id === explicitAttachmentId)
     : aggregate ? undefined : candidates[0];
 
-  const cleanFilename = text.trim().replace(/^"|"$/g, '').toLowerCase();
+  const cleanFilename = foldSearchText(text.trim().replace(/^"|"$/g, ''));
   let match: BoundMatchContext | undefined;
 
   if (attachment) {
@@ -337,7 +381,7 @@ export function resolveQuickFindEvidence(
         field: rawMatch.source,
         version: evidenceFieldVersion(item, rawMatch, attachment)
       };
-    } else if (cleanFilename && attachment.filename.toLowerCase() === cleanFilename) {
+    } else if (cleanFilename && foldSearchText(attachment.filename) === cleanFilename) {
       const synthesized: MatchContext = {
         source: 'filename',
         label: 'Filename',

@@ -16,13 +16,13 @@ import (
 )
 
 func init() {
-	// SQLite's built-in lower and LIKE only fold ASCII.
+	// SQLite's built-in lower and LIKE only fold ASCII and do not normalize Unicode.
 	sqlite.MustRegisterDeterministicScalarFunction("wzyrm_lower", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 		text, ok := args[0].(string)
 		if !ok {
 			return nil, nil
 		}
-		return strings.ToLower(text), nil
+		return strings.ToLower(normalizeSearchText(text)), nil
 	})
 }
 
@@ -341,25 +341,27 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 
 	if len(q.Tags) > 0 {
 		where = append(where, taggedItemFilter)
-		args = append(args, q.Tags[0])
+		args = append(args, strings.ToLower(normalizeSearchText(q.Tags[0])))
 	}
 	if fileSearch {
 		// Every tag must hold on this same file before ranking and pagination.
 		for _, tag := range q.Tags {
-			where = append(where, `(SELECT id FROM tags WHERE name = ?) IN (
-				SELECT tag_id FROM item_tags WHERE item_id = i.id
-				UNION ALL
-				SELECT tag_id FROM attachment_tags WHERE attachment_id = a.id
+			where = append(where, `EXISTS (
+				SELECT 1 FROM tags t WHERE wzyrm_lower(t.name) = ? AND t.id IN (
+					SELECT tag_id FROM item_tags WHERE item_id = i.id
+					UNION ALL
+					SELECT tag_id FROM attachment_tags WHERE attachment_id = a.id
+				)
 			)`)
-			args = append(args, tag)
+			args = append(args, strings.ToLower(normalizeSearchText(tag)))
 		}
 	}
 
 	if len(q.Domains) > 0 {
 		var dConds []string
 		for _, dom := range q.Domains {
-			dConds = append(dConds, "l.domain LIKE ?")
-			args = append(args, "%"+dom+"%")
+			dConds = append(dConds, `wzyrm_lower(l.domain) LIKE ? ESCAPE '\'`)
+			args = append(args, "%"+escapeLike(strings.ToLower(normalizeSearchText(dom)))+"%")
 		}
 		where = append(where, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id AND (`+strings.Join(dConds, " OR ")+`))`)
 	}
@@ -369,9 +371,10 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 	}
 
 	if q.Device != "" {
+		device := strings.ToLower(normalizeSearchText(q.Device))
 		condition := `wzyrm_lower(i.source_device) LIKE ? ESCAPE '\'`
-		args = append(args, "%"+escapeLike(q.Device)+"%")
-		if q.Device == "phone" {
+		args = append(args, "%"+escapeLike(device)+"%")
+		if device == "phone" {
 			condition += ` OR i.source_device LIKE '%android%' OR i.source_device LIKE '%pixel%'
 				OR i.source_device LIKE '%galaxy%' OR i.source_device GLOB '[sS][0-9][0-9]*'
 				OR i.actor_id IN (SELECT 'device:' || id FROM devices WHERE kind IN ('android','ios'))`
@@ -380,8 +383,9 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 	}
 
 	if q.From != "" {
+		from := strings.ToLower(normalizeSearchText(q.From))
 		where = append(where, `(wzyrm_lower(i.source_device) = ? OR wzyrm_lower(i.author_name) = ? OR LOWER(i.author_kind) = ?)`)
-		args = append(args, q.From, q.From, q.From)
+		args = append(args, from, from, from)
 	}
 
 	if q.PinnedOnly != nil {
@@ -630,8 +634,8 @@ func extensionFilter(extensions []string, args *[]any) string {
 func extensionCondition(extensions []string, args *[]any) string {
 	conditions := make([]string, len(extensions))
 	for i, ext := range extensions {
-		conditions[i] = `LOWER(a.filename) LIKE ? ESCAPE '\'`
-		*args = append(*args, "%."+escapeLike(ext))
+		conditions[i] = `wzyrm_lower(a.filename) LIKE ? ESCAPE '\'`
+		*args = append(*args, "%."+escapeLike(strings.ToLower(normalizeSearchText(ext))))
 	}
 	return `(` + strings.Join(conditions, " OR ") + `)`
 }
@@ -730,7 +734,7 @@ func ParseDateRange(val string) (start, end time.Time, ok bool) {
 
 // buildFTSQuery safely converts user input into an FTS5 prefix-capable query without syntax errors.
 func buildFTSQuery(text string) string {
-	text = strings.ReplaceAll(text, "\x00", " ")
+	text = normalizeSearchText(strings.ReplaceAll(text, "\x00", " "))
 	tokens := tokenizeSearch(text)
 	var parts []string
 	for _, tok := range tokens {

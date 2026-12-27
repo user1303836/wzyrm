@@ -7,8 +7,8 @@ export interface SelectionTagEditor {
 }
 
 export function hasTag(tags: Tag[] | undefined, name: string) {
-  const key = name.toLowerCase();
-  return tags?.some(tag => tag.name.toLowerCase() === key) ?? false;
+  const key = name.normalize('NFC').toLowerCase();
+  return tags?.some(tag => tag.name.normalize('NFC').toLowerCase() === key) ?? false;
 }
 
 export function fileTags(item: Item, file: Attachment) {
