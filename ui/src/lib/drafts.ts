@@ -6,6 +6,10 @@ import { planPosts, type CapturePost, type SavePosts } from './stagedFiles.ts';
 import type { Channel, QueuedDrop } from './types';
 
 type TransferChanged = (drop: QueuedDrop, keptMemo: boolean) => void;
+interface DraftObserver {
+  changed: (draft: Draft) => void;
+  recovering: (draft: Draft) => boolean;
+}
 
 export const draftLimit = 32;
 export const draftTextLimit = 64 * 1024;
@@ -41,12 +45,15 @@ function limitDraftText(body: string) {
 }
 
 type DraftWarning = 'conflict' | 'storage' | 'limit';
+type PreviousDraft = { key: string; stored: string };
 
-function write(library: string, key: string, body: string, expected: string): DraftWarning | null {
+function write(library: string, key: string, body: string, expected: string, previous?: PreviousDraft): DraftWarning | null {
   const rows = read(library);
   const current = rows.get(key) ?? '';
-  if (current === body) return null;
-  if (current !== expected) return 'conflict';
+  if (current !== expected) return !previous && current === body ? null : 'conflict';
+  if (current === body && !previous?.stored) return null;
+  // Moving a draft must not briefly use two slots and evict unrelated work.
+  if (previous && rows.get(previous.key) === previous.stored) rows.delete(previous.key);
   rows.delete(key);
   const next = body ? [[key, body]] : [];
   let remaining = libraryTextLimit - (next[0]?.[1].length ?? 0);
@@ -111,19 +118,23 @@ export class Draft {
   private flushKeptMemo = false;
   private changed = false;
   private onTransfer?: TransferChanged;
+  private observer?: DraftObserver;
+  private untouched = true;
   private queuedPost?: CapturePost;
   private rejected?: CapturePost;
   private rejectedDrop?: QueuedDrop;
   private timer?: ReturnType<typeof setTimeout>;
   private stored: string;
+  private previous?: PreviousDraft;
   private subscribers = 0;
   private library: string | null;
   private key: string;
 
-  constructor(library: string | null, key: string, onTransfer?: TransferChanged) {
+  constructor(library: string | null, key: string, onTransfer?: TransferChanged, observer?: DraftObserver) {
     this.library = library;
     this.key = key;
     this.onTransfer = onTransfer;
+    this.observer = observer;
     this.stored = library ? read(library).get(key) ?? '' : '';
     this.state = writable(empty(this.stored));
   }
@@ -139,6 +150,10 @@ export class Draft {
   }
 
   get value() { return get(this.state); }
+  get libraryId() { return this.library; }
+  get draftKey() { return this.key; }
+  get transferId() { return this.editing?.id ?? this.rejectedDrop?.id; }
+  get editingChannel() { return this.editing?.channelId; }
   get hasContent() {
     const { body, files } = this.value;
     return !!body || !!files.length;
@@ -150,8 +165,10 @@ export class Draft {
   }
 
   recover(drop: QueuedDrop) {
+    this.untouched = false;
     this.editing = drop;
     this.state.set({ body: drop.body, files: transferFiles(drop), split: !!drop.split });
+    this.observer?.changed(this);
     this.flush();
   }
 
@@ -170,18 +187,18 @@ export class Draft {
     return this.flush(true);
   }
 
-  discard(id: string) {
+  discard(id?: string) {
     if (this.editing?.id !== id) return;
     this.editing = undefined;
     this.editingAllowedChannels.clear();
     this.absorbedEditingIds = [];
     this.changed = false;
-    this.state.set(empty());
+    this.set(empty());
     this.flush();
   }
 
   get canEvict() {
-    if (this.subscribers || this.pending.length || this.editing) return false;
+    if (this.subscribers || this.pending.length || this.editing || this.observer?.recovering(this)) return false;
     const { body, files } = this.value;
     return !files.length && (!body || body === this.stored) && !get(this.warning);
   }
@@ -190,7 +207,7 @@ export class Draft {
   identify(library: string, key: string) {
     const previous = this.key;
     const saved = this.stored;
-    const draft = this.pending.length || this.editing ? this : new Draft(library, key, this.onTransfer);
+    const draft = this.pending.length || this.editing ? this : new Draft(library, key, this.onTransfer, this.observer);
     if (draft === this) {
       this.library = library;
       this.key = key;
@@ -206,7 +223,16 @@ export class Draft {
     return draft;
   }
 
+  detach(key: string, stored = '') {
+    if (this.stored) this.previous = { key: this.key, stored: this.stored };
+    this.key = key;
+    this.stored = stored;
+    if (this.editing) this.changed = true;
+    void this.flush();
+  }
+
   set(value: DraftValue) {
+    this.untouched = false;
     if (this.rejected && ((!value.body.trim() && !value.files.length) ||
         this.rejected.files.length !== value.files.length ||
         this.rejected.files.some((file, i) => value.files[i] !== file))) this.rejected = undefined;
@@ -215,6 +241,7 @@ export class Draft {
     this.changed = !!this.editing;
     if (value.files.length < 2) value.split = false;
     this.state.set(value);
+    this.observer?.changed(this);
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.flush(), 200);
   }
@@ -236,7 +263,8 @@ export class Draft {
   }
 
   get unsafeToClose() {
-    return !!(get(this.warning) && this.value.body) ||
+    return !!(this.observer?.recovering(this) && this.value.files.length && !this.editing && !this.rejectedDrop) ||
+      !!(get(this.warning) && this.value.body) ||
       !!(this.rejected && this.rejectedDrop && this.value.body.trim() !== this.rejectedDrop.body);
   }
 
@@ -261,6 +289,13 @@ export class Draft {
   storageChanged(key: string | null, rows: Map<string, string>) {
     if (!this.library || (key && key !== storageKey(this.library))) return;
     const current = rows.get(this.key) ?? '';
+    // Another window owns a recovery preview until we edit or submit it here.
+    if (this.untouched && this.observer?.recovering(this) && current !== this.stored) {
+      this.stored = current;
+      this.state.set(empty(current));
+      this.observer.changed(this);
+      return;
+    }
     const body = this.persistedBody();
     const text = limitDraftText(body);
     if (body && current !== this.stored && current !== text) {
@@ -275,12 +310,13 @@ export class Draft {
     if (!this.library) return;
     const body = this.persistedBody();
     const text = limitDraftText(body);
-    if (text !== this.stored || get(this.warning) === 'conflict') {
-      const issue = write(this.library, this.key, text, this.stored);
+    if (this.previous || text !== this.stored || get(this.warning) === 'conflict') {
+      const issue = write(this.library, this.key, text, this.stored, this.previous);
       if (issue) {
         this.warning.set(body ? issue : null);
         return;
       }
+      this.previous = undefined;
       this.stored = text;
     }
     this.warning.set(text === body ? null : 'limit');
@@ -353,10 +389,25 @@ export class Draft {
   }
 
   // A destination with its own unsent work must never have it silently included in this save.
-  redirect(target: Draft): Draft {
-    if (target === this || target.library !== this.library || this.editing || target.editing) return this;
+  redirect(target: Draft, channel?: Channel): Draft {
+    if (target === this || target.library !== this.library || target.editing || (this.editing && !channel)) return this;
     if (!this.hasContent) return target;
     if (target.hasContent || target.pending.length || this.pending.length) return this;
+    if (this.library && !this.editing && !this.rejectedDrop) {
+      const body = limitDraftText(this.value.body);
+      if (write(this.library, target.key, body, target.stored, { key: this.key, stored: this.stored })) return this;
+      this.stored = '';
+      target.stored = body;
+    } else if (this.library && read(this.library).has(target.key)) return this;
+    if (this.editing && channel) {
+      target.editingAllowedChannels = this.editingAllowedChannels;
+      target.editingAllowedChannels.add(this.editing.channelId);
+      target.absorbedEditingIds = this.absorbedEditingIds;
+      target.editing = { ...this.editing, channelId: channel.id, channelSlug: channel.slug, threadId: null, replyTo: undefined };
+      this.editing = undefined;
+      this.editingAllowedChannels = new Set();
+      this.absorbedEditingIds = [];
+    }
     target.set(this.value);
     target.flush();
     this.set(empty());
@@ -421,8 +472,10 @@ export class Draft {
       this.changed = true;
     }
 
+    this.untouched = false;
     this.state.set({ body: mergedBody, files: mergedFiles, split: mergedSplit });
     source.state.set(empty());
+    source.observer?.changed(source);
     source.queuedPost = undefined;
     void source.flush();
     if (!deferFlush) void this.flush();
@@ -446,12 +499,16 @@ export class Draft {
     this.editingAllowedChannels.clear();
     this.changed = false;
     const entry = { value: original, posts, failed: false, staged: false };
+    this.untouched = false;
     this.pending.push(entry);
     this.state.set(empty());
     this.flush();
     let saved = 0;
     try {
-      saved = await save(posts);
+      // Let the sender read its one-time destination before retiring the empty editor.
+      const saving = save(posts);
+      this.observer?.changed(this);
+      saved = await saving;
       return saved === posts.length;
     } finally {
       if (saved === posts.length) {
@@ -480,12 +537,13 @@ export class Draft {
         this.pending = [];
         this.state.set(restored);
       }
+      this.observer?.changed(this);
       this.flush();
     }
   }
 }
 
-export function createDrafts(onTransfer?: TransferChanged) {
+export function createDrafts(onTransfer?: TransferChanged, observer?: DraftObserver) {
   const session = new Map<string, Draft>();
   function open(library: string | null, key: string, provisional?: string) {
     const id = JSON.stringify([library, key]);
@@ -495,13 +553,13 @@ export function createDrafts(onTransfer?: TransferChanged) {
         let previous = JSON.stringify([library, provisional]);
         if (!session.has(previous)) previous = JSON.stringify([null, provisional]);
         draft = session.get(previous);
-        if (!draft && provisional !== key && read(library).has(provisional)) draft = new Draft(library, provisional, onTransfer);
+        if (!draft && provisional !== key && read(library).has(provisional)) draft = new Draft(library, provisional, onTransfer, observer);
         if (draft) {
           session.delete(previous);
           draft = draft.identify(library, key);
         }
       }
-      draft ??= new Draft(library, key, onTransfer);
+      draft ??= new Draft(library, key, onTransfer, observer);
       if (session.size >= draftLimit) {
         for (const [key, cached] of session) {
           if (cached.canEvict) session.delete(key);
@@ -513,6 +571,33 @@ export function createDrafts(onTransfer?: TransferChanged) {
     return draft;
   }
   return Object.assign(open, {
+    *candidates(library: string, includeStored?: (key: string) => boolean) {
+      const stored = includeStored && read(library);
+      for (const draft of [...session.values()]) {
+        if (draft.libraryId !== library) continue;
+        stored?.delete(draft.draftKey);
+        yield draft;
+      }
+      if (stored && includeStored) {
+        for (const key of stored.keys()) if (includeStored(key)) yield open(library, key);
+      }
+    },
+    detach(draft: Draft) {
+      const library = draft.libraryId;
+      if (!library || draft.draftKey.startsWith('orphan:')) return;
+      const previous = JSON.stringify([library, draft.draftKey]);
+      if (session.get(previous) !== draft) return;
+      // Two windows can receive the same deletion. Share its text key unless it already holds different work.
+      let key = 'orphan:' + draft.draftKey;
+      let existing = read(library).get(key);
+      if (session.has(JSON.stringify([library, key])) || (existing && existing !== draft.value.body)) {
+        key += ':' + (crypto.randomUUID?.() ?? Math.random());
+        existing = undefined;
+      }
+      session.delete(previous);
+      session.set(JSON.stringify([library, key]), draft);
+      draft.detach(key, existing);
+    },
     storageChanged(key: string | null) {
       if (key && !key.startsWith(storagePrefix)) return;
       const rows = key ? read(key.slice(storagePrefix.length)) : new Map<string, string>();
@@ -629,9 +714,9 @@ export class TransferDrafts {
     }
   }
 
-  redirect(from: Draft, to: Draft) {
+  redirect(from: Draft, to: Draft, channel?: Channel) {
     const moving = from.hasContent;
-    const draft = from.redirect(to);
+    const draft = from.redirect(to, channel);
     if (moving && draft !== from) {
       for (const held of this.held.values()) {
         if (held.draft === from) held.draft = draft;

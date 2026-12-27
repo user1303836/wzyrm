@@ -70,13 +70,11 @@
     root?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   }
 
-  function toggle() {
-    open = !open;
+  export function show() {
+    open = true;
     query = '';
-    if (open) {
-      updateBounds();
-      void highlight(Math.max(0, channels.findIndex(ch => ch.id === channel?.id)));
-    }
+    updateBounds();
+    void highlight(Math.max(0, channels.findIndex(ch => ch.id === channel?.id)));
   }
 
   function close() {
@@ -98,8 +96,8 @@
   }
 </script>
 
-<div bind:this={root} class="destination">
-  <button type="button" class="pill" bind:this={trigger} onclick={toggle} aria-expanded={open}
+<div bind:this={root} class="destination" class:needed={!channel}>
+  <button type="button" class="pill" bind:this={trigger} onclick={() => open ? close() : show()} aria-expanded={open}
     aria-haspopup="listbox" aria-controls={open ? listId : undefined}
     aria-label={`Destination ${label}`} title={`Change destination (${label})`}>
     <span class="truncate">{label}</span>
@@ -152,6 +150,7 @@
   .pill:hover, .pill[aria-expanded="true"] { color: var(--ink-primary); background: var(--bg-hover); }
   .pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   @media (max-width: 767px), (pointer: coarse) and (width < 64rem) and (height < 32rem) {
+    .destination.needed { max-width: 48%; }
     .pill { height: 32px; margin-block: 6px; }
     .pill::after { content: ''; position: absolute; inset: 0; }
   }

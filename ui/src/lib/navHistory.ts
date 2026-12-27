@@ -44,6 +44,7 @@ export interface TabDumpHistory {
 
 export interface NavSnapshot extends WorkspaceState, TabDumpHistory {
   activeNav: NavTarget;
+  recoveryKey?: string;
   scrollTop: number;
   anchor?: { id: string; offset: number };
   following?: boolean;

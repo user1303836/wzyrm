@@ -170,7 +170,8 @@
   import { applyChannelMove, type ChannelMove } from './lib/channelOrder';
   import { deletedCaptureMessage, failedDrop, saveCaptures, sendDrop, unavailableDestination } from './lib/capture';
   import { itemInViewport, savedMessage, saveFeedback, type SavedLink } from './lib/saveFeedback';
-  import { createDrafts, pendingDefaultDraft, TransferDrafts, type Draft } from './lib/drafts';
+  import { createComposerDrafts } from './lib/composerDrafts';
+  import type { Draft } from './lib/drafts';
   import { rememberChannel, remapRecentChannels } from './lib/destinations';
   import { clipboardFiles, type CapturePost } from './lib/stagedFiles';
   import { localYMDFromISO, resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
@@ -479,13 +480,14 @@
   let saving = $state(0);
   let draggingFiles = $state(false);
   let uploadProgress = $state<UploadProgress | null>(null);
-  const draftFor = createDrafts((drop, keptMemo) => {
+  const composerDrafts = createComposerDrafts((drop, keptMemo) => {
     if (drop.memoryOnly) warnMemoryOnly(drop.memoryOnly);
-    else if (keptMemo) showToast(drop.channelSlug ? `Voice memo kept in your ${channelLabel(drop.channelSlug)} draft.` :
-      'Voice memo kept in Transfers.');
+    else if (keptMemo && !$recoveries.some(row => row.draft.owns(drop.id))) {
+      showToast(drop.channelSlug ? `Voice memo kept in your ${channelLabel(drop.channelSlug)} draft.` : 'Voice memo kept in Transfers.');
+    }
     void refreshOfflineDrops();
   });
-  const transferDrafts = new TransferDrafts();
+  const { draftFor, transferDrafts, pickedCapture, recoveries } = composerDrafts;
 
   let wsConnected = $state(false);
   let isOffline = $state(typeof navigator !== 'undefined' ? !navigator.onLine : false);
@@ -822,30 +824,18 @@
 
   const homeChannel = $derived(activeNav.kind === 'channel' ? activeChannel : permanentDestination(channels));
   const homeChannelId = $derived(homeChannel?.id);
-  const pendingDraft = $derived(activeNav.kind === 'channel' ? `pending:${activeNav.slug}` : pendingDefaultDraft);
-  const defaultCapture = $derived.by(() => {
-    const threadId = activeNav.kind === 'channel' ? activeNav.threadId ?? null : null;
-    const draft = threadId ? draftFor(activeLibraryId, `thread:${threadId}`)
-      : homeChannelId ? draftFor(activeLibraryId, `channel:${homeChannelId}`, pendingDraft)
-      : draftFor(activeLibraryId, pendingDraft, pendingDraft);
-    return { channelId: homeChannelId, threadId, draft };
-  });
-  const replyDraft = $derived.by(() => {
-    if (!activeReplyParent) return null;
-    const provisional = `reply:${activeReplyParent.id}`;
-    return activeReplyThreadId ? draftFor(activeLibraryId, `thread:${activeReplyThreadId}`, provisional)
-      : draftFor(activeLibraryId, provisional);
-  });
-  let pickedCapture = $state.raw<typeof defaultCapture>();
-  const capture = $derived(pickedCapture ?? defaultCapture);
+  const defaultCapture = $derived(composerDrafts.home(activeLibraryId, activeNav, currentChannels.resolve(homeChannelId)));
+  const replyDraft = $derived(composerDrafts.reply(activeLibraryId, activeReplyParent, activeReplyThreadId));
+  const capture = $derived($pickedCapture ?? defaultCapture);
   const destination = $derived(currentChannels.resolve(capture.channelId));
-
-  function pickDestination(channel: Channel) {
-    const target = channel.id === homeChannelId ? defaultCapture : {
-      channelId: channel.id, threadId: null, draft: draftFor(activeLibraryId, `channel:${channel.id}`)
-    };
-    pickedCapture = { ...target, draft: transferDrafts.redirect(capture.draft, target.draft) };
-  }
+  const recovery = $derived({
+    drafts: $recoveries, home: homeChannel ?? undefined, separate: capture.separate, resume: composerDrafts.resume,
+    move: (draft: Draft, channel: Channel) => composerDrafts.pick(channel, { draft, threadId: null }, defaultCapture),
+    discard(draft: Draft) {
+      if (draft.transferId) void editTransfer(draft.transferId, 'discard');
+      else draft.discard();
+    }
+  });
 
   const shelf = $derived(new ShelfStore(activeLibraryId, shelfEvents));
   provideShelfMembership(() => $shelf.entries);
@@ -1318,7 +1308,7 @@
     try {
       const result = await batchItems(conditionalDelete([item]));
       if (revision !== connectionRevision) return;
-      handleItemRemoved(item.id);
+      handleItemsRemoved([item.id]);
       deleted('Deleted post', 'item', item.id, result.deletion_versions?.[item.id]);
     } catch (err) {
       if (revision !== connectionRevision) return;
@@ -1361,7 +1351,7 @@
           const revision = connectionRevision;
           await batchItems(conditionalDelete([item]));
           if (revision !== connectionRevision) return;
-          handleItemRemoved(id);
+          handleItemsRemoved([id]);
           scheduleTrashRefresh();
           void refreshBootstrap();
         }
@@ -1970,7 +1960,7 @@
     try {
       const result = await deleteAttachment(att.id, item.seq);
       if (library !== activeLibraryId) return;
-      if (result.item_deleted) handleItemRemoved(result.item_id);
+      if (result.item_deleted) handleItemsRemoved([result.item_id]);
       else if (result.item) upsertLocalItem(result.item);
       else refreshLive(result.item_id);
       if (result.item_deleted) deleted('Deleted post', 'item', result.item_id, result.deleted_at);
@@ -2280,7 +2270,7 @@
         if (!current()) return;
         await batchItems(removal);
         if (!current()) return;
-        for (const id of ids) handleItemRemoved(id);
+        handleItemsRemoved(ids);
         if (target.kind === 'drawer') refreshLive(target.parentId);
         refreshLive(null);
       }, 'revision:' + ids.join(','));
@@ -2736,22 +2726,18 @@
 
   function replaceChannels(
     next: Channel[],
-    opts?: { invalidSlugs?: Iterable<string>; syncCaches?: boolean }
+    opts?: { invalidSlugs?: Iterable<string>; syncCaches?: boolean; bootstrap?: boolean }
   ) {
     const index = channelIndex(next, channels, channelRedirects);
     const prevNav = activeNav;
     const nav = index.nav(activeNav);
     const missing = nav.kind === 'channel' && !next.some(c => c.slug === nav.slug);
-    if (channels.length && currentChannels.resolve(capture.channelId) && !index.resolve(capture.channelId)) {
-      pickedCapture = capture.draft.hasWork ? capture : undefined;
-      if (pickedCapture) showToast('That channel is unavailable. Choose a channel to save your draft.');
-    } else if (nav.kind !== 'channel' && homeChannelId && homeChannelId !== permanentDestination(next)?.id &&
-        !pickedCapture && capture.draft.hasWork) {
-      pickedCapture = capture;
-    }
+    composerDrafts.replaceChannels({
+      libraryId: activeLibraryId, previous: channels, next, channels: index, nav, current: capture,
+      ready: channelsReady || !!opts?.bootstrap
+    });
     if ((openingDefault || missing) && !homeChannelId && activeLibraryId) {
-      const channel = permanentDestination(next);
-      draftFor(activeLibraryId, channel ? `channel:${channel.id}` : pendingDefaultDraft, pendingDraft);
+      composerDrafts.channelDraft(activeLibraryId, activeNav, permanentDestination(next));
     }
     channels = next;
     activeNav = openingDefault || missing ? defaultNavigation(next) : nav;
@@ -2879,15 +2865,7 @@
     }
 
     if (activeLibraryId) {
-      const movedDrafts = draftFor.mergeChannels(activeLibraryId, index);
-      for (const { from, to } of movedDrafts) {
-        if (from) transferDrafts.remapDraft(from, to);
-      }
-      if (pickedCapture?.channelId && index.remappedIds.has(pickedCapture.channelId)) {
-        const nextId = index.resolveId(pickedCapture.channelId);
-        const nextDraft = pickedCapture.threadId ? pickedCapture.draft : draftFor(activeLibraryId, `channel:${nextId}`);
-        pickedCapture = { ...pickedCapture, channelId: nextId, draft: nextDraft };
-      }
+      composerDrafts.mergeChannels(activeLibraryId, index);
 
       try {
         const favKey = sidebarStorageKey(activeLibraryId);
@@ -3145,7 +3123,7 @@
         renameTarget = null;
         freshDeviceSaves = [];
         latestSeq = 0;
-        pickedCapture = undefined;
+        composerDrafts.reset();
         channels = [];
         channelsReady = false;
         sidebarRef?.closeSymbolMenu();
@@ -3524,7 +3502,7 @@
       channelHub = hub;
       if (initial || !trashRequest) scheduleTrashRefresh();
       if (boot.channel_redirects) channelRedirects = boot.channel_redirects;
-      replaceChannels(boot.channels, { syncCaches: initial });
+      replaceChannels(boot.channels, { syncCaches: initial, bootstrap: true });
       channelsReady = true;
       if (initial && activeLibraryId) void shelf.syncChannels(currentChannels).catch(() => {});
       if (viewRevision === viewsAtStart) replaceSavedViews(boot.saved_views ?? boot.views ?? []);
@@ -4401,7 +4379,7 @@
           return;
         }
         void selectAndFocusComposer({ kind: 'channel', slug: channel.slug, threadId });
-        pickedCapture = { channelId: channel.id, threadId, draft };
+        $pickedCapture = { channelId: channel.id, threadId, draft };
         await tick();
         composerRef?.focus();
         return;
@@ -4430,6 +4408,7 @@
     const edit = $sampleEditor ? sampleEditorRef?.currentEdit() : undefined;
     return {
       activeNav: $state.snapshot(activeNav),
+      recoveryKey: $recoveries.find(row => row.draft === capture.draft)?.draft.draftKey,
       library: libraryView ? audioBrowser?.libraryHistory() ?? browseRef?.libraryHistory?.() : undefined,
       ...currentWorkspace, dateFilter: $state.snapshot(dateFilter),
       scrollTop: viewport ? viewport.scrollTop : navigation.current?.scrollTop ?? 0,
@@ -4538,7 +4517,7 @@
     recallId = undefined;
     if ($sampleEditor) sampleEditor.set(null);
     readerLink = lightboxEntry = null;
-    pickedCapture = undefined;
+    composerDrafts.selectNav(restore?.recoveryKey);
     semanticMode = 'semantic';
     activeNav = nav;
     if (recentView) freshDeviceSaves = [];
@@ -4742,7 +4721,7 @@
   function handleSendDrop(posts: CapturePost[]) {
     const target = capture;
     const channel = destination;
-    if (channel && channelsAreCurrent()) pickedCapture = undefined;
+    if (channel && channelsAreCurrent()) $pickedCapture = undefined;
     return saveToChannel(posts, channel, target.threadId, false, target.draft);
   }
 
@@ -5011,7 +4990,13 @@
     return true;
   }
 
-  function handleItemRemoved(itemId: string) {
+  function handleItemsRemoved(ids: Iterable<string>) {
+    const removed = new Set(ids);
+    composerDrafts.removedItems(removed);
+    for (const id of removed) removeItemFromViews(id);
+  }
+
+  function removeItemFromViews(itemId: string) {
     itemWrites.remove(itemId);
     freshDeviceSaves = freshDeviceSaves.filter(save => save.id !== itemId);
     undo.forget('revision:clip:' + itemId);
@@ -5049,6 +5034,7 @@
 
   function handleContainerRemoved(ev: Pick<WSEvent, 'type' | 'channel_id' | 'thread_id' | 'payload'>) {
     const channel = ev.type === 'channel.deleted';
+    if (!channel && ev.thread_id) composerDrafts.removedThread(ev.thread_id, capture);
     const removed = (row: Pick<Item, 'channel_id' | 'thread_id'>) =>
       channel ? row.channel_id === ev.channel_id : row.thread_id === ev.thread_id;
     const visible = [
@@ -5066,7 +5052,7 @@
     }
     incoming?.removeWhere(removed);
     freshDeviceSaves = freshDeviceSaves.filter(save => !removed(save));
-    for (const id of ids) handleItemRemoved(id);
+    handleItemsRemoved(ids);
     if (!channel && ev.thread_id === activeReplyThreadId) {
       repliesRequestSeq++;
       activeReplyParent = null;
@@ -5335,7 +5321,7 @@
         activeReplyParent, inspectedItem, lightboxEntry?.item, firstDrop,
         ...shelfSources($shelf).map((e) => e.item)
       ];
-      for (const id of collectRolledBackItemIds(batch, candidates)) handleItemRemoved(id);
+      handleItemsRemoved(collectRolledBackItemIds(batch, candidates));
       for (const thread_id of batch.rollback?.removed_thread_ids ?? []) handleContainerRemoved({ type: 'thread.deleted', thread_id });
       for (const channel_id of batch.rollback?.removed_channel_ids ?? []) handleContainerRemoved({ type: 'channel.deleted', channel_id });
       scheduleTrashRefresh();
@@ -5612,7 +5598,7 @@
       recentRevision++;
     }
     if (ev.type === 'item.deleted' && ev.item_id) {
-      handleItemRemoved(ev.item_id);
+      handleItemsRemoved([ev.item_id]);
       scheduleSemanticRefresh();
       refreshLive(null);
       return;
@@ -7586,7 +7572,8 @@
             ? () => shelf.restore().catch((err) => showToast(err.message)) : undefined}
           {channels}
           channel={destination}
-          onPick={pickDestination}
+          {recovery}
+          onPick={channel => composerDrafts.pick(channel, capture, defaultCapture)}
           draft={capture.draft}
           sending={saving > 0}
           progress={uploadProgress}

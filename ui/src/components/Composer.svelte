@@ -16,11 +16,13 @@
   import type { UploadProgress } from '../lib/api';
   import { escape } from '../lib/focus';
   import type { Draft } from '../lib/drafts';
+  import type { DraftRecovery } from '../lib/composerDrafts';
   import type { Channel } from '../lib/types';
   import { clipboardFiles, isStagedImage, nameClipboardImages, type SavePosts } from '../lib/stagedFiles';
   import { fileExtension, formatBytes, formatDuration } from '../lib/format';
   import { shouldIgnoreFileDrop } from '../lib/native';
   import ChannelDestPicker from './ChannelDestPicker.svelte';
+  import DraftRecoveryRow from './DraftRecoveryRow.svelte';
   import StagedAttachments from './StagedAttachments.svelte';
   import Icon from './Icon.svelte';
 
@@ -31,6 +33,7 @@
     focusShortcut,
     channels = [],
     channel,
+    recovery,
     onPick,
     sending = false,
     progress = null,
@@ -45,6 +48,7 @@
     focusShortcut?: string;
     channels?: Channel[];
     channel?: Channel;
+    recovery?: DraftRecovery;
     onPick?: (channel: Channel) => void;
     sending?: boolean;
     progress?: UploadProgress | null;
@@ -69,6 +73,7 @@
   const placeholder = $derived(reply ? 'Write a reply...' : 'Drop anything...');
   const action = $derived(reply ? 'Reply' : 'Save');
   let composerEl: HTMLDivElement | undefined = $state();
+  let recoveryEl: HTMLElement | undefined = $state();
   let progressEl: HTMLDivElement | undefined = $state();
   let stagedEl: HTMLDivElement | undefined = $state();
   let warningEl: HTMLDivElement | undefined = $state();
@@ -81,6 +86,11 @@
   let previewMap = $state<Map<File, PreviewMeta>>(new Map());
   const mobile = new MediaQuery(phoneLayout);
   const hasDraft = $derived(!!body.trim() || stagedFiles.length > 0);
+  const recovering = $derived(recovery?.drafts.find(row => row.draft === draft));
+  const blocked = $derived(!channel && !!recovering);
+  let attempted = $state(false);
+  let picker = $state<ReturnType<typeof ChannelDestPicker>>();
+  $effect(() => { if (!blocked) attempted = false; });
   let choosing = $state(false);
   let recording = $state(false);
   type Recorder = typeof import('./VoiceMemoRecorder.svelte').default;
@@ -171,18 +181,20 @@
   });
 
   let memoDraft: Draft;
+  let memoChannel: string | undefined;
   $effect(() => {
-    if (recording && memoDraft !== draft) recorder?.preserve();
+    if (recording && (memoDraft !== draft || memoChannel !== (channel ?? replyChannel)?.id)) recorder?.preserve();
   });
 
   function startMemo() {
     const origin = draft;
     memoDraft = origin;
     const destination = channel ?? replyChannel;
+    memoChannel = destination?.id;
     activeRecordings.update(count => count + 1);
     return (file?: File, preserve = false) => {
       activeRecordings.update(count => count - 1);
-      if (file && (preserve || origin !== draft || origin.hasContent || !destination)) {
+      if (file && (preserve || origin !== draft || origin.hasContent || !destination || destination.id !== (channel ?? replyChannel)?.id)) {
         void origin.keepMemo(file, destination);
       } else if (file) {
         addFiles([file]);
@@ -391,6 +403,7 @@
     const available = Math.max(0, host.clientHeight - fixedChrome);
     const compact = viewportHeight < 420;
     const outerPad = compact ? 8 : 18;
+    const recoveryChrome = recoveryEl ? recoveryEl.offsetHeight + 4 : 0;
     const progressChrome = progressEl ? progressEl.offsetHeight + 8 : 0;
     const warningChrome = warningEl ? warningEl.offsetHeight : 0;
     const stagedChild = stagedEl?.firstElementChild as HTMLElement | null;
@@ -399,7 +412,7 @@
     const next = composerHeights({
       available,
       viewportHeight,
-      outerChrome: outerPad + 2 + progressChrome + warningChrome,
+      outerChrome: outerPad + 2 + recoveryChrome + progressChrome + warningChrome,
       stagedHeight,
       hasStaged: stagedFiles.length > 0
     });
@@ -416,6 +429,7 @@
 
   $effect(() => {
     const isMobile = mobile.current;
+    void recovery?.drafts.length;
     void stagedFiles.length;
     void progress;
     void $draftWarning;
@@ -474,6 +488,10 @@
 
   async function handleSubmit() {
     textareaEl?.focus();
+    if (blocked) {
+      attempted = true;
+      return;
+    }
     await draft.submit(onSubmit, true);
   }
 
@@ -518,6 +536,18 @@
   ondrop={handleComposerDrop}
   class="bg-[var(--bg-canvas)] px-3 sm:px-5 pb-3 pt-1.5 flex flex-col min-h-0"
 >
+  {#if recovery?.drafts.length}
+    <section bind:this={recoveryEl} class="recovery" aria-label="Unsent drafts">
+      {#each recovering ? [recovering] : recovery.drafts as row (row.draft)}
+        <DraftRecoveryRow {row} {recovery} {channel} active={!!recovering} {attempted}
+          onFocus={async choose => {
+            await tick();
+            if (choose) picker?.show();
+            else focus();
+          }} />
+      {/each}
+    </section>
+  {/if}
   {#if progress}
     {@const percent = progress.total > 0 ? Math.round((progress.loaded / progress.total) * 100) : 0}
     <div bind:this={progressEl} class="mb-2 px-3 py-1.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-between gap-3 text-xs shrink-0">
@@ -706,10 +736,10 @@
         ></textarea>
 
         {#if onPick && !reply}
-          <ChannelDestPicker {channels} {channel} onPick={(ch) => { onPick(ch); void tick().then(focus); }} />
+          <ChannelDestPicker bind:this={picker} {channels} {channel} onPick={(ch) => { onPick(ch); void tick().then(focus); }} />
         {/if}
-        {#if !mobile.current || hasDraft}
-          <button type="button" class="send" disabled={!hasDraft} onclick={handleSubmit} onkeydown={preventRepeatedEnter}
+        {#if !mobile.current || (hasDraft && !blocked)}
+          <button type="button" class="send" disabled={!hasDraft || blocked} onclick={handleSubmit} onkeydown={preventRepeatedEnter}
             data-tip={offline && !reply ? 'Save to Outbox' : action} data-shortcut="Enter" aria-label={action} aria-busy={sending && !hasDraft}>
             {action}
           </button>
@@ -729,6 +759,13 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
+  }
+  .recovery {
+    flex: none;
+    max-height: min(9rem, 25dvh);
+    overflow-y: auto;
+    margin-bottom: 4px;
+    container-type: inline-size;
   }
   .draft-warning {
     display: flex;
