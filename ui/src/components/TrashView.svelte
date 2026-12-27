@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { autofocus, showDialog } from '../lib/focus';
+  import { autofocus, nextFocusAfterRemoval, showDialog } from '../lib/focus';
   import { preventRepeatedEnter } from '../lib/hotkeys';
   import { channelLabel } from '../lib/channels';
   import { preserveSuffix } from '../lib/filename';
@@ -28,8 +28,28 @@
     return entry.body?.trim() || entry.filename || 'Untitled post';
   }
 
+  let dialogEl: HTMLDialogElement;
   let closeButton: HTMLButtonElement;
   let emptyButton = $state<HTMLButtonElement>();
+  let previousEntries: TrashEntry[] = [];
+  let focusedEntryId: string | null = null;
+
+  function focusTrashTarget(before: readonly TrashEntry[], after: readonly TrashEntry[], removedId?: string | null) {
+    if (!dialogEl?.isConnected || busy || confirm) return;
+    const targetId = removedId
+      ? nextFocusAfterRemoval(before, after, removedId, item => item.id, item => !item.parent_deleted)
+      : null;
+    const target = (targetId
+      ? Array.from(dialogEl.querySelectorAll<HTMLButtonElement>('button.restore:not(:disabled)'))
+          .find(button => button.dataset.trashId === targetId)
+      : !removedId && after.length && emptyButton?.isConnected && !emptyButton.disabled
+        ? emptyButton
+        : undefined) ?? closeButton;
+    if (target?.isConnected && !target.disabled) {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }
 
   function cancelConfirmation() {
     if (!confirm || busy) return;
@@ -62,8 +82,22 @@
     }
   });
 
-  async function act(operation: () => Promise<void>) {
+  $effect(() => {
+    const current = entries ?? [];
+    const before = previousEntries;
+    previousEntries = current;
+    if (busy || confirm || !focusedEntryId) return;
+    if (before.some(item => item.id === focusedEntryId) && !current.some(item => item.id === focusedEntryId)) {
+      const removed = focusedEntryId;
+      void tick().then(() => {
+        if (document.activeElement === document.body) focusTrashTarget(before, entries ?? [], removed);
+      });
+    }
+  });
+
+  async function act(operation: () => Promise<void>, entry?: TrashEntry) {
     if (busy) return;
+    const before = entries ?? [];
     busy = true;
     notice = '';
     try {
@@ -74,16 +108,18 @@
       busy = false;
       confirm = null;
     }
+    await tick();
+    focusTrashTarget(before, entries ?? [], entry?.id ?? null);
   }
 </script>
 
-<dialog use:showDialog={() => { if (!busy && !confirm) onClose(); }} data-wzyrm-part="trash" aria-label="Recently Deleted"
+<dialog bind:this={dialogEl} use:showDialog={() => { if (!busy && !confirm) onClose(); }} data-wzyrm-part="trash" aria-label="Recently Deleted"
   oncancel={(event) => {
     if (busy || confirm) { event.preventDefault(); cancelConfirmation(); }
     else onClose();
   }}>
   <div class="contents">
-    <header data-tauri-drag-region>
+    <header data-tauri-drag-region onfocusin={() => { focusedEntryId = null; }}>
       <Icon name="trash" size={16} />
       <h2>Recently Deleted</h2>
       {#if entries?.length}<span class="font-mono-meta">{entries.length}</span>{/if}
@@ -100,7 +136,7 @@
       <ul>
         {#each entries as entry (entry.id)}
           {@const title = label(entry)}
-          <li>
+          <li onfocusin={() => { focusedEntryId = entry.id; }}>
             <Icon name={entry.kind === 'attachment' ? 'file' : 'file-text'} size={16} />
             <div class="detail">
               <strong title={title} use:preserveSuffix={title === entry.filename ? title : ''}>{title}</strong>
@@ -113,20 +149,20 @@
                 <time datetime={entry.deleted_at} title={formatTimeExact(entry.deleted_at)}>{date.format(new Date(entry.deleted_at))}</time>
               </div>
             </div>
-            <button class="restore" disabled={busy || !!confirm || entry.parent_deleted}
-              onclick={() => act(() => onRestore(entry))}>{entry.parent_deleted ? 'Restore post first' : 'Restore'}</button>
+            <button class="restore" data-trash-id={entry.id} disabled={busy || !!confirm || entry.parent_deleted}
+              onclick={() => act(() => onRestore(entry), entry)}>{entry.parent_deleted ? 'Restore post first' : 'Restore'}</button>
             <button class="danger" disabled={busy || !!confirm} title="Delete permanently"
               aria-label="Delete permanently" onclick={e => ask(e.currentTarget, entry)}><Icon name="trash" size={14} /></button>
           </li>
         {/each}
       </ul>
-      <footer>
+      <footer onfocusin={() => { focusedEntryId = null; }}>
         {#if confirm}
           {@const choice = confirm}
           <span>{choice.entry ? `Permanently delete “${label(choice.entry)}”?` : 'Permanently delete everything in Trash?'}</span>
           <button use:autofocus disabled={busy} onclick={cancelConfirmation}>Cancel</button>
           <button class="danger" disabled={busy} onkeydown={preventRepeatedEnter}
-            onclick={() => act(() => onPurge(choice.version, choice.entry))}>Delete permanently</button>
+            onclick={() => act(() => onPurge(choice.version, choice.entry), choice.entry)}>Delete permanently</button>
         {:else}
           <button bind:this={emptyButton} class="danger" disabled={busy} onclick={e => ask(e.currentTarget)}>Empty Trash</button>
         {/if}

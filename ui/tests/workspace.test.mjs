@@ -4,7 +4,8 @@ import {
   allowedViewModes, fileTypeFilters, fileTypeMatches, filterQuery, matchesType,
   readSavedViewMode, renameSavedViewMode, typeFilters, utilityActions, writeSavedViewMode
 } from '../src/lib/workspace.ts';
-import { savedViewState, workspaceState } from '../src/lib/navHistory.ts';
+import { draftSavedView, savedViewQuery, savedViewState, workspaceQuery, workspaceState } from '../src/lib/navHistory.ts';
+import { buildPresetDateFilter, resolveDateFilterParams } from '../src/lib/dateFilter.ts';
 import { HOTKEY_DEFS } from '../src/lib/hotkeys.ts';
 
 test('Files offers disjoint file types and keeps the full post for scoped actions', () => {
@@ -108,4 +109,60 @@ test('semantic view mode is available beside Stream and Grid and persists per ch
   const restored = workspaceState(savedSemantic);
   assert.equal(restored.viewMode, 'semantic');
   assert.equal(savedViewState(restored).view_mode, 'semantic');
+});
+
+test('named threads and From devices never widen into a channel or library saved view query (#15)', () => {
+  const thread = { kind: 'channel', slug: 'general', threadId: 'th-ideas' };
+  const recent = { kind: 'lens', lens: 'recent' };
+  for (const nav of [thread, recent]) {
+    assert.equal(workspaceQuery(nav), '');
+    assert.equal(filterQuery(nav, 'note'), '');
+    assert.equal(filterQuery(nav, 'all', 'after:2026-12-01'), '');
+    assert.equal(savedViewQuery(nav, 'note'), '');
+    assert.equal(draftSavedView(nav, nav === thread ? 'general / Ideas' : 'From devices', 'note', 'Notes', 'Today'), null);
+  }
+  assert.equal(workspaceQuery({ kind: 'tag', tag: 'field notes' }), 'tag:"field notes"');
+  assert.deepEqual(
+    draftSavedView({ kind: 'tag', tag: 'field notes' }, 'field notes', 'note', 'Notes'),
+    { name: 'Tag field notes · Notes', query: 'tag:"field notes"' }
+  );
+});
+
+test('filter-strip saved view drafts keep removable type and date filters only in view_state (#16)', () => {
+  const general = { kind: 'channel', slug: 'general', threadId: null };
+  const day1 = new Date(2026, 3, 10, 12, 0, 0);
+  const day1Today = buildPresetDateFilter('today', day1);
+
+  // Saving #general with Today does not bake fixed UTC bounds into query.
+  const todayDraft = draftSavedView(general, 'general', 'all', undefined, 'Today');
+  assert.deepEqual(todayDraft, { name: 'general · Today', query: 'in:#general' });
+  const todayState = savedViewState({ ...workspaceState(general), dateFilter: day1Today });
+  assert.equal(todayState.date_filter?.preset, 'today');
+  const todayViewNav = { kind: 'view', view: { id: 'v-today', name: todayDraft.name, query: todayDraft.query, view_state: todayState } };
+  const reopenedToday = workspaceState(todayViewNav);
+  assert.deepEqual(reopenedToday.dateFilter, buildPresetDateFilter('today'));
+  assert.equal(filterQuery(todayViewNav, 'all', undefined), 'in:#general');
+  assert.match(filterQuery(todayViewNav, 'all', resolveDateFilterParams(reopenedToday.dateFilter)?.searchExpr), /^in:#general after:\S+ before:\S+$/);
+
+  // Saving #general with Notes does not duplicate type:note in query.
+  const notesDraft = draftSavedView(general, 'general', 'note', 'Notes');
+  assert.deepEqual(notesDraft, { name: 'general · Notes', query: 'in:#general' });
+  const notesState = savedViewState({ ...workspaceState(general), typeFilter: 'note' });
+  assert.equal(notesState.type_filter, 'note');
+  const notesViewNav = { kind: 'view', view: { id: 'v-notes', name: notesDraft.name, query: notesDraft.query, view_state: notesState } };
+  assert.equal(filterQuery(notesViewNav, workspaceState(notesViewNav).typeFilter), 'in:#general type:note');
+  assert.equal(filterQuery(notesViewNav, 'all'), 'in:#general');
+
+  // Genuine user search terms in an existing view stay intact without duplicating removable filters.
+  const searchView = { kind: 'view', view: { id: 'v-search', name: 'Synth', query: 'in:#general synth' } };
+  assert.deepEqual(
+    draftSavedView(searchView, 'Synth', 'note', 'Notes', 'Today'),
+    { name: 'Synth · Notes · Today', query: 'in:#general synth' }
+  );
+
+  // Files lens document/other kinds cannot be represented in view_state.type_filter, so they stay in query.
+  const files = { kind: 'lens', lens: 'file' };
+  assert.equal(savedViewQuery(files, 'document'), 'type:document');
+  assert.equal(savedViewQuery(files, 'other'), 'type:file');
+  assert.equal(savedViewQuery(files, 'image'), 'type:file,document,image,audio,video');
 });

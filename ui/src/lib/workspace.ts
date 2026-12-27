@@ -130,6 +130,7 @@ export function matchesType(item: Item, type: TypeFilter) {
 }
 
 export function filterQuery(nav: NavTarget, type: TypeFilter, date?: string) {
+  if ((nav.kind === 'channel' && nav.threadId) || (nav.kind === 'lens' && nav.lens === 'recent')) return '';
   const terms: string[] = [];
   let kind: string = type;
   if (nav.kind === 'channel') terms.push(`in:#${nav.slug}`);

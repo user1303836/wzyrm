@@ -1,7 +1,7 @@
 import { buildPresetDateFilter, type DateFilterValue } from './dateFilter.ts';
 import { sheetPreferences, sheetStorageKey, type SheetPreferences } from './contactSheet.ts';
 import { filesStorageKey, readFileSort, type FileColumn, type FileSort } from './filesView.ts';
-import { fileLensTypes, readSavedViewMode, viewModeStorageKey, type ViewMode } from './workspace.ts';
+import { fileLensTypes, filterQuery, readSavedViewMode, viewModeStorageKey, type ViewMode } from './workspace.ts';
 import type { LibraryHistory } from './library';
 import type { MediaPiece, Quote } from './pieces';
 import type { GlobalLens, GridDensity, ImageSignature, NavTarget, SavedView, SavedViewState, SearchSort, TypeFilter } from './types';
@@ -171,13 +171,40 @@ export function savedViewState({ viewMode, typeFilter, dateFilter, sort, gridDen
 export function workspaceQuery(nav: NavTarget): string {
   switch (nav.kind) {
     case 'channel': return nav.threadId ? '' : `in:#${nav.slug}`;
-    case 'tag': return `tag:${nav.tag}`;
+    case 'tag': return `tag:${/\s/.test(nav.tag) ? `"${nav.tag}"` : nav.tag}`;
     case 'view': return nav.view.query;
     case 'lens': return {
       everything: '*', recent: '', pinned: 'pinned:true', file: 'type:' + fileLensTypes,
       media: 'type:media', link: 'type:link', audio: 'type:audio'
     }[nav.lens];
   }
+}
+
+export function savedViewQuery(nav: NavTarget, type: TypeFilter = 'all'): string {
+  const base = workspaceQuery(nav);
+  if (!base) return '';
+  // savedViewState collapses document/other to 'all' (hubs only store combined file in type_filter),
+  // so keep those exact file-lens kinds in the query while storing removable type & date filters
+  // once in structured view_state.
+  if (type === 'document' || type === 'other') return filterQuery(nav, type);
+  return base;
+}
+
+export function draftSavedView(
+  nav: NavTarget,
+  title: string,
+  typeFilter: TypeFilter,
+  typeLabel?: string,
+  dateLabel?: string
+): { name: string; query: string } | null {
+  const query = savedViewQuery(nav, typeFilter);
+  if (!query) return null;
+  const name = [
+    nav.kind === 'tag' ? `Tag ${nav.tag}` : title,
+    typeFilter === 'all' ? '' : typeLabel,
+    dateLabel
+  ].filter(Boolean).join(' · ');
+  return { name, query };
 }
 
 export function navHash(nav: NavTarget) {

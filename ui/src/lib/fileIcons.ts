@@ -73,19 +73,19 @@ export function getCachedFileTypeIcon(filenameOrExt: string, localPath?: string 
   return ext ? resolvedCache.get(cacheKey(ext, localPath)) : null;
 }
 
-export async function resolveFileTypeIcon(filenameOrExt: string, localPath?: string | null): Promise<string | null> {
+export function resolveFileTypeIcon(filenameOrExt: string, localPath?: string | null): Promise<string | null> {
   const ext = extractNormalizedExt(filenameOrExt);
-  if (!ext) return null;
+  if (!ext) return Promise.resolve(null);
   const key = cacheKey(ext, localPath);
   const extKey = `ext:${ext}`;
-  if (resolvedCache.has(key)) return resolvedCache.get(key) ?? null;
+  if (resolvedCache.has(key)) return Promise.resolve(resolvedCache.get(key) ?? null);
   const existing = inflight.get(key);
   if (existing) return existing;
 
   const version = generation;
   const hub = getEffectiveHubUrl();
   const current = () => generation === version && hub === getEffectiveHubUrl();
-  const task = (async () => {
+  const request: Promise<string | null> = (async () => {
     if (isTauri()) {
       const url = await getFileTypeIcon({ extension: ext, localPath: localPath ?? null });
       if (!current()) return null;
@@ -115,19 +115,19 @@ export async function resolveFileTypeIcon(filenameOrExt: string, localPath?: str
     let binary = '';
     for (const byte of bytes) binary += String.fromCharCode(byte);
     return pngPrefix + btoa(binary);
-  })();
+  })().then(
+    (result) => {
+      if (!current()) return null;
+      const icon = resolvedCache.get(extKey) ?? result;
+      resolvedCache.set(key, icon);
+      resolvedCache.set(extKey, icon);
+      return icon;
+    },
+    () => null
+  ).finally(() => {
+    if (inflight.get(key) === request) inflight.delete(key);
+  });
 
-  inflight.set(key, task);
-  try {
-    const result = await task;
-    if (!current()) return null;
-    const icon = resolvedCache.get(extKey) ?? result;
-    resolvedCache.set(key, icon);
-    resolvedCache.set(extKey, icon);
-    return icon;
-  } catch {
-    return null;
-  } finally {
-    if (inflight.get(key) === task) inflight.delete(key);
-  }
+  inflight.set(key, request);
+  return request;
 }

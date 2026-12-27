@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { autofocus, escape, focusPanel, restoreFocus, showDialog } from '../src/lib/focus.ts';
+import { autofocus, escape, focusPanel, nextFocusAfterRemoval, restoreFocus, showDialog } from '../src/lib/focus.ts';
 import { defaultHotkeyMap, historyDirection, isEditing, matchesHotkey } from '../src/lib/hotkeys.ts';
 import { blocksWorkspaceInput } from '../src/lib/layerStack.ts';
 
@@ -252,4 +252,47 @@ test('global hotkeys respect editable targets, active editors, composition and l
   assert.equal(matchesHotkey(key, 'Mod+K'), true);
   assert.equal(matchesHotkey({ ...key, isComposing: true }, 'Mod+K'), false);
   assert.equal(matchesHotkey({ ...key, defaultPrevented: true }, 'Mod+K'), false);
+});
+
+test('nextFocusAfterRemoval selects next, previous, unlocked or null targets for Trash focus recovery (#24)', () => {
+  const row = (id, parent_deleted = false) => ({ id, parent_deleted });
+  const idOf = item => item.id;
+  const restorable = item => !item.parent_deleted;
+
+  // Middle row removed -> focuses next row.
+  assert.equal(nextFocusAfterRemoval([row('a'), row('b'), row('c')], [row('a'), row('c')], 'b', idOf, restorable), 'c');
+  // First row removed -> focuses new first row.
+  assert.equal(nextFocusAfterRemoval([row('a'), row('b'), row('c')], [row('b'), row('c')], 'a', idOf, restorable), 'b');
+  // Last row removed -> focuses previous row.
+  assert.equal(nextFocusAfterRemoval([row('a'), row('b'), row('c')], [row('a'), row('b')], 'c', idOf, restorable), 'b');
+  // Final row removed -> null (dialog falls back to Close Recently Deleted).
+  assert.equal(nextFocusAfterRemoval([row('a')], [], 'a', idOf, restorable), null);
+  // Skips disabled (parent_deleted) rows instead of focusing a disabled button.
+  assert.equal(
+    nextFocusAfterRemoval([row('a'), row('b'), row('c', true), row('d')], [row('a'), row('c', true), row('d')], 'b', idOf, restorable),
+    'd'
+  );
+  assert.equal(
+    nextFocusAfterRemoval([row('a'), row('b'), row('c', true)], [row('a'), row('c', true)], 'b', idOf, restorable),
+    'a'
+  );
+  assert.equal(
+    nextFocusAfterRemoval([row('a'), row('b', true)], [row('b', true)], 'a', idOf, restorable),
+    null
+  );
+  // Restoring a parent post that unlocks a child attachment focuses the newly-enabled child row.
+  assert.equal(
+    nextFocusAfterRemoval([row('child', true), row('parent', false)], [row('child', false)], 'parent', idOf, restorable),
+    'child'
+  );
+  // Failed operation where entry remains keeps focus on the same entry.
+  assert.equal(
+    nextFocusAfterRemoval([row('a'), row('b'), row('c')], [row('a'), row('b'), row('c')], 'b', idOf, restorable),
+    'b'
+  );
+  // Concurrent external prepend still lands on the logical next row.
+  assert.equal(
+    nextFocusAfterRemoval([row('a'), row('b'), row('c')], [row('z'), row('a'), row('c')], 'b', idOf, restorable),
+    'c'
+  );
 });

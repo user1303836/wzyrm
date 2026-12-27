@@ -123,3 +123,65 @@ test('creative files have deterministic monochrome symbols, including on a fresh
   assert.equal(fileTypeSymbol('track.als'), null);
   assert.equal(fileTypeSymbol('x.constructor'), null);
 });
+
+test('concurrent lookups sharing a 503 or network abort resolve null with zero unhandled rejections and retry later (#19)', async t => {
+  const rejections = [];
+  const onRejection = (reason) => rejections.push(reason);
+  process.on('unhandledRejection', onRejection);
+  t.after(() => process.off('unhandledRejection', onRejection));
+
+  // Case 1: 6 concurrent .txt lookups share one 503 response, then recover on retry.
+  const pending503 = Promise.withResolvers();
+  let attempt = 0;
+  const state = device(t, null, () => {
+    attempt++;
+    return attempt === 1 ? pending503.promise : new Response(bytes, { headers: { 'Content-Type': 'image/png' } });
+  });
+  delete globalThis.window.__TAURI_INTERNALS__;
+
+  const batch503 = Array.from({ length: 6 }, (_, i) => resolveFileTypeIcon(`doc-${i}.txt`));
+  pending503.resolve(new Response(null, { status: 503 }));
+  assert.deepEqual(await Promise.all(batch503), Array(6).fill(null));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(rejections, []);
+  assert.equal(state.calls.length, 1);
+  assert.equal(getCachedFileTypeIcon('doc-0.txt'), undefined);
+
+  // Subsequent lookup retries and caches the recovered icon.
+  assert.equal(await resolveFileTypeIcon('doc-retry.txt'), icon);
+  assert.equal(state.calls.length, 2);
+  assert.equal(getCachedFileTypeIcon('doc-retry.txt'), icon);
+
+  // Case 2: 6 concurrent .log lookups share one aborted fetch, then recover on retry.
+  const pendingAbort = Promise.withResolvers();
+  let logAttempt = 0;
+  const abortState = device(t, null, () => {
+    logAttempt++;
+    return logAttempt === 1 ? pendingAbort.promise : new Response(bytes, { headers: { 'Content-Type': 'image/png' } });
+  });
+  delete globalThis.window.__TAURI_INTERNALS__;
+
+  const batchAbort = Array.from({ length: 6 }, (_, i) => resolveFileTypeIcon(`run-${i}.log`));
+  pendingAbort.reject(new DOMException('The operation was aborted.', 'AbortError'));
+  assert.deepEqual(await Promise.all(batchAbort), Array(6).fill(null));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(rejections, []);
+  assert.equal(abortState.calls.length, 1);
+  assert.equal(getCachedFileTypeIcon('run-0.log'), undefined);
+  assert.equal(await resolveFileTypeIcon('run-retry.log'), icon);
+  assert.equal(abortState.calls.length, 2);
+
+  // Case 3: concurrent 404 still deduplicates and caches null without retrying.
+  const pending404 = Promise.withResolvers();
+  const missingState = device(t, null, () => pending404.promise);
+  delete globalThis.window.__TAURI_INTERNALS__;
+
+  const batch404 = Array.from({ length: 6 }, (_, i) => resolveFileTypeIcon(`miss-${i}.wzyrm404`));
+  pending404.resolve(new Response(null, { status: 404 }));
+  assert.deepEqual(await Promise.all(batch404), Array(6).fill(null));
+  assert.equal(missingState.calls.length, 1);
+  assert.equal(getCachedFileTypeIcon('miss-0.wzyrm404'), null);
+  assert.equal(await resolveFileTypeIcon('miss-again.wzyrm404'), null);
+  assert.equal(missingState.calls.length, 1);
+  assert.deepEqual(rejections, []);
+});

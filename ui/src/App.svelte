@@ -17,7 +17,7 @@
   import { nameForm, submitName, unchangedForm, savedViewPatch } from './lib/nameForm';
   import { UndoStack, priorLocation, priorRoute, tabRestore, conditionalDelete, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
-    createNavHistory, navFromHash, sameWorkspace, savedViewState, workspaceQuery, workspaceState,
+    createNavHistory, draftSavedView, navFromHash, sameWorkspace, savedViewState, workspaceQuery, workspaceState,
     type NavSnapshot, type QuickFindState, type TabDumpHistory, type WorkspaceState
   } from './lib/navHistory';
   import { sheetStorageKey, type SheetPreferences } from './lib/contactSheet';
@@ -1227,10 +1227,10 @@
 
   async function restoreFromTrash({ kind, id, deleted_at }: Pick<TrashEntry, 'kind' | 'id' | 'deleted_at'>) {
     const revision = connectionRevision;
-    const restored = await restoreDeleted(kind, id, deleted_at).catch(err => {
+    const restored = await restoreDeleted(kind, id, deleted_at).catch(async err => {
       if (revision === connectionRevision && err instanceof HttpError && (err.status === 404 || err.status === 409)) {
         forgetTrashUndo(kind, id);
-        void refreshTrash();
+        await refreshTrash();
         throw new Error('This deletion changed. Check Recently Deleted.');
       }
       throw err;
@@ -2011,14 +2011,7 @@
   }
 
   function draftView() {
-    viewDraft = {
-      name: [
-        activeNav.kind === 'tag' ? `Tag ${activeNav.tag}` : headerTitle,
-        typeFilter === 'all' ? '' : filterChip,
-        resolvedDateFilter?.label
-      ].filter(Boolean).join(' · '),
-      query: filterQuery(activeNav, typeFilter, resolvedDateFilter?.searchExpr) || workspaceQuery(activeNav)
-    };
+    viewDraft = draftSavedView(activeNav, headerTitle, typeFilter, filterChip, resolvedDateFilter?.label);
   }
 
   async function saveFilter(e: SubmitEvent) {
@@ -7052,7 +7045,9 @@
               {/if}
             </div>
             <div class="filter-actions">
-              <button type="button" aria-haspopup="dialog" onclick={draftView}><Icon name="bookmark" size={13} />Save view</button>
+              {#if workspaceQuery(activeNav)}
+                <button type="button" aria-haspopup="dialog" onclick={draftView}><Icon name="bookmark" size={13} />Save view</button>
+              {/if}
               <button type="button" onclick={clearFilters}>Clear</button>
             </div>
           </div>

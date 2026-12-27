@@ -11,6 +11,38 @@ export function focusNearest(row: HTMLElement) {
   row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
+export function nextFocusAfterRemoval<T>(
+  before: readonly T[],
+  after: readonly T[],
+  removedId: string,
+  idOf: (item: T) => string,
+  canFocus: (item: T) => boolean = () => true
+): string | null {
+  if (!after.length) return null;
+  const stillThere = after.find(item => idOf(item) === removedId);
+  if (stillThere && canFocus(stillThere)) return idOf(stillThere);
+  const index = before.findIndex(item => idOf(item) === removedId);
+  const afterById = new Map(after.map(item => [idOf(item), item]));
+  if (index >= 0) {
+    for (let i = index + 1; i < before.length; i++) {
+      const candidate = afterById.get(idOf(before[i]));
+      if (candidate && canFocus(candidate)) return idOf(candidate);
+    }
+    for (let i = index - 1; i >= 0; i--) {
+      const candidate = afterById.get(idOf(before[i]));
+      if (candidate && canFocus(candidate)) return idOf(candidate);
+    }
+  }
+  const clamped = index < 0 ? 0 : Math.min(index, after.length - 1);
+  for (let i = clamped; i < after.length; i++) {
+    if (canFocus(after[i])) return idOf(after[i]);
+  }
+  for (let i = Math.min(clamped - 1, after.length - 1); i >= 0; i--) {
+    if (canFocus(after[i])) return idOf(after[i]);
+  }
+  return null;
+}
+
 export function navigationKey(event: KeyboardEvent) {
   if (!isPlainKey(event) || isEditing(event) || (event.target instanceof Element &&
       event.target.closest('audio, video, [role="slider"], [role="menu"], [role="listbox"]'))) return;

@@ -580,7 +580,7 @@ test('lens preferences and favorites survive a cached startup followed by a fres
   await page.getByRole('menuitemradio', { name: 'Image' }).click();
   await button('Save view').click();
   const dialog = page.getByRole('dialog', { name: 'Save view' });
-  assert.equal(await dialog.getByLabel('Query').inputValue(), 'in:#general type:image');
+  assert.equal(await dialog.getByLabel('Query').inputValue(), 'in:#general');
   await dialog.getByLabel('Name').fill('Image proofs');
   await button('Save', dialog).click();
   await button('Image proofs', side).hover();
