@@ -1,9 +1,19 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { onDestroy, untrack, type Snippet } from 'svelte';
   import { selectAttachmentClick } from '../lib/feed';
   import { channelLabel } from '../lib/channels';
   import { formatTimeExact } from '../lib/format';
   import { autofocus, focusPanel, rovingList } from '../lib/focus';
+  import { preventRepeatedEnter } from '../lib/hotkeys';
+  import {
+    capturePinnedFocus,
+    planLoadMoreFocusTarget,
+    planPinnedFocusRecovery,
+    restoreLoadMoreFocus,
+    restorePinnedFocus,
+    sortPinnedItems,
+    type PinnedFocusPlan
+  } from '../lib/pinnedDrawer';
   import type { Attachment, Channel, Item } from '../lib/types';
   import { fileExtension, formatBytes, formatRelativeDate } from '../lib/format';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -70,14 +80,119 @@
   const inTauri = isTauri();
   const selectionMode = $derived(selectedIds.size > 0);
 
-  const sortedItems = $derived(
-    [...items].sort((a, b) => {
-      const aTime = a.pinned_at || a.updated_at || a.created_at;
-      const bTime = b.pinned_at || b.updated_at || b.created_at;
-      const cmp = bTime.localeCompare(aTime);
-      return cmp !== 0 ? cmp : b.id.localeCompare(a.id);
-    })
-  );
+  const sortedItems = $derived(sortPinnedItems(items));
+
+  let asideEl = $state<HTMLElement>();
+  let closeButtonEl = $state<HTMLButtonElement>();
+  let loadMoreButtonEl = $state<HTMLButtonElement>();
+  let previousItemIds: string[] = [];
+  let lastChannelId: string | null = null;
+  let pendingFocus: PinnedFocusPlan | null = null;
+  let pendingLoadMore: { previousIds: Set<string>; anchorId: string | null; sawLoading: boolean } | null = null;
+  let clearLoadMoreListeners: (() => void) | null = null;
+
+  function cancelPendingLoadMore() {
+    pendingLoadMore = null;
+    clearLoadMoreListeners?.();
+    clearLoadMoreListeners = null;
+  }
+
+  function beginPendingLoadMore(previousIds: Set<string>, anchorId: string | null) {
+    cancelPendingLoadMore();
+    pendingLoadMore = { previousIds, anchorId, sawLoading: false };
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target;
+      if (target !== asideEl && target !== loadMoreButtonEl) {
+        cancelPendingLoadMore();
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Node && loadMoreButtonEl?.contains(target))) {
+        cancelPendingLoadMore();
+      }
+    };
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    clearLoadMoreListeners = () => {
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }
+
+  function handleLoadMore() {
+    if (!onMore || loading) return;
+    if (document.activeElement === loadMoreButtonEl && asideEl) {
+      const previousIds = new Set(sortedItems.map((it) => it.id));
+      const anchorId = sortedItems.at(-1)?.id ?? null;
+      asideEl.focus({ preventScroll: true });
+      beginPendingLoadMore(previousIds, anchorId);
+    }
+    onMore();
+  }
+
+  $effect.pre(() => {
+    const channelId = open && channel ? channel.id : null;
+    if (!channelId) {
+      previousItemIds = [];
+      lastChannelId = null;
+      pendingFocus = null;
+      cancelPendingLoadMore();
+      return;
+    }
+    if (lastChannelId && lastChannelId !== channelId) {
+      cancelPendingLoadMore();
+    }
+    lastChannelId = channelId;
+
+    const nextIds = sortedItems.map((it) => it.id);
+    const drawer = untrack(() => asideEl);
+    if (drawer) {
+      const snapshot = capturePinnedFocus(document.activeElement, drawer);
+      pendingFocus = planPinnedFocusRecovery(previousItemIds, nextIds, snapshot);
+    } else {
+      pendingFocus = null;
+    }
+    previousItemIds = nextIds;
+  });
+
+  $effect(() => {
+    if (!open || !channel) {
+      cancelPendingLoadMore();
+      return;
+    }
+    const currentItems = sortedItems;
+    const isLoading = loading;
+    const hasMore = Boolean(onMore);
+    const drawer = untrack(() => asideEl);
+    const closeBtn = untrack(() => closeButtonEl);
+    const loadMoreBtn = untrack(() => loadMoreButtonEl);
+
+    if (pendingLoadMore) {
+      if (isLoading) {
+        pendingLoadMore.sawLoading = true;
+      } else if (pendingLoadMore.sawLoading || currentItems.some((it) => !pendingLoadMore!.previousIds.has(it.id))) {
+        const pending = pendingLoadMore;
+        cancelPendingLoadMore();
+        const target = planLoadMoreFocusTarget(
+          pending.previousIds,
+          pending.anchorId,
+          currentItems.map((it) => it.id),
+          hasMore
+        );
+        restoreLoadMoreFocus(target, drawer, loadMoreBtn, closeBtn);
+      }
+    }
+
+    const plan = pendingFocus;
+    if (!plan) return;
+    pendingFocus = null;
+    restorePinnedFocus(plan, drawer, closeBtn);
+  });
+
+  onDestroy(() => {
+    cancelPendingLoadMore();
+  });
 
   function dragTargetsFor(att: Attachment): Attachment[] {
     return attachmentDragTargets(att, selectedIds.has(att.id), selectedAttachments);
@@ -93,6 +208,7 @@
 
 {#if open && channel}
   <aside
+    bind:this={asideEl}
     tabindex="-1"
     use:focusPanel={'drawer'}
     use:rovingList={'article'}
@@ -113,6 +229,7 @@
         {/if}
       </div>
       <button
+        bind:this={closeButtonEl}
         type="button"
         onclick={onClose}
         class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
@@ -168,6 +285,7 @@
               <div class="pin-actions flex items-center gap-0.5">
                 <button
                   type="button"
+                  data-pinned-action="jump"
                   onclick={() => onJumpItem(it)}
                   class="px-1.5 py-0.5 rounded-sm text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
                   title="Jump to item in channel"
@@ -176,6 +294,8 @@
                 </button>
                 <button
                   type="button"
+                  data-pinned-action="unpin"
+                  onkeydown={preventRepeatedEnter}
                   onclick={() => onUnpin(it)}
                   class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-soft)] transition cursor-pointer"
                   data-tip
@@ -301,7 +421,14 @@
         {/each}
         {#if error}<p class="text-xs text-[var(--status-danger-ink)]" role="alert">{error}</p>{/if}
         {#if onMore}
-          <button class="header-button w-full justify-center" type="button" disabled={loading} onclick={onMore}>
+          <button
+            bind:this={loadMoreButtonEl}
+            class="header-button w-full justify-center"
+            type="button"
+            disabled={loading}
+            onkeydown={preventRepeatedEnter}
+            onclick={handleLoadMore}
+          >
             {loading ? 'Loading pins…' : 'Load more pins'}
           </button>
         {/if}

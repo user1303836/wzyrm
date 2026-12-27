@@ -10,6 +10,7 @@
   import { installTooltips } from './lib/tooltip';
   import { installEdgeScroll } from './lib/edgeScroll';
   import { captureFeedAnchor, captureHistoryAnchors, createFeedScroll, drawerCursors, fetchAnchoredPage, historyCursor, historyPosition, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor, type FeedAnchor, type HistoryDirection } from './lib/feedScroll';
+  import { applyPinnedItemChange, emptyPinnedDrawerState, mergePinnedPage, recordPendingPinnedChange, removePinnedItem, type PinnedDrawerState, type PinnedMutationResult } from './lib/pinnedDrawer';
   import { browserNoteStorage, createNoteEditor, noteDraftKey } from './lib/noteEditor';
   import { provideMediaTools } from './lib/mediaTools.svelte';
   import { clearFileTypeIconCache } from './lib/fileIcons';
@@ -707,7 +708,7 @@
   let pinPage = $state<PageCursor>({});
   let pinTotal = $state<number | null>(null);
   let pinLoad: AbortController | undefined;
-  let pendingPinnedChanges: Set<string> | undefined;
+  let pendingPinnedChanges: Map<string, Item | null> | undefined;
 
   let activeReplyParent = $state<Item | null>(null);
   let activeReplyThreadId = $state<string | null>(null);
@@ -3150,7 +3151,8 @@
         repliesRequestSeq++;
         pendingFeedChanges = null;
         recentFeeds.clear();
-        items = pinnedItems = threadReplies = [];
+        items = threadReplies = [];
+        setPinnedState(emptyPinnedDrawerState());
         inspectedTarget = activeReplyParent = null;
         activeReplyThreadId = activeTabDumpId = focusedItemId = null;
         pinnedDrawerOpen = false;
@@ -3588,46 +3590,41 @@
     return [...current.filter(row => changed.has(row.id)), ...incoming];
   }
 
+  const pinnedState = (): PinnedDrawerState => ({ items: pinnedItems, page: pinPage, total: pinTotal });
+  function setPinnedState(next: PinnedDrawerState, reload = false) {
+    pinnedItems = next.items; pinPage = next.page; pinTotal = next.total;
+    if (reload && pinnedDrawerOpen && activeChannel) void loadPinnedForActiveChannel({ silent: true });
+  }
+  const applyPinned = (res: PinnedMutationResult) => { if (res.changed) setPinnedState(res.state, res.needsReload); };
+
   async function loadPinnedForActiveChannel(opts?: { silent?: boolean; before?: string }) {
     pinLoad?.abort();
     const cursor = { before: opts?.before };
-    if (!cursor.before && !opts?.silent) {
-      pinPage = {};
-      pinTotal = null;
-    }
+    if (!cursor.before && !opts?.silent) { pinPage = {}; pinTotal = null; }
     const targetId = activeChannel?.id;
     if (!targetId) {
       pinnedRequestSeq += 1;
-      pinnedItems = [];
+      setPinnedState(emptyPinnedDrawerState());
       pinnedError = null;
       loadingPinned = false;
       return;
     }
     const reqSeq = ++pinnedRequestSeq;
-    const changes = pendingPinnedChanges = new Set<string>();
-    if (!opts?.silent) {
-      loadingPinned = true;
-      pinnedError = null;
-    }
+    const changes = pendingPinnedChanges = new Map<string, Item | null>();
+    if (!opts?.silent) { loadingPinned = true; pinnedError = null; }
     try {
       pinLoad = new AbortController();
       const fresh = await fetchItemsPage({ channel: targetId, lens: 'pinned', cursor, sort: 'newest', limit: 100, signal: pinLoad.signal });
       if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id || !pinnedDrawerOpen) return;
-      pinPage = drawerCursors(fresh, cursor, pinPage);
-      pinTotal = fresh.total_count;
-      pinnedItems = mergeDrawerPage(fresh.items, pinnedItems, changes, cursor);
+      setPinnedState(mergePinnedPage(pinnedState(), fresh, cursor, changes, currentChannels.item));
       pinnedError = null;
     } catch (err) {
       if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id || !pinnedDrawerOpen) return;
       if (cursor.before && err instanceof HttpError && err.status === 404) return loadPinnedForActiveChannel();
-      if (!opts?.silent || pinnedItems.length === 0) {
-        pinnedError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
-      }
+      if (!opts?.silent || pinnedItems.length === 0) pinnedError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
     } finally {
       if (pendingPinnedChanges === changes) pendingPinnedChanges = undefined;
-      if (reqSeq === pinnedRequestSeq && targetId === activeChannel?.id) {
-        loadingPinned = false;
-      }
+      if (reqSeq === pinnedRequestSeq && targetId === activeChannel?.id) loadingPinned = false;
     }
   }
 
@@ -3637,12 +3634,9 @@
       await selectNav({ kind: 'lens', lens: pinned ? 'everything' : 'pinned' });
       return;
     }
-    if (pinnedDrawerOpen) {
-      pinnedDrawerOpen = false;
-      return;
-    }
+    if (pinnedDrawerOpen) { pinnedDrawerOpen = false; return; }
     closeDrawers();
-    pinnedItems = [];
+    setPinnedState(emptyPinnedDrawerState());
     pinnedError = null;
     loadingPinned = true;
     pinnedDrawerOpen = true;
@@ -4540,7 +4534,7 @@
     if (nav.kind !== 'channel') {
       pinnedDrawerOpen = false;
     } else if (pinnedDrawerOpen) {
-      pinnedItems = [];
+      setPinnedState(emptyPinnedDrawerState());
       pinnedError = null;
       loadingPinned = true;
     }
@@ -4852,7 +4846,7 @@
   }
 
   function reconcileSource(id: string, source?: Item) {
-    pendingPinnedChanges?.add(id);
+    recordPendingPinnedChange(pendingPinnedChanges, id, source, activeChannel?.id);
     pendingReplyChanges?.add(id);
     reconcileDragFiles(id, source);
     audioEngine.reconcileItem(id, source);
@@ -4959,14 +4953,7 @@
       threadReplies = threadReplies.filter((row) => row.id !== it.id);
     }
 
-    if (pinnedDrawerOpen && activeChannel) {
-      if (it.pinned && it.channel_id === activeChannel.id) {
-        const pidx = pinnedItems.findIndex((x) => x.id === it.id);
-        pinnedItems = pidx >= 0 ? pinnedItems.map((x) => (x.id === it.id ? it : x)) : [it, ...pinnedItems];
-      } else {
-        pinnedItems = pinnedItems.filter((x) => x.id !== it.id);
-      }
-    }
+    if (pinnedDrawerOpen && activeChannel) applyPinned(applyPinnedItemChange(pinnedState(), it, activeChannel.id));
 
     if (readerLink && readerLink.item_id === it.id) {
       const freshLink = it.links?.find((entry) => entry.id === readerLink?.id);
@@ -4996,7 +4983,7 @@
     scheduleFeedCount();
     items = applyFeedChange(items, itemId, null);
     threadReplies = threadReplies.filter((x) => x.id !== itemId);
-    pinnedItems = pinnedItems.filter((x) => x.id !== itemId);
+    applyPinned(removePinnedItem(pinnedState(), itemId));
     delete downloads[itemId];
     if (activeArena?.parent.id === itemId) activeArena = null;
     else arenaViewRef?.refresh();
@@ -5151,11 +5138,14 @@
   async function handleTogglePin(target: Item) {
     const revision = connectionRevision;
     const pinned = !target.pinned;
+    const wasLoadedInPinned = pinnedDrawerOpen && pinnedItems.some((x) => x.id === target.id);
     try {
       const updated = await itemWrites.save(target.id, updateItem(target.id, { pinned }));
       if (!updated || revision !== connectionRevision) return;
       void refreshBootstrap();
-      if (pinnedDrawerOpen) void loadPinnedForActiveChannel({ silent: true });
+      if (pinnedDrawerOpen && activeChannel && !pinned && !wasLoadedInPinned && updated.channel_id === activeChannel.id && pinTotal !== null) {
+        pinTotal = Math.max(pinnedItems.length, pinTotal - 1);
+      }
     } catch {
       if (revision === connectionRevision) {
         offerFilingRetry(pinned ? 'Could not pin post' : 'Could not unpin post', () => void handleTogglePin(target));
