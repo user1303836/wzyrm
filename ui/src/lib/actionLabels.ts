@@ -1,5 +1,26 @@
 import type { Attachment } from './types';
 
+export function canCopyBrowserImage(): boolean {
+  return typeof ClipboardItem !== 'undefined' && typeof navigator !== 'undefined' && Boolean(navigator.clipboard?.write);
+}
+
+export function selectionCopyLabel(
+  files: readonly Pick<Attachment, 'kind'>[],
+  desktop: boolean,
+  browserImageCopy = canCopyBrowserImage()
+): { label: string; buttonText: string } {
+  if (desktop) return { label: 'Copy selected files', buttonText: 'Copy' };
+  if (files.length === 1 && files[0].kind === 'image' && browserImageCopy) {
+    return { label: 'Copy image', buttonText: 'Copy image' };
+  }
+  const label = files.length > 1 ? 'Copy links' : 'Copy link';
+  return { label, buttonText: label };
+}
+
+export function copyResultToast(result: string): string | null {
+  return result === 'File link copied' || result === 'File links copied' ? result : null;
+}
+
 export function fileActionLabels(kind: Attachment['kind'], desktop: boolean) {
   return {
     copy: kind === 'image' ? 'Copy this image' : desktop ? 'Copy this file' : 'Copy link to this file',

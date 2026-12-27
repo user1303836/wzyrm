@@ -564,4 +564,9 @@
     .disclosure { width: 44px; height: 44px; }
     th.name button { padding-left: 46px; }
   }
+  @media (hover: none) and (height <= 420px), (pointer: coarse) and (height <= 420px) {
+    .filtered { --filters: 48px; }
+    .tools, thead { position: static; }
+    .file { scroll-margin-block-start: 4px; }
+  }
 </style>

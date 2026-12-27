@@ -2,19 +2,19 @@
   import { onMount } from 'svelte';
   import { fade } from 'svelte/transition';
   import { MediaQuery } from 'svelte/reactivity';
-  import { onCopyFeedback, type Point } from '../lib/copyFeedback';
+  import { onCopyFeedback, type CopyNotice } from '../lib/copyFeedback';
   import Icon from './Icon.svelte';
 
-  let point = $state.raw<Point>();
+  let notice = $state.raw<CopyNotice>();
   const reduced = new MediaQuery('(prefers-reduced-motion: reduce)');
   onMount(() => {
     let timer: ReturnType<typeof setTimeout>;
     const unsubscribe = onCopyFeedback(next => {
       const scale = window.devicePixelRatio || 1;
       const snap = (v: number) => Math.round(v * scale) / scale;
-      point = { x: snap(next.x), y: snap(next.y) };
+      notice = { x: snap(next.x), y: snap(next.y), label: next.label };
       clearTimeout(timer);
-      timer = setTimeout(() => point = undefined, 900);
+      timer = setTimeout(() => notice = undefined, 900);
     });
     return () => { clearTimeout(timer); unsubscribe(); };
   });
@@ -24,10 +24,10 @@
   }
 </script>
 
-{#if point}
+{#if notice}
   <span data-wzyrm-part="copy-feedback" role="status" popover="manual" use:reveal
-    style:left={point.x + 'px'} style:top={point.y + 'px'} out:fade={{ duration: reduced.current ? 0 : 120 }}>
-    <Icon name="check" size={14} strokeWidth={2} /><span class="sr-only">Copied</span>
+    style:left={notice.x + 'px'} style:top={notice.y + 'px'} out:fade={{ duration: reduced.current ? 0 : 120 }}>
+    <Icon name="check" size={14} strokeWidth={2} /><span class="sr-only">{notice.label}</span>
   </span>
 {/if}
 

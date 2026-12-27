@@ -16,7 +16,7 @@
   import { channelIndex } from '../lib/channels';
   import { matchedAttachments, taggedItem } from '../lib/tags';
   import { fetchChannelItems, fetchGlobalItems, fetchItem, searchPage, searchSimilar, sendToClipboard } from '../lib/api';
-  import { copyAttachments, copyTextWithFallback, revealAttachment } from '../lib/assetActions';
+  import { copyAttachments, copyResultToast, copyTextWithFallback, revealAttachment } from '../lib/assetActions';
   import { detectDefaultDevice, formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import { isCompositionKey, altArrowStep, isEditing, isMacPlatform } from '../lib/hotkeys';
   import { firstRun, firstRunKey } from '../lib/firstRun';
@@ -849,8 +849,9 @@
     if (disposed) return;
     if (floating) onClose();
     else {
-      done();
-      if (file?.kind === 'image' && message === 'File link copied') notify(message);
+      const notice = copyResultToast(message);
+      done(notice ?? undefined);
+      if (notice) notify(notice);
     }
   }
 

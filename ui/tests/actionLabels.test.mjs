@@ -1,6 +1,43 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { editorLabels, fileActionLabels, postActionLabels } from '../src/lib/actionLabels.ts';
+import { copyResultToast, editorLabels, fileActionLabels, postActionLabels, selectionCopyLabel } from '../src/lib/actionLabels.ts';
+
+test('selection copy labels stay honest in browser mode and preserve desktop copy labels', () => {
+  const image = { kind: 'image' };
+  const file = { kind: 'file' };
+  const audio = { kind: 'audio' };
+  for (const selection of [[image], [image, image], [file], Array.from({ length: 6 }, () => file)]) {
+    assert.deepEqual(selectionCopyLabel(selection, true, true), {
+      label: 'Copy selected files', buttonText: 'Copy'
+    });
+  }
+  assert.deepEqual(selectionCopyLabel([image], false, true), {
+    label: 'Copy image', buttonText: 'Copy image'
+  });
+  assert.deepEqual(selectionCopyLabel([image], false, false), {
+    label: 'Copy link', buttonText: 'Copy link'
+  });
+  assert.deepEqual(selectionCopyLabel([file], false, true), {
+    label: 'Copy link', buttonText: 'Copy link'
+  });
+  assert.deepEqual(selectionCopyLabel([audio], false, true), {
+    label: 'Copy link', buttonText: 'Copy link'
+  });
+  assert.deepEqual(selectionCopyLabel([image, image], false, true), {
+    label: 'Copy links', buttonText: 'Copy links'
+  });
+  assert.deepEqual(selectionCopyLabel([image, file], false, true), {
+    label: 'Copy links', buttonText: 'Copy links'
+  });
+  assert.deepEqual(selectionCopyLabel(Array.from({ length: 6 }, () => file), false, true), {
+    label: 'Copy links', buttonText: 'Copy links'
+  });
+  assert.equal(copyResultToast('File link copied'), 'File link copied');
+  assert.equal(copyResultToast('File links copied'), 'File links copied');
+  for (const nativeOrImage of ['Image copied', 'File copied', '2 files copied', 'Copied']) {
+    assert.equal(copyResultToast(nativeOrImage), null);
+  }
+});
 
 test('one file has one target even when filing actions affect four siblings together', () => {
   assert.deepEqual(fileActionLabels('audio', true), {

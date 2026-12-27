@@ -884,6 +884,15 @@ kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
   }
 }
 
+@media (pointer: coarse) and (height <= 420px) {
+  main:has([data-wzyrm-part="selection-bar"]:not(.tagging)) .compose-area > [data-wzyrm-part="composer"]:not(:focus-within) {
+    display: none;
+  }
+  main:has([data-wzyrm-part="selection-bar"]:not(.tagging)) [data-wzyrm-part="feed"] {
+    margin-bottom: 0 !important;
+  }
+}
+
 @media (hover: none), (width < 48rem) {
   [data-wzyrm-part="card"], [data-sheet-cell], [data-file-row], [data-block-id], [data-wzyrm-part="pinned-drawer"] article,
   [data-wzyrm-part="rail"] .destination, [data-wzyrm-part="rail"] .category-btn {

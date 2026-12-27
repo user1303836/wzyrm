@@ -247,7 +247,7 @@
   import { batchDownloadToastOptions, formatBatchDownloadFeedback } from './lib/batchDownload';
   import { createUpdates, hubUpdateNotice, type UpdateProgress } from './lib/updates';
   import { version as appVersion } from '../package.json';
-  import { copyAttachments, copyTextWithFallback, revealAttachment } from './lib/assetActions';
+  import { copyAttachments, copyResultToast, copyTextWithFallback, revealAttachment } from './lib/assetActions';
   import { copyFeedback, type CopySource } from './lib/copyFeedback';
   import CopyFeedback from './components/CopyFeedback.svelte';
   import { highlightPassage, isAggregatePostMatch, localAudioSeekTarget, verifyQuickFindTarget, youtubeAt } from './lib/quickFind';
@@ -1890,9 +1890,9 @@
   async function copyFiles(files: Attachment[], source: CopySource) {
     const done = copyFeedback(source);
     try {
-      const result = await copyAttachments(files);
-      done();
-      if (files.length === 1 && files[0].kind === 'image' && result === 'File link copied') showToast(result);
+      const notice = copyResultToast(await copyAttachments(files));
+      done(notice ?? undefined);
+      if (notice) showToast(notice);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     }

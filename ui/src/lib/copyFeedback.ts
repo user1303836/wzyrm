@@ -1,14 +1,15 @@
 export type CopySource = MouseEvent | KeyboardEvent | Element;
 export type Point = { x: number; y: number };
+export type CopyNotice = Point & { label: string };
 
 export function copyFeedbackPosition({ x, y }: Point, width: number, height: number): Point {
   const clamp = (value: number, limit: number) => Math.max(16, Math.min(value, limit - 16));
   return { x: clamp(x, width), y: clamp(y < 36 ? y + 20 : y - 20, height) };
 }
 
-let show: ((point: Point) => void) | undefined;
+let show: ((notice: CopyNotice) => void) | undefined;
 
-export function onCopyFeedback(listener: (point: Point) => void) {
+export function onCopyFeedback(listener: (notice: CopyNotice) => void) {
   show = listener;
   return () => { if (show === listener) show = undefined; };
 }
@@ -25,7 +26,7 @@ export function copyFeedback(source: CopySource | null) {
       point = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     }
   }
-  return () => {
-    if (point) show?.(copyFeedbackPosition(point, window.innerWidth, window.innerHeight));
+  return (label = 'Copied') => {
+    if (point) show?.({ ...copyFeedbackPosition(point, window.innerWidth, window.innerHeight), label });
   };
 }

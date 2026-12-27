@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { selectionCopyLabel } from '../lib/assetActions';
   import type { WorkspaceSource } from '../lib/dragTargets';
   import type { SelectionTagEditor } from '../lib/tags';
   import type { Attachment } from '../lib/types';
@@ -51,6 +52,7 @@
   const includesPosts = $derived(source.entries.some(entry => !entry.attachment_id));
   const inTauri = isTauri();
   const selectedImages = $derived(selected.filter((a) => a.kind === 'image' && !a.source_offline));
+  const copyAction = $derived(selectionCopyLabel(selected, inTauri));
 
   $effect(() => {
     if (!selected.length) actionsHeight = 0;
@@ -141,9 +143,9 @@
         <Icon name="tag" size={14} /><span class="hidden @[480px]/feed:inline">Tag</span>
       </button>
     {/if}
-    <button type="button" onclick={onCopySelected} aria-label="Copy selected files" data-tip
+    <button type="button" onclick={onCopySelected} aria-label={copyAction.label} data-tip
       class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer whitespace-nowrap">
-      <Icon name="copy" size={14} /><span class="hidden @[680px]/feed:inline">Copy</span>
+      <Icon name="copy" size={14} /><span class="hidden @[680px]/feed:inline">{copyAction.buttonText}</span>
     </button>
     {#if onShareSelected}
       <button
@@ -208,6 +210,21 @@
       .selection.tagging > div:first-child { order: -2; width: 40%; padding: 0; font-size: 12px; }
       .selection.tagging > :global(form) { order: -1; flex: 1 1 58%; padding: 4px; min-width: 0; }
       .selection.tagging :global(form input) { flex: 1; min-width: 0; }
+    }
+  }
+  @media (pointer: coarse) and (height <= 420px) {
+    .selection:not(.tagging) {
+      position: static;
+      translate: none;
+      transform: none;
+      align-self: center;
+      flex: none;
+      margin: 4px 0;
+    }
+    @container feed (width < 680px) {
+      .selection:not(.tagging) { flex-wrap: nowrap; justify-content: flex-start; }
+      .selection:not(.tagging) > div:first-child { width: auto; }
+      .selection:not(.tagging) > button span { display: none; }
     }
   }
 </style>

@@ -183,3 +183,135 @@ test('a successful refresh drops stale synced rows while offline replay keeps pe
   fetch.mock.mockImplementation(async () => { throw Error('offline'); });
   assert.deepEqual((await load()).map(item => item.id), ['pending', 'stale']);
 });
+
+test('browser copyAttachments distinguishes image pixels, link copies, image-denied fallback, and copy failure (#33)', async t => {
+  const storage = new Map([['wzyrm_library_id', 'lib']]);
+  const origLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const origDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const origNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origClipboardItem = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
+  const origHTMLElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
+  const restore = (key, desc) => {
+    if (desc) Object.defineProperty(globalThis, key, desc);
+    else delete globalThis[key];
+  };
+  t.after(() => {
+    restore('localStorage', origLocalStorage);
+    restore('window', origWindow);
+    restore('document', origDocument);
+    restore('navigator', origNavigator);
+    restore('ClipboardItem', origClipboardItem);
+    restore('HTMLElement', origHTMLElement);
+  });
+
+  const writtenItems = [];
+  const writtenTexts = [];
+  let denyImage = false;
+  let denyText = false;
+  let allowExecCopy = false;
+
+  Object.defineProperty(globalThis, 'HTMLElement', { configurable: true, value: class {} });
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true, value: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) }
+  });
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true, value: Object.assign(new EventTarget(), { location: { origin: 'http://127.0.0.1:7433' } })
+  });
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      activeElement: null,
+      querySelector: () => null,
+      body: { appendChild: () => {} },
+      createElement: () => ({ value: '', style: {}, select() {}, remove() {} }),
+      execCommand: () => allowExecCopy
+    }
+  });
+  Object.defineProperty(globalThis, 'ClipboardItem', {
+    configurable: true,
+    value: class FakeClipboardItem {
+      constructor(items) { this.items = items; }
+    }
+  });
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      clipboard: {
+        async write(items) {
+          if (denyImage) throw new Error('NotAllowedError');
+          for (const item of items) {
+            for (const [mime, val] of Object.entries(item.items)) {
+              writtenItems.push({ mime, blob: await val });
+            }
+          }
+        },
+        async writeText(text) {
+          if (denyText) throw new Error('NotAllowedError');
+          writtenTexts.push(text);
+        }
+      }
+    }
+  });
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (String(url).includes('/blobs/')) return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { 'Content-Type': 'image/png' } });
+    return Response.json({ ok: true }, { status: 201 });
+  });
+
+  const { registerHooks } = await import('node:module');
+  const hooks = registerHooks({
+    resolve(id, context, next) {
+      if (context.parentURL?.endsWith('/assetActions.ts') && id === './native') {
+        const stub = 'export const isTauri = () => false, copyNativeAttachments = async () => {}, copyNativePng = async () => {}, ' +
+          'copyNativeText = async () => {}, downloadAttachments = async () => {}, exportWorkspaceFolder = async () => null, revealAttachmentInFileManager = async () => ""';
+        return { url: 'data:text/javascript,' + encodeURIComponent(stub), shortCircuit: true };
+      }
+      return next(id, context);
+    }
+  });
+  const { copyAttachments, copyResultToast } = await import('../src/lib/assetActions.ts');
+  hooks.deregister();
+  const png = (id) => ({ id, item_id: 'i1', kind: 'image', filename: `${id}.png`, mime_type: 'image/png', size_bytes: 4, content_url: `/api/v1/blobs/${id}` });
+  const txt = (id) => ({ id, item_id: 'i2', kind: 'file', filename: `${id}.txt`, mime_type: 'text/plain', size_bytes: 4, content_url: `/api/v1/blobs/${id}` });
+
+  // 1 PNG -> binary PNG pixels written, no link toast needed
+  const singlePngMsg = await copyAttachments([png('p1')]);
+  assert.equal(singlePngMsg, 'Image copied');
+  assert.equal(copyResultToast(singlePngMsg), null);
+  assert.equal(writtenItems.length, 1);
+  assert.equal(writtenItems[0].mime, 'image/png');
+  assert.equal(writtenTexts.length, 0);
+
+  // 2 PNGs -> newline-separated hub links written, link toast returned
+  const twoPngMsg = await copyAttachments([png('p1'), png('p2')]);
+  assert.equal(twoPngMsg, 'File links copied');
+  assert.equal(copyResultToast(twoPngMsg), 'File links copied');
+  assert.equal(writtenItems.length, 1);
+  assert.equal(writtenTexts.at(-1), 'http://127.0.0.1:7433/api/v1/blobs/p1\nhttp://127.0.0.1:7433/api/v1/blobs/p2');
+
+  // 6 text files -> 6 hub links written, link toast returned
+  const sixTexts = Array.from({ length: 6 }, (_, i) => txt(`t${i + 1}`));
+  const sixTxtMsg = await copyAttachments(sixTexts);
+  assert.equal(sixTxtMsg, 'File links copied');
+  assert.equal(copyResultToast(sixTxtMsg), 'File links copied');
+  assert.equal(writtenTexts.at(-1).split('\n').length, 6);
+
+  // 1 text file -> single hub link written, singular toast returned
+  const oneTxtMsg = await copyAttachments([txt('t1')]);
+  assert.equal(oneTxtMsg, 'File link copied');
+  assert.equal(copyResultToast(oneTxtMsg), 'File link copied');
+  assert.equal(writtenTexts.at(-1), 'http://127.0.0.1:7433/api/v1/blobs/t1');
+
+  // 1 PNG with image clipboard denied -> falls back to hub link
+  denyImage = true;
+  const fallbackMsg = await copyAttachments([png('p1')]);
+  assert.equal(fallbackMsg, 'File link copied');
+  assert.equal(copyResultToast(fallbackMsg), 'File link copied');
+  assert.equal(writtenTexts.at(-1), 'http://127.0.0.1:7433/api/v1/blobs/p1');
+
+  // Both image and text clipboard denied -> Copy failed
+  denyText = true;
+  allowExecCopy = false;
+  await assert.rejects(copyAttachments([png('p1')]), /Copy failed/);
+});

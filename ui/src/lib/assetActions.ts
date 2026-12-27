@@ -1,11 +1,14 @@
-import { createShare, deleteShare, fileLink, fetchAttachmentLocation, getDownloadUrl, resolveApiUrl, sameOriginAuthHeaders } from './api';
-import { formatBatchDownloadFeedback } from './batchDownload';
+import { canCopyBrowserImage, copyResultToast, selectionCopyLabel } from './actionLabels.ts';
+import { createShare, deleteShare, fileLink, fetchAttachmentLocation, getDownloadUrl, resolveApiUrl, sameOriginAuthHeaders } from './api.ts';
+import { formatBatchDownloadFeedback } from './batchDownload.ts';
 import { copyNativeAttachments, copyNativePng, copyNativeText, downloadAttachments, exportWorkspaceFolder, isTauri, revealAttachmentInFileManager } from './native';
-import { getStoredLibraryId } from './offline';
-import { recordFiles, recordUsage } from './usage';
-import { shareLinkUrl, type ShareReachability } from './shareReachability';
-import { previewText, type ShareApproval, type SharePreview } from './sharePreview';
+import { getStoredLibraryId } from './offline.ts';
+import { recordFiles, recordUsage } from './usage.ts';
+import { shareLinkUrl, type ShareReachability } from './shareReachability.ts';
+import { previewText, type ShareApproval, type SharePreview } from './sharePreview.ts';
 import type { Attachment } from './types';
+
+export { canCopyBrowserImage, copyResultToast, selectionCopyLabel };
 
 export async function copyTextWithFallback(text: string, itemId?: string, attachmentId?: string): Promise<boolean> {
   const library = getStoredLibraryId();
@@ -85,7 +88,7 @@ async function writeAttachments(attachments: Attachment[], exact: boolean): Prom
     await copyNativeAttachments(attachments);
     return singleImage ? 'Image copied' : attachments.length === 1 ? 'File copied' : `${attachments.length} files copied`;
   }
-  if (singleImage && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+  if (singleImage && canCopyBrowserImage()) {
     try {
       // WebKit requires write() in the original user gesture.
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': imagePng(attachments[0]) })]);

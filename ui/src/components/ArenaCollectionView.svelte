@@ -6,7 +6,7 @@
   import { arenaFilters, arenaURL, blockMatches, blockTitle, blockURL, type ArenaCollection, type ArenaFilter } from '../lib/arena';
   import { fetchChannelItems } from '../lib/api';
   import { formatBytes, formatDuration } from '../lib/format';
-  import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
+  import { copyAttachments, copyResultToast, copyTextWithFallback } from '../lib/assetActions';
   import { recordTargets } from '../lib/usage';
   import { copyFeedback, type CopySource } from '../lib/copyFeedback';
   import { formatBatchDownloadFeedback } from '../lib/batchDownload';
@@ -220,14 +220,16 @@
   async function copy(targets: Item[], source: CopySource) {
     const done = copyFeedback(source);
     try {
+      let notice: string | null = null;
       if (targets.every((b) => b.attachments?.length)) {
-        await copyAttachments(targets.flatMap((b) => b.attachments ?? []));
+        notice = copyResultToast(await copyAttachments(targets.flatMap((b) => b.attachments ?? [])));
       } else {
         const text = targets.map((b) => b.links?.[0]?.article_markdown || blockURL(b) || b.body).join('\n\n');
         if (!await copyTextWithFallback(text)) return onToast('Copy failed');
         recordTargets('copy', targets.map(({ id }) => ({ id })));
       }
-      done();
+      done(notice ?? undefined);
+      if (notice) onToast(notice);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Copy failed');
     }

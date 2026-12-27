@@ -28,7 +28,7 @@
   import { itemTitle } from '../lib/quickFind';
   import { recordFiles } from '../lib/usage';
   import { exclusiveVideo } from '../lib/mediaPlayback';
-  import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
+  import { copyAttachments, copyResultToast, copyTextWithFallback, selectionCopyLabel } from '../lib/assetActions';
   import { arenaCaption, arenaCollections, blockTitle, collectionLink, inlineArenaFile, isArenaBlock, type OpenArena } from '../lib/arena';
   import ArenaCollectionCard from './ArenaCollectionCard.svelte';
   import AudioPlayer from './AudioPlayer.svelte';
@@ -436,14 +436,16 @@
     const text = item.body || item.links?.[0]?.url;
     const file = savedRegion || visible[0];
     try {
-      if (selectedFiles.length) await copyAttachments(selectedFiles);
+      let notice: string | null = null;
+      if (selectedFiles.length) notice = copyResultToast(await copyAttachments(selectedFiles));
       else if (text) {
         if (!await copyTextWithFallback(text, item.id)) return onDragError?.('Copy failed');
       }
       else if (savedRegion && tools.missing) return regionPrompt?.show();
-      else if (file) await copyAttachments([file]);
+      else if (file) notice = copyResultToast(await copyAttachments([file]));
       else return;
-      done();
+      done(notice ?? undefined);
+      if (notice) onDragError?.(notice);
     } catch { onDragError?.('Copy failed'); }
   }
 
@@ -580,7 +582,7 @@
           datetime={item.created_at} title={formatTimeExact(item.created_at)}>{formatTimeShort(item.created_at)}</time>
       {/if}
       <button type="button" onclick={copyContent} data-tip
-        aria-label={selectedFiles.length ? 'Copy selected files' : 'Copy content'}>
+        aria-label={selectedFiles.length ? selectionCopyLabel(selectedFiles, inTauri).label : 'Copy content'}>
         {#if showActionIcons}<Icon name="copy" size={14} />{/if}
       </button>
       <button type="button" onclick={() => onTogglePin(item)} aria-pressed={item.pinned}

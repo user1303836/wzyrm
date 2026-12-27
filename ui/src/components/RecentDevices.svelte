@@ -3,7 +3,7 @@
   import { copyFeedback } from '../lib/copyFeedback';
   import { channelLabel } from '../lib/channels';
   import type { Attachment, Item } from '../lib/types';
-  import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
+  import { copyAttachments, copyResultToast, copyTextWithFallback } from '../lib/assetActions';
   import { formatRelativeDate, formatTimeExact } from '../lib/format';
   import { openExternalUrl } from '../lib/native';
   import { itemTitle } from '../lib/quickFind';
@@ -26,7 +26,12 @@
   async function copy(event: MouseEvent, item: Item, file?: Attachment) {
     const done = copyFeedback(event);
     try {
-      if (file) { await copyAttachments([file]); return done(); }
+      if (file) {
+        const notice = copyResultToast(await copyAttachments([file]));
+        done(notice ?? undefined);
+        if (notice) onToast(notice);
+        return;
+      }
       const text = item.body || item.links?.[0]?.url;
       if (text && await copyTextWithFallback(text, item.id)) done();
       else onToast('Could not copy this post');
