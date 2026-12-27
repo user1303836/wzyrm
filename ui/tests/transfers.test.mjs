@@ -298,3 +298,117 @@ test('changing, restoring or discarding a corrected transfer releases only its r
     assert.deepEqual(draft.value.files, newer ? [file] : []);
   }
 });
+
+test('retrying a failed text save after typing more text reuses its transfer ID and leaves no stale transfer (#17 Repro A)', async () => {
+  const held = new TransferDrafts();
+  const draft = createDrafts()(null, 'channel:general');
+  draft.set({ body: 'Alpha', files: [], split: false });
+  const pendingAlpha = Promise.withResolvers();
+  const submitAlpha = draft.submit(async posts => {
+    await pendingAlpha.promise;
+    held.hold('tx-alpha', draft, posts[0]);
+    return 0;
+  }, true);
+  // While Alpha is in-flight, user types Bravo in the composer.
+  draft.set({ body: 'Bravo', files: [], split: false });
+  pendingAlpha.resolve();
+  assert.equal(await submitAlpha, false);
+  assert.equal(draft.value.body, 'Alpha\nBravo');
+
+  // Submitting the combined recovered draft retires tx-alpha (reusing its ID) with no duplicates.
+  let seenPosts;
+  let seenReplaced;
+  assert.equal(await draft.submit(async posts => {
+    seenReplaced = held.prepareRetry(draft, posts);
+    seenPosts = posts;
+    for (const id of seenReplaced) held.submitted(id);
+    if (posts[0].transferId) held.submitted(posts[0].transferId);
+    return 1;
+  }, true), true);
+  assert.equal(seenPosts.length, 1);
+  assert.equal(seenPosts[0].body, 'Alpha\nBravo');
+  assert.equal(seenPosts[0].transferId, 'tx-alpha');
+  assert.deepEqual(seenReplaced, []);
+  assert.equal(draft.hasContent, false);
+});
+
+test('double concurrent text rejections recover both lines and retire BOTH failed transfers on composer submit (#17 Repro B)', async () => {
+  const held = new TransferDrafts();
+  const draft = createDrafts()(null, 'channel:general');
+  const holdAlpha = Promise.withResolvers();
+  const holdBravo = Promise.withResolvers();
+
+  draft.set({ body: 'Alpha', files: [], split: false });
+  const sendAlpha = draft.submit(async posts => {
+    await holdAlpha.promise;
+    held.hold('tx-alpha', draft, posts[0]);
+    return 0;
+  }, true);
+  draft.set({ body: 'Bravo', files: [], split: false });
+  const sendBravo = draft.submit(async posts => {
+    await holdBravo.promise;
+    held.hold('tx-bravo', draft, posts[0]);
+    return 0;
+  }, true);
+
+  // Reject Bravo first, then Alpha (out-of-order rejection).
+  holdBravo.resolve();
+  assert.equal(await sendBravo, false);
+  holdAlpha.resolve();
+  assert.equal(await sendAlpha, false);
+  assert.equal(draft.value.body, 'Alpha\nBravo');
+
+  // Submitting the recovered composer draft claims BOTH tx-bravo and tx-alpha!
+  let reusedId;
+  let replacedIds;
+  assert.equal(await draft.submit(async posts => {
+    replacedIds = held.prepareRetry(draft, posts);
+    reusedId = posts[0].transferId;
+    for (const id of replacedIds) held.submitted(id);
+    if (reusedId) held.submitted(reusedId);
+    return 1;
+  }, true), true);
+  assert.deepEqual([reusedId, ...replacedIds].sort(), ['tx-alpha', 'tx-bravo']);
+  assert.equal(draft.hasContent, false);
+  // No held transfers remain to match any future submission.
+  assert.equal(retryId(held, draft, { body: 'Alpha', files: [] }), undefined);
+  assert.equal(retryId(held, draft, { body: 'Bravo', files: [] }), undefined);
+});
+
+test('retrying one failed text transfer from Transfers strips only its line from a combined recovered draft (#17)', async () => {
+  const held = new TransferDrafts();
+  const draft = createDrafts()(null, 'channel:general');
+  const holdAlpha = Promise.withResolvers();
+  const holdBravo = Promise.withResolvers();
+  draft.set({ body: 'Alpha', files: [], split: false });
+  const sendAlpha = draft.submit(async posts => {
+    await holdAlpha.promise;
+    held.hold('tx-alpha', draft, posts[0]);
+    return 0;
+  }, true);
+  draft.set({ body: 'Bravo', files: [], split: false });
+  const sendBravo = draft.submit(async posts => {
+    await holdBravo.promise;
+    held.hold('tx-bravo', draft, posts[0]);
+    return 0;
+  }, true);
+  holdBravo.resolve();
+  await sendBravo;
+  holdAlpha.resolve();
+  await sendAlpha;
+  assert.equal(draft.value.body, 'Alpha\nBravo');
+
+  // Retrying Bravo via Transfers removes only Bravo, leaving Alpha still linked to tx-alpha.
+  held.release({ id: 'tx-bravo', body: 'Bravo' });
+  assert.equal(draft.value.body, 'Alpha');
+  let reused;
+  let replaced;
+  await draft.submit(async posts => {
+    replaced = held.prepareRetry(draft, posts);
+    reused = posts[0].transferId;
+    if (reused) held.submitted(reused);
+    return 1;
+  }, true);
+  assert.equal(reused, 'tx-alpha');
+  assert.deepEqual(replaced, []);
+});

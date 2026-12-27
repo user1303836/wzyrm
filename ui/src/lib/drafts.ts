@@ -26,6 +26,10 @@ interface DraftValue {
 const empty = (body = ''): DraftValue => ({ body, files: [], split: false });
 const storagePrefix = 'wzyrm_drafts_v1:';
 const storageKey = (library: string) => storagePrefix + library;
+const filesStoragePrefix = 'wzyrm_draft_files_v1:';
+const filesStorageKey = (library: string) => filesStoragePrefix + library;
+const maxTrackedFiles = 50;
+const maxTrackedFileName = 160;
 
 function read(library: string): Map<string, string> {
   try {
@@ -38,37 +42,127 @@ function read(library: string): Map<string, string> {
   return new Map();
 }
 
+function sanitizeFileNames(names: string[]): string[] {
+  const out: string[] = [];
+  for (const raw of names) {
+    if (typeof raw !== 'string') continue;
+    const name = raw.trim().slice(0, maxTrackedFileName);
+    if (name) out.push(name);
+    if (out.length >= maxTrackedFiles) break;
+  }
+  return out;
+}
+
+function sameFileNames(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((name, i) => name === b[i]);
+}
+
+function mergeFileNames(lists: string[][]): string[] {
+  const merged: string[] = [];
+  for (const list of lists) {
+    for (const name of list) {
+      if (!merged.includes(name)) merged.push(name);
+      if (merged.length >= maxTrackedFiles) return merged;
+    }
+  }
+  return merged;
+}
+
+export function formatMissingAttachments(names: string[]): string {
+  if (!names.length) return '';
+  const shown = names.slice(0, 3);
+  const rest = names.length - shown.length;
+  const list = rest > 0 ? `${shown.join(', ')} and ${rest} more` : shown.join(', ');
+  return `${names.length === 1 ? 'Attachment needs' : 'Attachments need'} reattaching: ${list}`;
+}
+
+function readFileMeta(library: string): Map<string, string[]> {
+  try {
+    const rows = JSON.parse(localStorage.getItem(filesStorageKey(library)) ?? '[]');
+    if (Array.isArray(rows)) {
+      const map = new Map<string, string[]>();
+      for (const row of rows.slice(0, draftLimit)) {
+        if (!Array.isArray(row) || typeof row[0] !== 'string' || !Array.isArray(row[1])) continue;
+        const names = sanitizeFileNames(row[1]);
+        if (names.length) map.set(row[0], names);
+      }
+      return map;
+    }
+  } catch {}
+  return new Map();
+}
+
+function writeFileMeta(library: string, key: string, names: string[], previousKey?: string): boolean {
+  const rows = readFileMeta(library);
+  const clean = sanitizeFileNames(names);
+  const current = rows.get(key) ?? [];
+  if (sameFileNames(current, clean) && (!previousKey || !rows.has(previousKey))) return true;
+  if (previousKey) rows.delete(previousKey);
+  rows.delete(key);
+  const next: [string, string[]][] = clean.length ? [[key, clean]] : [];
+  for (const [id, list] of rows) {
+    if (next.length === draftLimit) break;
+    next.push([id, list]);
+  }
+  try {
+    if (next.length) localStorage.setItem(filesStorageKey(library), JSON.stringify(next));
+    else localStorage.removeItem(filesStorageKey(library));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function limitDraftText(body: string) {
   if (body.length <= draftTextLimit) return body;
   const splitPair = body.codePointAt(draftTextLimit - 1)! > 0xffff;
   return body.slice(0, splitPair ? draftTextLimit - 1 : draftTextLimit);
 }
 
-type DraftWarning = 'conflict' | 'storage' | 'limit';
+export type DraftWarning = 'conflict' | 'storage' | 'limit' | 'evicted';
 type PreviousDraft = { key: string; stored: string };
+type EvictionHandler = (library: string, evicted: Map<string, string>) => void;
 
-function write(library: string, key: string, body: string, expected: string, previous?: PreviousDraft): DraftWarning | null {
+export interface MergeDraftPreview {
+  combinedBody: string;
+  length: number;
+  limit: number;
+  exceedsLimit: boolean;
+  draftCount: number;
+}
+
+function write(
+  library: string,
+  key: string,
+  body: string,
+  expected: string,
+  previous?: PreviousDraft
+): { warning: DraftWarning | null; evicted: Map<string, string> } {
+  const emptyEvicted = new Map<string, string>();
   const rows = read(library);
   const current = rows.get(key) ?? '';
-  if (current !== expected) return !previous && current === body ? null : 'conflict';
-  if (current === body && !previous?.stored) return null;
+  if (current !== expected) return { warning: !previous && current === body ? null : 'conflict', evicted: emptyEvicted };
+  if (current === body && !previous?.stored) return { warning: null, evicted: emptyEvicted };
   // Moving a draft must not briefly use two slots and evict unrelated work.
   if (previous && rows.get(previous.key) === previous.stored) rows.delete(previous.key);
   rows.delete(key);
   const next = body ? [[key, body]] : [];
   let remaining = libraryTextLimit - (next[0]?.[1].length ?? 0);
+  const evicted = new Map<string, string>();
   for (const [id, text] of rows) {
-    if (next.length === draftLimit) break;
-    if (remaining < text.length) continue;
+    if (next.length === draftLimit || remaining < text.length) {
+      evicted.set(id, text);
+      continue;
+    }
     next.push([id, text]);
     remaining -= text.length;
   }
   try {
     if (next.length) localStorage.setItem(storageKey(library), JSON.stringify(next));
     else localStorage.removeItem(storageKey(library));
-    return null;
+    return { warning: null, evicted };
   } catch {
-    return 'storage';
+    return { warning: 'storage', evicted: emptyEvicted };
   }
 }
 
@@ -80,7 +174,7 @@ function combine(before: DraftValue, after: DraftValue): DraftValue {
   };
 }
 
-function mergeDraftBodies(parts: string[]): string {
+export function mergeDraftBodies(parts: string[]): string {
   const unique: string[] = [];
   const seen = new Set<string>();
   for (const raw of parts) {
@@ -89,7 +183,7 @@ function mergeDraftBodies(parts: string[]): string {
     seen.add(trimmed);
     unique.push(raw);
   }
-  return limitDraftText(unique.join('\n\n'));
+  return unique.join('\n\n');
 }
 
 function mergeDraftFiles(lists: File[][]): File[] {
@@ -108,8 +202,17 @@ function mergeDraftFiles(lists: File[][]): File[] {
 
 export class Draft {
   readonly warning = writable<DraftWarning | null>(null);
+  readonly missingFiles: Writable<string[]>;
   private state: Writable<DraftValue>;
-  private pending: { value: DraftValue; posts: CapturePost[]; failed: boolean; staged: boolean }[] = [];
+  private pending: {
+    value: DraftValue;
+    posts: CapturePost[];
+    failed: boolean;
+    staged: boolean;
+    saved: number;
+    recovered: CapturePost[];
+    drop?: QueuedDrop;
+  }[] = [];
   private editing?: QueuedDrop;
   private editingAllowedChannels = new Set<string>();
   private absorbedEditingIds: string[] = [];
@@ -119,23 +222,36 @@ export class Draft {
   private changed = false;
   private onTransfer?: TransferChanged;
   private observer?: DraftObserver;
+  private onEvicted?: EvictionHandler;
   private untouched = true;
   private queuedPost?: CapturePost;
   private rejected?: CapturePost;
   private rejectedDrop?: QueuedDrop;
+  private recoveredText = new Set<CapturePost>();
   private timer?: ReturnType<typeof setTimeout>;
   private stored: string;
+  private storedFiles: string[];
   private previous?: PreviousDraft;
+  private previousFilesKey?: string;
   private subscribers = 0;
   private library: string | null;
   private key: string;
 
-  constructor(library: string | null, key: string, onTransfer?: TransferChanged, observer?: DraftObserver) {
+  constructor(
+    library: string | null,
+    key: string,
+    onTransfer?: TransferChanged,
+    observer?: DraftObserver,
+    onEvicted?: EvictionHandler
+  ) {
     this.library = library;
     this.key = key;
     this.onTransfer = onTransfer;
     this.observer = observer;
+    this.onEvicted = onEvicted;
     this.stored = library ? read(library).get(key) ?? '' : '';
+    this.storedFiles = library ? readFileMeta(library).get(key) ?? [] : [];
+    this.missingFiles = writable([...this.storedFiles]);
     this.state = writable(empty(this.stored));
   }
 
@@ -167,7 +283,9 @@ export class Draft {
   recover(drop: QueuedDrop) {
     this.untouched = false;
     this.editing = drop;
-    this.state.set({ body: drop.body, files: transferFiles(drop), split: !!drop.split });
+    const files = transferFiles(drop);
+    if (files.length && get(this.missingFiles).length) this.missingFiles.set([]);
+    this.state.set({ body: drop.body, files, split: !!drop.split });
     this.observer?.changed(this);
     this.flush();
   }
@@ -193,40 +311,68 @@ export class Draft {
     this.editingAllowedChannels.clear();
     this.absorbedEditingIds = [];
     this.changed = false;
+    if (get(this.missingFiles).length) this.missingFiles.set([]);
     this.set(empty());
     this.flush();
   }
 
+  dismissMissingFiles() {
+    if (!get(this.missingFiles).length) return;
+    this.missingFiles.set([]);
+    this.saveFilesMeta();
+  }
+
   get canEvict() {
-    if (this.subscribers || this.pending.length || this.editing || this.observer?.recovering(this)) return false;
+    if (this.subscribers || this.pending.length || this.editing || this.rejected || this.recoveredText.size ||
+        this.observer?.recovering(this)) return false;
     const { body, files } = this.value;
-    return !files.length && (!body || body === this.stored) && !get(this.warning);
+    return !files.length && (!body || body === this.stored) &&
+      sameFileNames(this.persistedFileNames(), this.storedFiles) && !get(this.warning);
   }
 
   // A reply composer can be open before the server creates its thread.
   identify(library: string, key: string) {
     const previous = this.key;
     const saved = this.stored;
-    const draft = this.pending.length || this.editing ? this : new Draft(library, key, this.onTransfer, this.observer);
+    const savedFiles = this.storedFiles;
+    const draft = this.pending.length || this.editing ? this : new Draft(library, key, this.onTransfer, this.observer, this.onEvicted);
     if (draft === this) {
       this.library = library;
       this.key = key;
+      if (savedFiles.length && previous !== key) this.previousFilesKey = previous;
       this.stored = read(library).get(key) ?? '';
+      this.storedFiles = readFileMeta(library).get(key) ?? [];
+      if (!this.value.files.length) {
+        const currentMissing = get(this.missingFiles);
+        const mergedMissing = mergeFileNames([this.storedFiles, currentMissing]);
+        if (!sameFileNames(currentMissing, mergedMissing)) this.missingFiles.set(mergedMissing);
+      }
       if (this.editing) this.changed = true;
     } else {
       clearTimeout(this.timer);
+      const recovered = [...this.recoveredText];
+      const missing = get(this.missingFiles);
+      this.recoveredText.clear();
       this.library = null;
       if (this.hasContent) draft.set(combine(draft.value, this.value));
+      for (const post of recovered) draft.recoveredText.add(post);
+      if (missing.length && !draft.value.files.length) {
+        const mergedMissing = mergeFileNames([get(draft.missingFiles), missing]);
+        if (!sameFileNames(get(draft.missingFiles), mergedMissing)) draft.missingFiles.set(mergedMissing);
+      }
     }
     draft.flush();
-    if (saved && draft.stored === draft.persistedBody()) write(library, previous, '', saved);
+    if (saved && draft.stored === draft.persistedBody()) this.writeStorage(library, previous, '', saved);
+    if (savedFiles.length && previous !== key) writeFileMeta(library, previous, []);
     return draft;
   }
 
   detach(key: string, stored = '') {
     if (this.stored) this.previous = { key: this.key, stored: this.stored };
+    if (this.storedFiles.length && this.key !== key) this.previousFilesKey = this.key;
     this.key = key;
     this.stored = stored;
+    this.storedFiles = this.library ? readFileMeta(this.library).get(key) ?? [] : [];
     if (this.editing) this.changed = true;
     void this.flush();
   }
@@ -237,6 +383,10 @@ export class Draft {
         this.rejected.files.length !== value.files.length ||
         this.rejected.files.some((file, i) => value.files[i] !== file))) this.rejected = undefined;
     if (!this.rejected) this.rejectedDrop = undefined;
+    if (!value.body.trim()) this.recoveredText.clear();
+    if (value.files.length > 0 || (!value.body.trim() && !value.files.length)) {
+      if (get(this.missingFiles).length) this.missingFiles.set([]);
+    }
     this.queuedPost = undefined;
     this.changed = !!this.editing;
     if (value.files.length < 2) value.split = false;
@@ -250,7 +400,19 @@ export class Draft {
     return this.rejected === post;
   }
 
+  claims(post: CapturePost, posts: CapturePost[]) {
+    if (this.recoveredText.has(post)) return true;
+    const entry = this.pending.find(e => e.posts === posts);
+    return !!entry && entry.recovered.includes(post);
+  }
+
   forgetRejection(post: CapturePost) {
+    this.recoveredText.delete(post);
+    for (const entry of this.pending) {
+      const idx = entry.recovered.indexOf(post);
+      if (idx !== -1) entry.recovered.splice(idx, 1);
+      if (entry.posts.length === 1 && entry.posts[0] === post) entry.drop = undefined;
+    }
     if (this.rejected === post) {
       this.rejected = undefined;
       this.rejectedDrop = undefined;
@@ -259,11 +421,17 @@ export class Draft {
 
   storedInTransfers(post: CapturePost, drop: QueuedDrop) {
     if (this.pending.length && !drop.memoryOnly) this.queuedPost ??= post;
+    const entry = this.pending.find(e => e.posts.length === 1 && e.posts[0] === post);
+    if (entry) entry.drop = drop;
     if (this.pending.length === 1 && this.pending[0].posts.length === 1 && !this.hasContent) this.rejectedDrop = drop;
   }
 
   get unsafeToClose() {
-    return !!(this.observer?.recovering(this) && this.value.files.length && !this.editing && !this.rejectedDrop) ||
+    const filesPersisted = Boolean(
+      (this.editing && !this.editing.memoryOnly && !this.changed) ||
+      (this.rejectedDrop && !this.rejectedDrop.memoryOnly)
+    );
+    return (this.value.files.length > 0 && !filesPersisted) ||
       !!(get(this.warning) && this.value.body) ||
       !!(this.rejected && this.rejectedDrop && this.value.body.trim() !== this.rejectedDrop.body);
   }
@@ -286,8 +454,49 @@ export class Draft {
       .filter(Boolean).join('\n');
   }
 
-  storageChanged(key: string | null, rows: Map<string, string>) {
-    if (!this.library || (key && key !== storageKey(this.library))) return;
+  private persistedFileNames(): string[] {
+    const filesPersisted = Boolean(
+      (this.editing?.draftKey && !this.editing.memoryOnly) ||
+      (this.rejectedDrop && !this.rejectedDrop.memoryOnly)
+    );
+    const pendingNames = this.pending
+      .filter(entry => !entry.staged)
+      .flatMap(entry => entry.value.files.map(file => file.name));
+    const liveNames = filesPersisted ? [] : this.value.files.map(file => file.name);
+    const names = [...pendingNames, ...liveNames];
+    if (names.length) return sanitizeFileNames(names);
+    return get(this.missingFiles);
+  }
+
+  private writeStorage(library: string, key: string, body: string, expected: string, previous?: PreviousDraft): DraftWarning | null {
+    const { warning, evicted } = write(library, key, body, expected, previous);
+    if (!warning && evicted.size) this.onEvicted?.(library, evicted);
+    return warning;
+  }
+
+  evictedFromStorage(evictedText: string) {
+    if (this.previous && evictedText === this.previous.stored) this.previous = undefined;
+    if (!this.stored || evictedText !== this.stored) return;
+    this.stored = '';
+    const body = this.persistedBody();
+    if (!body) {
+      if (get(this.warning) !== 'conflict') this.warning.set(null);
+      return;
+    }
+    if (get(this.warning) !== 'conflict') this.warning.set('evicted');
+  }
+
+  storageChanged(key: string | null, rows: Map<string, string>, fileRows?: Map<string, string[]>) {
+    if (!this.library) return;
+    if (key === filesStorageKey(this.library) || (!key && fileRows)) {
+      const nextFiles = fileRows?.get(this.key) ?? [];
+      if (!this.value.files.length && sameFileNames(get(this.missingFiles), this.storedFiles)) {
+        this.storedFiles = nextFiles;
+        if (!sameFileNames(get(this.missingFiles), nextFiles)) this.missingFiles.set([...nextFiles]);
+      }
+      if (key === filesStorageKey(this.library)) return;
+    }
+    if (key && key !== storageKey(this.library)) return;
     const current = rows.get(this.key) ?? '';
     // Another window owns a recovery preview until we edit or submit it here.
     if (this.untouched && this.observer?.recovering(this) && current !== this.stored) {
@@ -306,12 +515,24 @@ export class Draft {
     }
   }
 
+  private saveFilesMeta() {
+    if (!this.library) return;
+    const names = this.persistedFileNames();
+    if (this.previousFilesKey || !sameFileNames(names, this.storedFiles)) {
+      if (writeFileMeta(this.library, this.key, names, this.previousFilesKey)) {
+        this.previousFilesKey = undefined;
+        this.storedFiles = names;
+      }
+    }
+  }
+
   private saveText() {
     if (!this.library) return;
+    this.saveFilesMeta();
     const body = this.persistedBody();
     const text = limitDraftText(body);
     if (this.previous || text !== this.stored || get(this.warning) === 'conflict') {
-      const issue = write(this.library, this.key, text, this.stored, this.previous);
+      const issue = this.writeStorage(this.library, this.key, text, this.stored, this.previous);
       if (issue) {
         this.warning.set(body ? issue : null);
         return;
@@ -395,10 +616,12 @@ export class Draft {
     if (target.hasContent || target.pending.length || this.pending.length) return this;
     if (this.library && !this.editing && !this.rejectedDrop) {
       const body = limitDraftText(this.value.body);
-      if (write(this.library, target.key, body, target.stored, { key: this.key, stored: this.stored })) return this;
+      if (this.writeStorage(this.library, target.key, body, target.stored, { key: this.key, stored: this.stored })) return this;
       this.stored = '';
       target.stored = body;
     } else if (this.library && read(this.library).has(target.key)) return this;
+    const recovered = [...this.recoveredText];
+    const missing = get(this.missingFiles);
     if (this.editing && channel) {
       target.editingAllowedChannels = this.editingAllowedChannels;
       target.editingAllowedChannels.add(this.editing.channelId);
@@ -409,7 +632,10 @@ export class Draft {
       this.absorbedEditingIds = [];
     }
     target.set(this.value);
+    for (const post of recovered) target.recoveredText.add(post);
+    if (missing.length && !this.value.files.length) target.missingFiles.set(missing);
     target.flush();
+    if (missing.length) this.missingFiles.set([]);
     this.set(empty());
     this.flush();
     return target;
@@ -419,7 +645,8 @@ export class Draft {
   absorb(source: Draft, targetChannel?: Pick<Channel, 'id' | 'slug'>, deferFlush = false): boolean {
     if (source === this) return false;
     const incoming = source.value;
-    if (!incoming.body.trim() && !incoming.files.length && !source.editing) return false;
+    const sourceMissing = get(source.missingFiles);
+    if (!incoming.body.trim() && !incoming.files.length && !source.editing && !sourceMissing.length) return false;
     clearTimeout(this.timer);
     clearTimeout(source.timer);
     const before = this.value;
@@ -472,6 +699,16 @@ export class Draft {
       this.changed = true;
     }
 
+    for (const post of source.recoveredText) this.recoveredText.add(post);
+    source.recoveredText.clear();
+    if (mergedFiles.length > 0) {
+      if (get(this.missingFiles).length) this.missingFiles.set([]);
+    } else if (sourceMissing.length) {
+      const mergedMissing = mergeFileNames([get(this.missingFiles), sourceMissing]);
+      if (!sameFileNames(get(this.missingFiles), mergedMissing)) this.missingFiles.set(mergedMissing);
+    }
+    if (sourceMissing.length) source.missingFiles.set([]);
+
     this.untouched = false;
     this.state.set({ body: mergedBody, files: mergedFiles, split: mergedSplit });
     source.state.set(empty());
@@ -488,9 +725,12 @@ export class Draft {
     const posts = planPosts(original.body, original.files, original.split);
     if (!posts.length) return false;
     if (this.rejected?.transferId && posts.length === 1) posts[0].transferId = this.rejected.transferId;
+    const recovered = [...this.recoveredText];
+    this.recoveredText.clear();
     this.rejected = undefined;
     this.rejectedDrop = undefined;
     this.queuedPost = undefined;
+    if (get(this.missingFiles).length) this.missingFiles.set([]);
     const editing = this.editing;
     const allowedChannels = [...this.editingAllowedChannels];
     const absorbedIds = this.absorbedEditingIds.splice(0);
@@ -498,7 +738,7 @@ export class Draft {
     this.editing = undefined;
     this.editingAllowedChannels.clear();
     this.changed = false;
-    const entry = { value: original, posts, failed: false, staged: false };
+    const entry: Draft['pending'][number] = { value: original, posts, failed: false, staged: false, saved: 0, recovered };
     this.untouched = false;
     this.pending.push(entry);
     this.state.set(empty());
@@ -521,6 +761,7 @@ export class Draft {
         }
         if (absorbedIds.length) this.absorbedEditingIds.push(...absorbedIds);
         entry.failed = true;
+        entry.saved = saved;
         entry.value = saved ? {
           body: posts[saved].body,
           files: original.files.slice(saved),
@@ -532,6 +773,15 @@ export class Draft {
         const [only] = this.pending;
         if (this.pending.length === 1 && only.posts.length === 1 && !this.hasContent) {
           this.rejected = only.posts[0];
+          if (only.drop) this.rejectedDrop = only.drop;
+        }
+        for (const failed of this.pending) {
+          for (const post of failed.posts.slice(failed.saved)) {
+            if (!post.files.length) this.recoveredText.add(post);
+          }
+          if (!failed.staged) {
+            for (const post of failed.recovered) this.recoveredText.add(post);
+          }
         }
         const restored = this.pending.reduceRight((draft, entry) => combine(entry.value, draft), this.value);
         this.pending = [];
@@ -545,6 +795,12 @@ export class Draft {
 
 export function createDrafts(onTransfer?: TransferChanged, observer?: DraftObserver) {
   const session = new Map<string, Draft>();
+  const handleEvicted: EvictionHandler = (library, evicted) => {
+    for (const [evictedKey, evictedText] of evicted) {
+      const live = session.get(JSON.stringify([library, evictedKey]));
+      live?.evictedFromStorage(evictedText);
+    }
+  };
   function open(library: string | null, key: string, provisional?: string) {
     const id = JSON.stringify([library, key]);
     let draft = session.get(id);
@@ -553,13 +809,15 @@ export function createDrafts(onTransfer?: TransferChanged, observer?: DraftObser
         let previous = JSON.stringify([library, provisional]);
         if (!session.has(previous)) previous = JSON.stringify([null, provisional]);
         draft = session.get(previous);
-        if (!draft && provisional !== key && read(library).has(provisional)) draft = new Draft(library, provisional, onTransfer, observer);
+        if (!draft && provisional !== key && (read(library).has(provisional) || readFileMeta(library).has(provisional))) {
+          draft = new Draft(library, provisional, onTransfer, observer, handleEvicted);
+        }
         if (draft) {
           session.delete(previous);
           draft = draft.identify(library, key);
         }
       }
-      draft ??= new Draft(library, key, onTransfer, observer);
+      draft ??= new Draft(library, key, onTransfer, observer, handleEvicted);
       if (session.size >= draftLimit) {
         for (const [key, cached] of session) {
           if (cached.canEvict) session.delete(key);
@@ -599,9 +857,13 @@ export function createDrafts(onTransfer?: TransferChanged, observer?: DraftObser
       draft.detach(key, existing);
     },
     storageChanged(key: string | null) {
-      if (key && !key.startsWith(storagePrefix)) return;
-      const rows = key ? read(key.slice(storagePrefix.length)) : new Map<string, string>();
-      for (const draft of session.values()) draft.storageChanged(key, rows);
+      if (key && !key.startsWith(storagePrefix) && !key.startsWith(filesStoragePrefix)) return;
+      const library = key
+        ? key.slice(key.startsWith(storagePrefix) ? storagePrefix.length : filesStoragePrefix.length)
+        : null;
+      const rows = library && (!key || key.startsWith(storagePrefix)) ? read(library) : new Map<string, string>();
+      const fileRows = library && (!key || key.startsWith(filesStoragePrefix)) ? readFileMeta(library) : new Map<string, string[]>();
+      for (const draft of session.values()) draft.storageChanged(key, rows, fileRows);
     },
     unsafeToClose() {
       for (const draft of session.values()) if (draft.unsafeToClose) return true;
@@ -622,9 +884,35 @@ export function createDrafts(onTransfer?: TransferChanged, observer?: DraftObser
     flush(id: string) {
       for (const draft of session.values()) if (draft.owns(id)) return draft.flush();
     },
+    previewMergeDraft(library: string | null, sources: Array<Pick<Channel, 'id' | 'slug'>>): MergeDraftPreview {
+      if (!library || !sources.length) {
+        return { combinedBody: '', length: 0, limit: draftTextLimit, exceedsLimit: false, draftCount: 0 };
+      }
+      const stored = read(library);
+      const parts: string[] = [];
+      const seenKeys = new Set<string>();
+      for (const ch of sources) {
+        for (const key of [`channel:${ch.id}`, `pending:${ch.slug}`]) {
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
+          const live = session.get(JSON.stringify([library, key]));
+          const text = live ? live.value.body : (stored.get(key) ?? '');
+          if (text.trim()) parts.push(text);
+        }
+      }
+      const combinedBody = mergeDraftBodies(parts);
+      return {
+        combinedBody,
+        length: combinedBody.length,
+        limit: draftTextLimit,
+        exceedsLimit: combinedBody.length > draftTextLimit,
+        draftCount: parts.length
+      };
+    },
     mergeChannels(library: string | null, index: ChannelIndex): Array<{ from?: Draft; to: Draft; sourceId: string; targetId: string }> {
       if (!library || !index.hasRemaps) return [];
       const stored = read(library);
+      const storedFiles = readFileMeta(library);
       const grouped = new Map<string, { target: Channel; keys: { key: string; sourceId: string }[] }>();
 
       function addMapping(target: Channel | undefined, key: string, sourceId: string) {
@@ -650,7 +938,8 @@ export function createDrafts(onTransfer?: TransferChanged, observer?: DraftObser
         const activeSources = keys.filter(({ key }) => {
           const id = JSON.stringify([library, key]);
           const live = session.get(id);
-          return (live && live.hasWork) || Boolean(stored.get(key));
+          return (live && (live.hasWork || get(live.missingFiles).length > 0)) ||
+            Boolean(stored.get(key)) || Boolean(storedFiles.get(key)?.length);
         });
         if (!activeSources.length) continue;
 
@@ -665,14 +954,23 @@ export function createDrafts(onTransfer?: TransferChanged, observer?: DraftObser
             if (existing.canEvict) session.delete(sessionId);
           } else {
             const text = stored.get(key);
-            if (text) {
-              const cur = targetDraft.value;
-              const mergedBody = mergeDraftBodies([cur.body, text]);
-              if (mergedBody !== cur.body) {
-                targetDraft.set({ ...cur, body: mergedBody });
+            const files = storedFiles.get(key);
+            if (text || files?.length) {
+              if (text) {
+                const cur = targetDraft.value;
+                const mergedBody = mergeDraftBodies([cur.body, text]);
+                if (mergedBody !== cur.body) {
+                  targetDraft.set({ ...cur, body: mergedBody });
+                }
+                write(library, key, '', text);
+              }
+              if (files?.length) {
+                if (!targetDraft.value.files.length) {
+                  targetDraft.missingFiles.set(mergeFileNames([get(targetDraft.missingFiles), files]));
+                }
+                writeFileMeta(library, key, []);
               }
               touched = true;
-              write(library, key, '', text);
               moved.push({ to: targetDraft, sourceId, targetId: target.id });
             }
           }
@@ -735,7 +1033,9 @@ export class TransferDrafts {
       // File objects survive reordering and splitting. A new file with the same name is unrelated.
       const post = held.post.files.length
         ? held.post.files.map(file => byFile.get(file)).find(Boolean)
-        : posts.find(p => !p.files.length && !p.transferId && p.body === held.post.body);
+        : draft.claims(held.post, posts)
+          ? posts.find(p => p.body.length > 0) ?? posts[0]
+          : posts.find(p => !p.files.length && !p.transferId && p.body === held.post.body);
       if (!post) continue;
       if (!post.transferId) post.transferId = id;
       else if (post.transferId !== id) replaced.push(id);
@@ -763,7 +1063,15 @@ export class TransferDrafts {
     if (!post.files.length || post.files.includes(value.files[0])) {
       if (body.trim() === reviewed) {
         body = value.split && files.length ? planPosts(body, value.files, true)[1]?.body ?? '' : '';
-      } else if (body.startsWith(post.body + '\n')) body = body.slice(post.body.length + 1);
+      } else if (post.body) {
+        if (body.startsWith(post.body + '\n')) body = body.slice(post.body.length + 1);
+        else if (body.endsWith('\n' + post.body)) body = body.slice(0, -(post.body.length + 1));
+        else {
+          const marker = '\n' + post.body + '\n';
+          const idx = body.indexOf(marker);
+          if (idx !== -1) body = body.slice(0, idx) + '\n' + body.slice(idx + marker.length);
+        }
+      }
     }
     draft.set({ ...value, body, files });
     draft.flush();

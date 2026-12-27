@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { get } from 'svelte/store';
 import {
   applyChannelMerge,
   channelIndex,
@@ -360,12 +361,83 @@ test('drafts combine unsent text and staged files across merged source channels 
   assert.equal(persisted.some(([k]) => k === 'channel:ch-a' || k === 'channel:ch-b'), false);
   assert.equal(persisted.some(([k]) => k === 'channel:ch-c'), true);
 
-  // Clamping works safely when combined drafts exceed 64 KiB.
+  // Over-limit combined drafts stay intact in memory with a 'limit' warning instead of silently truncating.
   const hugeDraft = draftFor(lib, 'channel:ch-huge');
   hugeDraft.set({ body: 'x'.repeat(draftTextLimit - 10), files: [], split: false });
   const idx2 = channelIndex([chC], [chC], { by_id: { 'ch-huge': 'ch-c' }, by_slug: {} });
   draftFor.mergeChannels(lib, idx2);
-  assert.equal(draftFor(lib, 'channel:ch-c').value.body.length, draftTextLimit);
+  const mergedHuge = draftFor(lib, 'channel:ch-c');
+  assert.equal(mergedHuge.value.body.length, 'Draft from alpha\n\nDraft from beta'.length + 2 + (draftTextLimit - 10));
+  assert.equal(get(mergedHuge.warning), 'limit');
+  assert.equal(draftFor.unsafeToClose(), true);
+  assert.equal(createDrafts()(lib, 'channel:ch-c').value.body.length, draftTextLimit);
+});
+
+test('channel merge preserves full over-limit combined drafts at exact boundaries and flags previewMergeDraft (#20)', (t) => {
+  const storage = mockStorage(t);
+  const lib = 'lib-merge-bounds';
+
+  // Exact fit boundary: 32,767 + '\n\n' (2) + 32,767 = 65,536 === draftTextLimit.
+  const fitA = 'a'.repeat(32763) + 'EndA';
+  const fitB = 'b'.repeat(32763) + 'EndB';
+  assert.equal(fitA.length, 32767);
+  assert.equal(fitB.length, 32767);
+  storage.set(`wzyrm_drafts_v1:${lib}`, JSON.stringify([['channel:ch-a', fitA], ['channel:ch-b', fitB]]));
+  const fitDrafts = createDrafts();
+  const fitPreview = fitDrafts.previewMergeDraft(lib, [chA, chB]);
+  assert.equal(fitPreview.length, draftTextLimit);
+  assert.equal(fitPreview.exceedsLimit, false);
+  const chFit = { ...chA, id: 'ch-fit', slug: 'fit', name: 'Fit' };
+  const fitIdx = channelIndex([chFit], [chA, chB], { by_id: { 'ch-a': 'ch-fit', 'ch-b': 'ch-fit' }, by_slug: {} });
+  fitDrafts.mergeChannels(lib, fitIdx);
+  const fitTarget = fitDrafts(lib, 'channel:ch-fit');
+  assert.equal(fitTarget.value.body.length, draftTextLimit);
+  assert.ok(fitTarget.value.body.includes('EndA'));
+  assert.ok(fitTarget.value.body.endsWith('EndB'));
+  assert.equal(get(fitTarget.warning), null);
+  assert.equal(fitDrafts.unsafeToClose(), false);
+  assert.equal(createDrafts()(lib, 'channel:ch-fit').value.body, `${fitA}\n\n${fitB}`);
+
+  // Immediately above boundary: 32,768 + '\n\n' (2) + 32,768 = 65,538 > draftTextLimit.
+  const overA = 'a'.repeat(32764) + 'EndA';
+  const overB = 'b'.repeat(32764) + 'EndB';
+  assert.equal(overA.length, 32768);
+  assert.equal(overB.length, 32768);
+  storage.set(`wzyrm_drafts_v1:${lib}`, JSON.stringify([['channel:ch-a', overA], ['channel:ch-b', overB]]));
+  const overDrafts = createDrafts();
+  const overPreview = overDrafts.previewMergeDraft(lib, [chA, chB]);
+  assert.equal(overPreview.length, draftTextLimit + 2);
+  assert.equal(overPreview.exceedsLimit, true);
+  assert.ok(overPreview.combinedBody.endsWith('EndB'));
+  const chOver = { ...chA, id: 'ch-over', slug: 'over', name: 'Over' };
+  const overIdx = channelIndex([chOver], [chA, chB], { by_id: { 'ch-a': 'ch-over', 'ch-b': 'ch-over' }, by_slug: {} });
+  overDrafts.mergeChannels(lib, overIdx);
+  const overTarget = overDrafts(lib, 'channel:ch-over');
+  assert.equal(overTarget.value.body.length, draftTextLimit + 2);
+  assert.ok(overTarget.value.body.includes('EndA'));
+  assert.ok(overTarget.value.body.endsWith('EndB'));
+  assert.equal(get(overTarget.warning), 'limit');
+  assert.equal(overDrafts.unsafeToClose(), true);
+  assert.equal(createDrafts()(lib, 'channel:ch-over').value.body.length, draftTextLimit);
+
+  // Large merge: 40,000 + 40,000 -> 80,002 chars kept in memory with EndA and EndB intact.
+  const bigA = 'x'.repeat(39996) + 'EndA';
+  const bigB = 'y'.repeat(39996) + 'EndB';
+  storage.set(`wzyrm_drafts_v1:${lib}`, JSON.stringify([['channel:ch-a', bigA], ['channel:ch-b', bigB]]));
+  const bigDrafts = createDrafts();
+  const bigPreview = bigDrafts.previewMergeDraft(lib, [chA, chB]);
+  assert.equal(bigPreview.length, 80002);
+  assert.equal(bigPreview.exceedsLimit, true);
+  const chBig = { ...chA, id: 'ch-big', slug: 'big', name: 'Big' };
+  const bigIdx = channelIndex([chBig], [chA, chB], { by_id: { 'ch-a': 'ch-big', 'ch-b': 'ch-big' }, by_slug: {} });
+  bigDrafts.mergeChannels(lib, bigIdx);
+  const bigTarget = bigDrafts(lib, 'channel:ch-big');
+  assert.equal(bigTarget.value.body.length, 80002);
+  assert.ok(bigTarget.value.body.includes('EndA'));
+  assert.ok(bigTarget.value.body.endsWith('EndB'));
+  assert.equal(get(bigTarget.warning), 'limit');
+  assert.equal(bigDrafts.unsafeToClose(), true);
+  assert.equal(createDrafts()(lib, 'channel:ch-big').value.body.length, draftTextLimit);
 });
 
 test('favorites, recent channels, saved view modes, recent searches, and navHistory remap cleanly', (t) => {

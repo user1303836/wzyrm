@@ -15,7 +15,7 @@
   import { composerHeights, phoneLayout, visualViewportBounds } from '../lib/mobile';
   import type { UploadProgress } from '../lib/api';
   import { escape } from '../lib/focus';
-  import type { Draft } from '../lib/drafts';
+  import { formatMissingAttachments, type Draft } from '../lib/drafts';
   import type { DraftRecovery } from '../lib/composerDrafts';
   import type { Channel } from '../lib/types';
   import { clipboardFiles, isStagedImage, nameClipboardImages, type SavePosts } from '../lib/stagedFiles';
@@ -68,6 +68,7 @@
 
   const body = $derived($draft.body);
   const draftWarning = $derived(draft.warning);
+  const missingFiles = $derived(draft.missingFiles);
   let copyResult = $state<{ body: string; copied: boolean }>();
   const stagedFiles = $derived($draft.files);
   const placeholder = $derived(reply ? 'Write a reply...' : 'Drop anything...');
@@ -77,6 +78,7 @@
   let progressEl: HTMLDivElement | undefined = $state();
   let stagedEl: HTMLDivElement | undefined = $state();
   let warningEl: HTMLDivElement | undefined = $state();
+  let missingFilesEl: HTMLDivElement | undefined = $state();
   let fileInput: HTMLInputElement | undefined = $state();
   let textareaEl: HTMLTextAreaElement | undefined = $state();
   let textareaWidth = $state(0);
@@ -405,7 +407,7 @@
     const outerPad = compact ? 8 : 18;
     const recoveryChrome = recoveryEl ? recoveryEl.offsetHeight + 4 : 0;
     const progressChrome = progressEl ? progressEl.offsetHeight + 8 : 0;
-    const warningChrome = warningEl ? warningEl.offsetHeight : 0;
+    const warningChrome = (warningEl ? warningEl.offsetHeight : 0) + (missingFilesEl ? missingFilesEl.offsetHeight : 0);
     const stagedChild = stagedEl?.firstElementChild as HTMLElement | null;
     const stagedHeight = stagedChild ? stagedChild.offsetHeight : stagedEl?.scrollHeight ?? 0;
     const prevMax = textareaMaxHeight;
@@ -433,6 +435,7 @@
     void stagedFiles.length;
     void progress;
     void $draftWarning;
+    void $missingFiles.length;
     void body;
     if (!isMobile || !composerEl) {
       compactMobile = false;
@@ -653,11 +656,19 @@
       </div>
     {/if}
 
+    {#if $missingFiles.length > 0 && stagedFiles.length === 0}
+      <div bind:this={missingFilesEl} class="draft-warning" data-missing-attachments role="status">
+        <span>{formatMissingAttachments($missingFiles)}</span>
+        <button type="button" onclick={() => draft.dismissMissingFiles()}>Dismiss</button>
+      </div>
+    {/if}
+
     {#if $draftWarning && body}
-      <div bind:this={warningEl} class="draft-warning" role="alert">
+      <div bind:this={warningEl} class="draft-warning" data-draft-warning={$draftWarning} role="alert">
         <span>
           {#if $draftWarning === 'conflict'}Another window saved a different draft. Copy this text before leaving.
           {:else if $draftWarning === 'limit'}This draft is too long to recover in full. Copy it before leaving.
+          {:else if $draftWarning === 'evicted'}This draft is only in this tab because newer drafts used local storage. Copy it before leaving.
           {:else}Couldn’t save this draft on this device. Copy it before leaving.{/if}
         </span>
         <button type="button" onclick={copyDraft}>
@@ -776,6 +787,10 @@
     padding: 8px 10px 0;
     font-size: 12px;
     color: var(--ink-secondary);
+  }
+  .draft-warning span {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .draft-warning button {
     flex: none;

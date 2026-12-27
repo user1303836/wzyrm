@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createDrafts, draftLimit, draftTextLimit } from '../src/lib/drafts.ts';
+import { get } from 'svelte/store';
+import { createDrafts, draftLimit, draftTextLimit, formatMissingAttachments } from '../src/lib/drafts.ts';
 import { filterChannels, paletteChannels, palettePosition, rememberChannel } from '../src/lib/destinations.ts';
 import { clipboardFiles, insertFile, isStagedImage, keyboardMove, nameClipboardImages, planPosts } from '../src/lib/stagedFiles.ts';
 import { composerHeights } from '../src/lib/mobile.ts';
@@ -41,9 +42,11 @@ test('drafts isolate channels, threads, replies and libraries, and only text sur
     other.flush();
   }
   assert.equal(open('A', 'channel:1').value.files[0], file);
-  assert.ok(!JSON.stringify([...values]).includes('private.png'));
+  assert.ok(!(values.get('wzyrm_drafts_v1:A') ?? '').includes('private.png'));
+  assert.ok(!JSON.stringify([...values]).includes('local'));
   const reload = createDrafts();
   assert.deepEqual(reload('A', 'channel:1').value, value('  note\n#ideas  '));
+  assert.deepEqual(get(reload('A', 'channel:1').missingFiles), ['private.png']);
   assert.equal(reload('A', 'thread:1').value.body, 'Athread:1');
   assert.equal(reload('A', 'reply:1').value.body, 'Areply:1');
   assert.equal(reload('B', 'channel:1').value.body, 'Bchannel:1');
@@ -61,8 +64,128 @@ test('draft storage and merged drafts keep Unicode characters intact at the text
   target.set(value(prefix.slice(2)));
   source.set(value('🎵'));
   target.absorb(source);
-  assert.equal(target.value.body.length, prefix.length);
-  assert.ok(target.value.body.endsWith('\n\n'));
+  assert.equal(target.value.body, prefix.slice(2) + '\n\n🎵');
+  assert.equal(get(target.warning), 'limit');
+  assert.equal(open.unsafeToClose(), true);
+  const persisted = createDrafts()('A', 'channel:target').value.body;
+  assert.equal(persisted.length, prefix.length);
+  assert.ok(persisted.endsWith('\n\n'));
+});
+
+test('ordinary staged files trigger unsafeToClose across channels and persist missing-attachment notices across reload (#18)', async t => {
+  const values = storage(t);
+  const open = createDrafts();
+  const general = open('A', 'channel:general');
+  const notes = open('A', 'channel:notes');
+  const invoice = new File(['inv'], 'invoice.txt', { type: 'text/plain' });
+  const terms = new File(['terms'], 'terms.txt', { type: 'text/plain' });
+  general.set(value('Invoice attached', [invoice, terms]));
+  general.flush();
+  // Active or inactive staged files protect against silent unload loss.
+  assert.equal(general.unsafeToClose, true);
+  assert.equal(open.unsafeToClose(), true);
+  assert.deepEqual(get(general.missingFiles), []);
+  notes.set(value('Unrelated note'));
+  notes.flush();
+  assert.equal(notes.unsafeToClose, false);
+  assert.equal(open.unsafeToClose(), true);
+
+  // Forced reload restores the caption and surfaces lightweight missing-attachment metadata.
+  const afterReload = createDrafts();
+  const restored = afterReload('A', 'channel:general');
+  assert.equal(restored.value.body, 'Invoice attached');
+  assert.deepEqual(restored.value.files, []);
+  assert.deepEqual(get(restored.missingFiles), ['invoice.txt', 'terms.txt']);
+  assert.equal(formatMissingAttachments(get(restored.missingFiles)), 'Attachments need reattaching: invoice.txt, terms.txt');
+  assert.equal(afterReload.unsafeToClose(), false);
+
+  // Editing caption without clearing keeps the notice; dismissing clears it and removes metadata.
+  restored.set(value('Invoice attached (revised)'));
+  restored.flush();
+  assert.deepEqual(get(restored.missingFiles), ['invoice.txt', 'terms.txt']);
+  restored.dismissMissingFiles();
+  assert.deepEqual(get(restored.missingFiles), []);
+  assert.deepEqual(get(createDrafts()('A', 'channel:general').missingFiles), []);
+
+  // Attaching a replacement file, clearing text, or submitting each clear the notice.
+  const open2 = createDrafts();
+  const d2 = open2('A', 'channel:g2');
+  d2.set(value('With file', [invoice]));
+  d2.flush();
+  const r2 = createDrafts()('A', 'channel:g2');
+  assert.deepEqual(get(r2.missingFiles), ['invoice.txt']);
+  assert.equal(formatMissingAttachments(get(r2.missingFiles)), 'Attachment needs reattaching: invoice.txt');
+  r2.set(value('With file', [terms]));
+  assert.deepEqual(get(r2.missingFiles), []);
+  r2.set(value('With file', []));
+  assert.equal(r2.unsafeToClose, false);
+  r2.flush();
+  assert.equal(values.has('wzyrm_draft_files_v1:A'), false);
+
+  // Clearing text clears the post-reload notice.
+  const d3 = createDrafts()('A', 'channel:g3');
+  d3.set(value('Draft', [invoice]));
+  d3.flush();
+  const r3 = createDrafts()('A', 'channel:g3');
+  assert.deepEqual(get(r3.missingFiles), ['invoice.txt']);
+  r3.set(value(''));
+  r3.flush();
+  assert.deepEqual(get(r3.missingFiles), []);
+  assert.deepEqual(get(createDrafts()('A', 'channel:g3').missingFiles), []);
+
+  // Submitting clears the post-reload notice and removes metadata.
+  const d4 = createDrafts()('A', 'channel:g4');
+  d4.set(value('Draft', [invoice]));
+  d4.flush();
+  const r4 = createDrafts()('A', 'channel:g4');
+  assert.deepEqual(get(r4.missingFiles), ['invoice.txt']);
+  assert.equal(await r4.submit(async () => 1), true);
+  assert.deepEqual(get(r4.missingFiles), []);
+  assert.deepEqual(get(createDrafts()('A', 'channel:g4').missingFiles), []);
+});
+
+test('single-tab library budget eviction reconciles live drafts without false other-window conflicts (#21)', async t => {
+  storage(t);
+  const open = createDrafts();
+  const keys = ['channel:a', 'channel:b', 'channel:c', 'channel:d', 'channel:e'];
+  const drafts = keys.map(k => open('lib', k));
+  drafts.forEach((draft, i) => {
+    const ch = String.fromCharCode(65 + i);
+    draft.set(value(ch.repeat(53000)));
+    draft.flush();
+  });
+  const [draftA, , , , draftE] = drafts;
+  // A was evicted by THIS tab's write of E -> local-only 'evicted' warning (NOT 'conflict'), protected on unload.
+  assert.equal(get(draftA.warning), 'evicted');
+  assert.equal(open.unsafeToClose(), true);
+  assert.equal(createDrafts()('lib', 'channel:a').value.body, '');
+
+  // Free budget by clearing E, then replace A with a short note -> persists cleanly with zero conflict!
+  draftE.set(value(''));
+  await draftE.flush();
+  draftA.set(value('New note A for replacement'));
+  await draftA.flush();
+  assert.equal(get(draftA.warning), null);
+  assert.equal(open.unsafeToClose(), false);
+  assert.equal(createDrafts()('lib', 'channel:a').value.body, 'New note A for replacement');
+
+  // Genuine edit from another window after eviction is STILL protected as a real conflict.
+  const tab1 = createDrafts();
+  const tab1Drafts = keys.map(k => tab1('lib2', k));
+  tab1Drafts.forEach((draft, i) => {
+    draft.set(value(String.fromCharCode(65 + i).repeat(53000)));
+    draft.flush();
+  });
+  assert.equal(get(tab1Drafts[0].warning), 'evicted');
+  const tab2A = createDrafts()('lib2', 'channel:a');
+  tab2A.set(value('Other window wrote A'));
+  await tab2A.flush();
+  tab1.storageChanged('wzyrm_drafts_v1:lib2');
+  assert.equal(get(tab1Drafts[0].warning), 'conflict');
+  tab1Drafts[0].set(value('Tab 1 overwrite attempt'));
+  await tab1Drafts[0].flush();
+  assert.equal(get(tab1Drafts[0].warning), 'conflict');
+  assert.equal(createDrafts()('lib2', 'channel:a').value.body, 'Other window wrote A');
 });
 
 test('typing is debounced and successful submit clears storage before a pending timer can recreate it', async t => {
@@ -287,13 +410,17 @@ test('restoring a saved destination leaves the subscribed startup draft alone an
   const open = createDrafts();
   const early = open('lib', 'pending:notes');
   const seen = [];
+  const seenMissing = [];
   const close = early.subscribe(draft => seen.push(draft.body));
+  const closeMissing = early.missingFiles.subscribe(files => seenMissing.push(files));
   const file = image('waiting');
   early.set(value('new note', [file]));
   early.flush();
   const ready = open('lib', 'channel:id', 'pending:notes');
   close();
+  closeMissing();
   assert.deepEqual(seen, ['', 'new note']);
+  assert.deepEqual(seenMissing, [[]]);
   assert.deepEqual(ready.value, value('prior note\nnew note', [file]));
   const reload = createDrafts();
   assert.equal(reload('lib', 'pending:notes').value.body, '');

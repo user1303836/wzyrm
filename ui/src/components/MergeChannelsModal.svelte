@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import { mergeChannels, previewMergeChannels } from '../lib/api';
+  import { copyTextWithFallback } from '../lib/assetActions';
   import { channelLabel } from '../lib/channels';
   import { normalizeChannelDisplayName, validateMergeName } from '../lib/channelMerge';
+  import type { MergeDraftPreview } from '../lib/drafts';
   import { autofocus, escape, focusPanel, overlayDrag } from '../lib/focus';
   import { preventRepeatedEnter } from '../lib/hotkeys';
   import { formatTTL } from '../lib/format';
@@ -18,11 +20,13 @@
   let {
     sourceChannels,
     allChannels,
+    draftPreview = null,
     onClose,
     onMerged
   }: {
     sourceChannels: Channel[];
     allChannels: Channel[];
+    draftPreview?: MergeDraftPreview | null;
     onClose: () => void;
     onMerged: (result: MergeChannelsResponse) => void | Promise<void>;
   } = $props();
@@ -39,7 +43,13 @@
   let previewError = $state<string | null>(null);
   let submitting = $state(false);
   let submitError = $state<string | null>(null);
+  let copiedDraft = $state<'copied' | 'failed' | null>(null);
   let disposed = false;
+
+  async function copyCombinedDraft() {
+    if (!draftPreview?.combinedBody) return;
+    copiedDraft = (await copyTextWithFallback(draftPreview.combinedBody)) ? 'copied' : 'failed';
+  }
 
   onDestroy(() => {
     disposed = true;
@@ -342,6 +352,30 @@
           </div>
         {/if}
 
+        {#if draftPreview?.exceedsLimit}
+          <div
+            role="alert"
+            data-merge-draft-warning="true"
+            class="px-3 py-2.5 rounded-lg bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[var(--status-warn-ink)] text-[12px] leading-snug space-y-2"
+          >
+            <div class="flex items-start gap-2">
+              <Icon name="alert-circle" size={14} class="shrink-0 mt-0.5" />
+              <span>
+                Combined unsent drafts total <strong>{draftPreview.length.toLocaleString()}</strong> characters (over the {draftPreview.limit.toLocaleString()}-character autosave limit). The full text stays in the merged composer while this tab stays open, but only the first {draftPreview.limit.toLocaleString()} characters can be saved across a reload.
+              </span>
+            </div>
+            <div class="flex items-center justify-end">
+              <button
+                type="button"
+                onclick={copyCombinedDraft}
+                class="h-7 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11.5px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
+              >
+                {copiedDraft === 'copied' ? 'Copied combined draft' : copiedDraft === 'failed' ? 'Could not copy' : 'Copy combined draft'}
+              </button>
+            </div>
+          </div>
+        {/if}
+
         <!-- Merged channel name input + one-click keep chips -->
         <div class="space-y-2">
           <label for="merge-channel-name" class="block text-[12px] font-medium text-[var(--ink-primary)]">
@@ -490,6 +524,30 @@
             {/if}
           </p>
         </div>
+
+        {#if draftPreview?.exceedsLimit}
+          <div
+            role="alert"
+            data-merge-draft-warning="true"
+            class="px-3 py-2.5 rounded-lg bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[var(--status-warn-ink)] text-[12px] leading-snug space-y-2"
+          >
+            <div class="flex items-start gap-2">
+              <Icon name="alert-circle" size={14} class="shrink-0 mt-0.5" />
+              <span>
+                Combined unsent drafts total <strong>{draftPreview.length.toLocaleString()}</strong> characters (over the {draftPreview.limit.toLocaleString()}-character autosave limit). Copy before merging if you plan to reload before sending.
+              </span>
+            </div>
+            <div class="flex items-center justify-end">
+              <button
+                type="button"
+                onclick={copyCombinedDraft}
+                class="h-7 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11.5px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
+              >
+                {copiedDraft === 'copied' ? 'Copied combined draft' : copiedDraft === 'failed' ? 'Could not copy' : 'Copy combined draft'}
+              </button>
+            </div>
+          </div>
+        {/if}
 
         {#if previewError || submitError}
           <div role="alert" class="px-3 py-2 rounded-lg bg-[var(--status-danger-soft)] text-[var(--status-danger-ink)] text-[12px] leading-snug flex items-start gap-2">

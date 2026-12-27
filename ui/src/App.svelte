@@ -611,6 +611,7 @@
 
   type ToastOptions = {
     undoKey?: string;
+    retryIds?: string[];
     actionLabel?: string;
     onAction?: () => void;
     secondary?: { label: string; run: () => void };
@@ -1159,6 +1160,14 @@
     }, opts?.durationMs ?? 3200);
   }
 
+  function retireRetryToast(ids: Iterable<string>) {
+    if (!toast?.retryIds?.length) return;
+    const done = new Set(ids);
+    const remaining = toast.retryIds.filter(id => !done.has(id));
+    if (!remaining.length) { if (toastTimer) clearTimeout(toastTimer); toast = null; }
+    else if (remaining.length < toast.retryIds.length) toast = { ...toast, retryIds: remaining };
+  }
+
   function offerUndo(message: string, run: UndoAction['run'], key?: string, label = 'Undo') {
     const action = { run, key };
     undo.push(action);
@@ -1374,7 +1383,7 @@
     pendingSaves.clear();
   }
 
-  function confirmSaved(posts: Item[], partial?: { summary: string; retry?: () => void; wrap?: boolean }) {
+  function confirmSaved(posts: Item[], partial?: { summary: string; retry?: () => void; retryIds?: string[]; wrap?: boolean }) {
     if (!posts.length) return;
     const routes = new Map<string, UndoAction>();
     for (const item of posts) {
@@ -1404,7 +1413,7 @@
       const secondary = partial?.retry ? { label: 'Retry', run: partial.retry }
         : actionLabel === 'Show' && reverse ? { label: 'Undo', run: reverse } : undefined;
       showToast(partial ? `${message} · ${partial.summary}` : message, {
-        actionLabel, durationMs: 7000, wrap: partial?.wrap,
+        actionLabel, durationMs: 7000, wrap: partial?.wrap, retryIds: partial?.retryIds,
         onAction: actionLabel === 'Show' ? () => showIncoming(item) : reverse,
         secondary
       });
@@ -3185,8 +3194,7 @@
         const next = remaining.get(old.id);
         if (old.libraryId === library && (next?.channelId !== old.channelId ||
             (old.state === 'editing') !== (next?.state === 'editing'))) {
-          transferDrafts.release(old);
-          draftFor.discard(old.id);
+          transferDrafts.release(old); draftFor.discard(old.id); retireRetryToast([old.id]);
         }
       }
     }
@@ -4301,7 +4309,7 @@
             continue;
           }
           const saved = await duringUpload([drop.id], () => sendDrop(drop, { isCurrent }));
-          transferDrafts.release(drop);
+          transferDrafts.release(drop); retireRetryToast([drop.id]);
           if (saved && isCurrent()) {
             confirmedCapture(wasEmpty, saved);
             upsertLocalItem(saved);
@@ -4356,16 +4364,14 @@
         if (drop.sentItemId) return;
         if (!channel || channel.id !== target) return showToast('Choose an available channel in Transfers.');
         const moved = await updateOfflineDrop(changeDestination(drop, channel));
-        transferDrafts.release(drop);
-        draftFor.discard(id);
-        draftFor.recover(moved);
+        transferDrafts.release(drop); draftFor.discard(id); retireRetryToast([id]); draftFor.recover(moved);
         return;
       }
       if (action === 'restore') {
         if (drop.sentItemId) return;
         if (!channel) return showToast('Choose an available channel in Transfers.');
         const editing = await editOfflineDrop(drop);
-        transferDrafts.release(drop);
+        transferDrafts.release(drop); retireRetryToast([id]);
         const draft = draftFor.recover(editing);
         if (!draft || revision !== connectionRevision) return;
         const threadId = editing.threadId ?? null;
@@ -4380,8 +4386,7 @@
         return;
       }
       await removeOfflineDrop(id);
-      transferDrafts.release(drop);
-      draftFor.discard(id);
+      transferDrafts.release(drop); draftFor.discard(id); retireRetryToast([id]);
       if (revision !== connectionRevision) return;
       offerUndo('Discarded queued item', async () => {
         await enqueueOfflineDrop(drop);
@@ -4765,6 +4770,7 @@
         onProgress: p => { if (isCurrent()) uploadProgress = p; },
         onStaged: drops => {
           for (const id of replaced) transferDrafts.submitted(id);
+          retireRetryToast([...replaced, ...drops.map(d => d.id)]);
           const warning = drops.find(d => d.memoryOnly)?.memoryOnly;
           if (!warning) draft?.staged(posts);
           if (!isCurrent()) return;
@@ -4787,7 +4793,7 @@
           if (isCurrent() && result.state === 'queued') isOffline = true;
         } else {
           saved++;
-          if (post.transferId) transferDrafts.submitted(post.transferId);
+          if (post.transferId) { transferDrafts.submitted(post.transferId); retireRetryToast([post.transferId]); }
           if (result && isCurrent()) {
             confirmedCapture(wasEmpty, result);
             upsertLocalItem(result);
@@ -4816,11 +4822,11 @@
         else if (queued.state === 'queued') showToast('Waiting to sync', jump);
         else showToast(queued.state === 'auth_required' ? "Couldn't save. Sign in to retry." :
           queued.lastError === unavailableDestination ? `Couldn't save. ${unavailableDestination}` : "Couldn't save", {
-          actionLabel: 'Retry', onAction: retry, durationMs: 5000
+          actionLabel: 'Retry', onAction: retry, durationMs: 5000, retryIds: targetIds
         });
         confirmSaved(posted, queued.memoryOnly ? { summary: 'Keep this window open until all are saved.', wrap: true }
           : queued.state === 'queued' ? { summary: `${targetIds.length} waiting to sync` }
-          : { summary: `${targetIds.length} failed`, retry });
+          : { summary: `${targetIds.length} failed`, retry, retryIds: targetIds });
       } else if (posted.length) confirmSaved(posted);
       else showToast(deletedCaptureMessage);
     } catch (err) {
@@ -7964,6 +7970,7 @@
       bind:this={mergeModalRef}
       sourceChannels={pendingMergeChannels}
       allChannels={channels}
+      draftPreview={activeLibraryId ? draftFor.previewMergeDraft(activeLibraryId, pendingMergeChannels) : null}
       onClose={() => { pendingMergeChannels = null; }}
       onMerged={async (result) => {
         pendingMergeChannels = null;
