@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createClipSaver, deletedCaptureMessage, failedDrop, newCapture, saveCaptures, sendDrop } from '../src/lib/capture.ts';
+import { createClipSaver, createShelfReferenceSender, deletedCaptureMessage, failedDrop, newCapture, saveCaptures, sendDrop } from '../src/lib/capture.ts';
 import { createDrafts, TransferDrafts } from '../src/lib/drafts.ts';
 import * as offline from '../src/lib/offline.ts';
 const { canRetryDrop, editOfflineDrop, listOfflineDrops, removeOfflineDrop } = offline;
@@ -494,4 +494,26 @@ test('createClipSaver clears its cached capture_id after 410 capture_deleted so 
   assert.equal(saved.id, 'new-clip-item');
   assert.equal(captureIds.length, 2);
   assert.ok(captureIds[0] && captureIds[1] && captureIds[0] !== captureIds[1]);
+});
+
+test('createShelfReferenceSender reuses capture_id on transient failure, resets on 410 capture_deleted, and succeeds on next send', async t => {
+  const captureIds = [];
+  t.mock.method(globalThis, 'fetch', async (_, { body }) => {
+    const parsed = JSON.parse(body);
+    captureIds.push(parsed.capture_id);
+    if (captureIds.length === 1) throw new TypeError('response lost');
+    if (captureIds.length === 2) {
+      return Response.json({ code: 'capture_deleted', error: 'capture was already saved and deleted' }, { status: 410 });
+    }
+    return Response.json({ id: 'fresh-shelf-post' });
+  });
+  const sendShelf = createShelfReferenceSender();
+  const entries = [{ item_id: 'item-1' }];
+  await assert.rejects(sendShelf('ch', 'note', entries), /response lost/);
+  await assert.rejects(sendShelf('ch', 'note', entries), new RegExp(deletedCaptureMessage));
+  const saved = await sendShelf('ch', 'note', entries);
+  assert.equal(saved.id, 'fresh-shelf-post');
+  assert.equal(captureIds.length, 3);
+  assert.equal(captureIds[0], captureIds[1]);
+  assert.notEqual(captureIds[1], captureIds[2]);
 });

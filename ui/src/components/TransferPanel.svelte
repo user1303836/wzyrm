@@ -60,7 +60,7 @@
         {/if}
         <div class="flex items-center gap-1">
           <span class="font-medium" class:failed>
-            {drop.uploading ? 'Uploading…' : editing ? 'Editing in composer' : drop.sentItemId ? 'Saved to hub' :
+            {drop.uploading ? 'Uploading…' : editing ? 'Editing in composer' : drop.sentItemId === 'deleted' ? 'Deleted on hub' : drop.sentItemId ? 'Saved to hub' :
               failed ? "Couldn't save" : 'Waiting to sync'}
           </span>
           {#if canRetryDrop(drop, true)}

@@ -1,7 +1,8 @@
-import { createThread, getEffectiveHubUrl, HttpError, postItem, savePiece, type UploadProgress } from './api.ts';
+import { createThread, getEffectiveHubUrl, HttpError, postItem, postShelfReference, savePiece, type UploadProgress } from './api.ts';
 import { detectDefaultDevice } from './format.ts';
 import { mediaSource, type Region } from './pieces.ts';
 import { duringUpload, removeOfflineDrop, stageOfflineDrops, updateOfflineDrop } from './offline.ts';
+import type { ShelfTarget } from './shelf';
 import type { CapturePost } from './stagedFiles';
 import type { Attachment, Channel, Item, QueuedDrop } from './types';
 
@@ -81,6 +82,28 @@ export function createClipSaver(onMissingTools: () => void) {
       }
       if (error instanceof TypeError) throw new Error('Could not reach the hub. Try saving the clip again.');
       throw error;
+    }
+  };
+}
+
+export function createShelfReferenceSender() {
+  let attempt: { key: string; id: string } | undefined;
+  return async (channelId: string, body: string, entries: ShelfTarget[], threadId?: string) => {
+    const key = JSON.stringify([channelId, threadId, body]);
+    if (attempt?.key !== key) attempt = { key, id: captureId() };
+    try {
+      const item = await postShelfReference(channelId, body, entries, threadId, attempt.id);
+      attempt = undefined;
+      return item;
+    } catch (err) {
+      if (isDeletedCaptureError(err)) {
+        attempt = undefined;
+        throw new Error(deletedCaptureMessage);
+      }
+      if (err instanceof HttpError && err.status === 404) {
+        throw new Error('That destination is no longer available.');
+      }
+      throw err instanceof Error ? err : new Error('Could not save the collection.');
     }
   };
 }

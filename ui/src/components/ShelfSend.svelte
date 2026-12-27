@@ -2,7 +2,7 @@
   import { isPlainEnter, isPlainKey, preventRepeatedEnter } from '../lib/hotkeys';
   import { onDestroy, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
-  import { HttpError, postShelfReference } from '../lib/api';
+  import { createShelfReferenceSender } from '../lib/capture';
   import { channelIndex, channelLabel, isPermanentChannel, permanentDestination } from '../lib/channels';
   import { formatTTL } from '../lib/format';
   import { autofocus, rovingList } from '../lib/focus';
@@ -47,7 +47,7 @@
   const short = new MediaQuery('(max-height: 344px)');
   let saveMode = $state(false);
   let disposed = false;
-  let attempt: { key: string; id: string } | undefined;
+  const sendShelf = createShelfReferenceSender();
   let list = $state<HTMLDivElement>();
 
   const rows = $derived.by(() => {
@@ -74,14 +74,11 @@
     error = '';
     const thread = target?.thread;
     const body = note.trim();
-    const key = JSON.stringify([channel.id, thread?.id, body]);
-    if (attempt?.key !== key) attempt = { key, id: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}` };
     try {
-      const item = await postShelfReference(channel.id, body, shelfTargets(entries), thread?.id, attempt.id);
+      const item = await sendShelf(channel.id, body, shelfTargets(entries), thread?.id);
       if (!disposed) onPosted(item);
     } catch (err) {
-      error = err instanceof HttpError && err.status === 404 ? 'That destination is no longer available.'
-        : err instanceof Error ? err.message : 'Could not save the collection.';
+      error = err instanceof Error ? err.message : 'Could not save the collection.';
     } finally { busy = false; }
   }
 
