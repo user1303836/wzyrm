@@ -403,3 +403,269 @@ test('an oldest-first saved Stream uses search offsets through the transition to
   await feed.locator(`article[data-item-id="${ids.at(-1)}"]`).waitFor();
   assert.ok((await layout(feed)).gap <= 1);
 });
+
+async function tallMediaChannel({ home, page }, total) {
+  const png = await (await page.request.get('/icon-512.png')).body();
+  const hash = createHash('sha256').update(png).digest('hex');
+  const dir = join(home, 'blobs', hash.slice(0, 2), hash.slice(2, 4));
+  mkdirSync(dir, { recursive: true });
+  const thumb = join(dir, hash);
+  writeFileSync(thumb, png);
+  const db = new DatabaseSync(join(home, 'wzyrm.db'));
+  const ids = [];
+  try {
+    db.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
+    const channel = db.prepare("SELECT id FROM channels WHERE slug='general'").get().id;
+    const item = db.prepare(`INSERT INTO items(id,seq,channel_id,body,created_at,updated_at,source_device)
+      VALUES(?,?,?,?,?,?,'Desk')`);
+    const image = db.prepare(`INSERT INTO attachments(id,item_id,kind,filename,mime_type,size_bytes,blob_hash,
+      created_at,width,height,thumb_path) VALUES(?,?,'image',?,'image/png',?,?,?,1080,1440,?)`);
+    const video = db.prepare(`INSERT INTO attachments(id,item_id,kind,filename,mime_type,size_bytes,blob_hash,
+      created_at,width,height,duration_ms,thumb_path) VALUES(?,?,'video',?,'video/mp4',?,?,?,1080,1920,12000,?)`);
+    const link = db.prepare(`INSERT INTO link_embeds(id,item_id,url,domain,title,description,status,created_at)
+      VALUES(?,?,?,?,?,?, 'ready', ?)`);
+    for (let n = 1; n <= total; n++) {
+      const id = String(n).padStart(26, '0');
+      ids.push(id);
+      const stamp = new Date(Date.UTC(2026, 1, 1, 0, n * 185)).toISOString();
+      const slot = (n - 1) % 51;
+      item.run(id, n, channel, `Media entry ${n}`, stamp, stamp);
+      // Mirror tall multi-photo/multi-video shape: 35-photo grids, 27-photo grid, 20-photo + embed,
+      // 4-video vertical stack, 2-video + image + embed, 9-photo 3x3 grids, and compact 2-photo embeds.
+      let photos = 0;
+      let vids = 0;
+      let hasLink = false;
+      if (slot === 11 || slot === 12) { photos = 35; }
+      else if (slot === 17) { photos = 27; }
+      else if (slot === 46) { photos = 20; hasLink = true; }
+      else if (slot === 10 || slot === 47) { photos = 12; hasLink = slot === 47; }
+      else if (slot === 23) { vids = 4; }
+      else if (slot === 25) { vids = 2; photos = 1; hasLink = true; }
+      else if (slot === 35 || slot === 38 || slot === 39 || slot === 40) { photos = 2; hasLink = true; }
+      else if (slot % 3 === 0) { photos = 9; hasLink = slot % 6 === 0; }
+      else if (slot % 4 === 1) { vids = 1; hasLink = true; }
+      else { photos = 4; }
+      for (let p = 0; p < photos; p++) {
+        image.run(`img-${n}-${p}`, id, `frame-${n}-${p}.png`, png.length, hash, stamp, thumb);
+      }
+      for (let v = 0; v < vids; v++) {
+        video.run(`vid-${n}-${v}`, id, `clip-${n}-${v}.mp4`, png.length, hash, stamp, thumb);
+      }
+      if (hasLink) {
+        link.run(
+          `lnk-${n}`, id, `https://example.org/gallery/${n}`, 'example.org',
+          `Gallery ${n}`, `Archived caption for media entry ${n}.`, stamp
+        );
+      }
+    }
+    db.exec(`INSERT INTO items_fts(item_id,body) SELECT id,body FROM items;
+      UPDATE meta SET value='${total}' WHERE key='seq'; COMMIT`);
+    return ids;
+  } finally {
+    db.close();
+  }
+}
+
+async function trackStreamScroll(page, direction, run) {
+  await page.evaluate(sel => {
+    const feed = document.querySelector(sel);
+    window.__streamProbe = { blanks: 0, samples: [], running: true };
+    const record = kind => {
+      const bounds = feed.getBoundingClientRect();
+      let first = null;
+      let last = null;
+      for (const el of feed.querySelectorAll('[data-stream-index]')) {
+        const r = el.getBoundingClientRect();
+        if (r.height > 0 && r.bottom > bounds.top + 1 && r.top < bounds.bottom - 1) {
+          const idx = Number(el.dataset.streamIndex);
+          if (first === null) first = idx;
+          last = idx;
+        }
+      }
+      if (first === null) window.__streamProbe.blanks++;
+      window.__streamProbe.samples.push({ kind, first, last, top: Math.round(feed.scrollTop) });
+    };
+    window.__streamProbe.onScroll = () => record('scroll');
+    feed.addEventListener('scroll', window.__streamProbe.onScroll, { passive: true });
+    const step = () => {
+      if (!window.__streamProbe.running) return;
+      record('raf');
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }, feedSelector);
+  await run();
+  await page.waitForTimeout(100);
+  const result = await page.evaluate(sel => {
+    const feed = document.querySelector(sel);
+    window.__streamProbe.running = false;
+    feed.removeEventListener('scroll', window.__streamProbe.onScroll);
+    return { blanks: window.__streamProbe.blanks, samples: window.__streamProbe.samples };
+  }, feedSelector);
+  const reversals = [];
+  let prev = null;
+  for (const s of result.samples) {
+    const cur = direction === 'up' ? s.first : s.last;
+    if (cur === null) continue;
+    if (prev !== null && ((direction === 'up' && cur > prev) || (direction === 'down' && cur < prev))) {
+      reversals.push({ from: prev, to: cur, top: s.top, kind: s.kind });
+    }
+    prev = cur;
+  }
+  return { blanks: result.blanks, reversals, samples: result.samples.length };
+}
+
+test('51-post tall-media Stream scrolls smoothly, flings rapidly, and jumps by scrollbar without blanks or reversals', { timeout: 45000 }, async t => {
+  const hub = await workspace(t);
+  const { page, feed } = hub;
+  const ids = await tallMediaChannel(hub, 51);
+  await page.goto('/#channel/general');
+  await feed.locator(`article[data-item-id="${ids.at(-1)}"]`).waitFor();
+  const initial = await layout(feed);
+  assert.equal(initial.visible.at(-1)?.id, ids.at(-1));
+  assert.ok(initial.gap <= 1 && initial.top > 10000);
+  await page.mouse.move(760, 420);
+
+  // Small upward scroll must release bottom pin and stay scrolled up.
+  const nudge = await feed.evaluate(async el => {
+    const before = el.scrollTop;
+    el.scrollTop = Math.max(0, before - 16);
+    await new Promise(r => setTimeout(r, 100));
+    return { before, after: el.scrollTop };
+  });
+  assert.ok(nudge.after <= nudge.before - 10, JSON.stringify(nudge));
+  await feed.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await delay(60);
+
+  // Cold unmeasured fast fling UP reproduces v0.4.34 blank spacers and backward/forward teleports.
+  const flingUp = await trackStreamScroll(page, 'up', async () => {
+    for (let i = 0; i < 40; i++) {
+      if ((await feed.evaluate(el => el.scrollTop)) <= 0) break;
+      await page.mouse.wheel(0, -2400);
+      await delay(18);
+    }
+  });
+  assert.equal(flingUp.blanks, 0, JSON.stringify(flingUp));
+  assert.deepEqual(flingUp.reversals, []);
+  assert.equal((await layout(feed)).visible[0]?.id, ids[0]);
+
+  // Cold reload and direct scrollbar jumps (-5000px) must never hit blank spacers or reverse.
+  await page.reload();
+  await feed.locator(`article[data-item-id="${ids.at(-1)}"]`).waitFor();
+  await delay(60);
+  const thumbJumpUp = await trackStreamScroll(page, 'up', async () => {
+    for (let i = 0; i < 20; i++) {
+      if ((await feed.evaluate(el => el.scrollTop)) <= 0) break;
+      await feed.evaluate(el => { el.scrollTop = Math.max(0, el.scrollTop - 5000); });
+      await delay(25);
+    }
+  });
+  assert.equal(thumbJumpUp.blanks, 0, JSON.stringify(thumbJumpUp));
+  assert.deepEqual(thumbJumpUp.reversals, []);
+
+  // Smooth wheel DOWN then UP across the full channel.
+  const smoothDown = await trackStreamScroll(page, 'down', async () => {
+    for (let i = 0; i < 180; i++) {
+      if ((await feed.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)) <= 2) break;
+      await page.mouse.wheel(0, 360);
+      await delay(8);
+    }
+  });
+  assert.equal(smoothDown.blanks, 0, JSON.stringify(smoothDown));
+  assert.deepEqual(smoothDown.reversals, []);
+
+  const smoothUp = await trackStreamScroll(page, 'up', async () => {
+    for (let i = 0; i < 180; i++) {
+      if ((await feed.evaluate(el => el.scrollTop)) <= 0) break;
+      await page.mouse.wheel(0, -360);
+      await delay(8);
+    }
+  });
+  assert.equal(smoothUp.blanks, 0, JSON.stringify(smoothUp));
+  assert.deepEqual(smoothUp.reversals, []);
+  assert.equal((await layout(feed)).visible[0]?.id, ids[0]);
+});
+
+test('350-post tall-media virtualized Stream pages across boundaries without blanks, reversals, or resize drift', { timeout: 60000 }, async t => {
+  const hub = await workspace(t);
+  const { page, feed } = hub;
+  const total = 350;
+  const ids = await tallMediaChannel(hub, total);
+  await page.goto('/#channel/general');
+  await feed.locator(`article[data-item-id="${ids.at(-1)}"]`).waitFor();
+  const bottom = await layout(feed);
+  assert.equal(bottom.visible.at(-1)?.id, ids.at(-1));
+  assert.ok(bottom.gap <= 1);
+  await page.mouse.move(760, 420);
+
+  // Page through all 4 batches (100 -> 200 -> 300 -> 350), confirming virtualization engages and anchors hold.
+  for (const nextLoaded of [200, 300, 350]) {
+    const pending = await holdPage(page);
+    await feed.evaluate(el => { el.scrollTop = 200; });
+    const { resume } = await pending();
+    const { visible } = await layout(feed);
+    assert.ok(visible.length > 0);
+    await resume();
+    await feed.locator(`[data-stream-index="${nextLoaded - 1}"]`).waitFor({ state: 'attached' });
+    await assertPosition(feed, ...visible);
+  }
+  const mountedCount = await feed.locator('[data-stream-index]').count();
+  assert.ok(mountedCount > 0 && mountedCount < 80, `expected virtual window, got ${mountedCount} mounted rows`);
+
+  // Return to bottom and test full virtualized upward/downward sweeps through unmeasured tall cards.
+  await page.getByRole('button', { name: 'Jump to latest' }).click();
+  await feed.locator(`article[data-item-id="${ids.at(-1)}"]`).waitFor();
+  await delay(100);
+  await page.mouse.move(760, 420);
+
+  const flingUp = await trackStreamScroll(page, 'up', async () => {
+    for (let i = 0; i < 160; i++) {
+      if ((await feed.evaluate(el => el.scrollTop)) <= 0) break;
+      await page.mouse.wheel(0, -2200);
+      await delay(16);
+    }
+  });
+  assert.equal(flingUp.blanks, 0, JSON.stringify(flingUp));
+  assert.deepEqual(flingUp.reversals, []);
+  assert.equal((await layout(feed)).visible[0]?.id, ids[0]);
+
+  const flingDown = await trackStreamScroll(page, 'down', async () => {
+    for (let i = 0; i < 160; i++) {
+      if ((await feed.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)) <= 2) break;
+      await page.mouse.wheel(0, 2200);
+      await delay(16);
+    }
+  });
+  assert.equal(flingDown.blanks, 0, JSON.stringify(flingDown));
+  assert.deepEqual(flingDown.reversals, []);
+
+  // Scrollbar jumps across the entire 350-post virtualized stream must never expose blank spacers or reverse.
+  const thumbUp = await trackStreamScroll(page, 'up', async () => {
+    for (let i = 0; i < 70; i++) {
+      if ((await feed.evaluate(el => el.scrollTop)) <= 0) break;
+      await feed.evaluate(el => { el.scrollTop = Math.max(0, el.scrollTop - 5000); });
+      await delay(20);
+    }
+  });
+  assert.equal(thumbUp.blanks, 0, JSON.stringify(thumbUp));
+  assert.deepEqual(thumbUp.reversals, []);
+
+  // Mid-feed width resize must keep the visible card anchored within 2px.
+  await feed.evaluate(el => { el.scrollTop = Math.round(el.scrollHeight * 0.45); });
+  await delay(80);
+  const midBefore = (await layout(feed)).visible[0];
+  assert.ok(midBefore);
+  await page.setViewportSize({ width: 1080, height: 900 });
+  await delay(80);
+  const midAfter = (await layout(feed)).visible.find(row => row.id === midBefore.id);
+  assert.ok(midAfter, 'visible anchor disappeared after width resize');
+  assert.ok(Math.abs(midAfter.y - midBefore.y) <= 2, JSON.stringify({ midBefore, midAfter }));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await delay(80);
+
+  await page.getByRole('button', { name: 'Jump to latest' }).click();
+  await feed.locator(`article[data-item-id="${ids.at(-1)}"]`).waitFor();
+  const latest = await layout(feed);
+  assert.equal(latest.visible.at(-1)?.id, ids.at(-1));
+  assert.ok(latest.gap <= 1);
+});

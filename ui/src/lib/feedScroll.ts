@@ -12,6 +12,7 @@ export interface FeedAnchor {
 export type HistoryDirection = 'older' | 'newer';
 type RevealRow = (id: string, rowKey?: string) => void | (() => void);
 const windows = new WeakMap<HTMLElement, RevealRow>();
+const scrollSyncs = new WeakMap<HTMLElement, (syncedTop: number) => void>();
 
 export function hasFeedWindow(viewport: HTMLElement) {
   return windows.has(viewport);
@@ -20,6 +21,21 @@ export function hasFeedWindow(viewport: HTMLElement) {
 export function registerFeedWindow(viewport: HTMLElement, reveal: RevealRow) {
   windows.set(viewport, reveal);
   return () => { windows.delete(viewport); };
+}
+
+// Programmatic scroll compensation must advance feedScroll's lastTop synchronously so the async
+// scroll event cannot be mistaken for a user downward scroll near the bottom.
+export function adjustFeedScroll(viewport: HTMLElement, delta: number) {
+  if (!delta) return viewport.scrollTop;
+  viewport.scrollTop = Math.max(0, viewport.scrollTop + delta);
+  scrollSyncs.get(viewport)?.(viewport.scrollTop);
+  return viewport.scrollTop;
+}
+
+export function setFeedScrollTop(viewport: HTMLElement, top: number) {
+  viewport.scrollTop = Math.max(0, top);
+  scrollSyncs.get(viewport)?.(viewport.scrollTop);
+  return viewport.scrollTop;
 }
 
 function rowKey({ dataset }: HTMLElement) {
@@ -55,7 +71,10 @@ export function restoreFeedAnchor(viewport: HTMLElement, anchor: FeedAnchor, swi
   const offset = switching
     ? Math.max(0, Math.min(anchor.offset, viewport.clientHeight - rect.height))
     : anchor.offset <= -rect.height ? 0 : anchor.offset;
-  if (!switching || top < 0 || top + rect.height > viewport.clientHeight) viewport.scrollTop += top - offset;
+  if (!switching || top < 0 || top + rect.height > viewport.clientHeight) {
+    viewport.scrollTop += top - offset;
+    scrollSyncs.get(viewport)?.(viewport.scrollTop);
+  }
   sync?.();
   return row;
 }
@@ -100,6 +119,8 @@ export function createFeedScroll(jumpId?: string) {
 
     const nativeAnchor = viewport.style.overflowAnchor;
     let lastTop = viewport.scrollTop;
+    const syncTop = (syncedTop: number) => { lastTop = syncedTop; };
+    scrollSyncs.set(viewport, syncTop);
     function align() {
       // A live post can mount the stream before the requested page arrives.
       if (typeof anchor === 'function') {
@@ -133,7 +154,10 @@ export function createFeedScroll(jumpId?: string) {
       if (viewport.scrollTop === lastTop) return;
       const down = viewport.scrollTop > lastTop;
       lastTop = viewport.scrollTop;
-      const next = canFollow() && (down || anchor === 'bottom') && nearBottom(viewport) ? 'bottom' : null;
+      const distance = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+      // Release the bottom pin immediately when scrolling upward away from the edge, while
+      // tolerating rubber-band bounce-back at <= 2px from the bottom.
+      const next = canFollow() && (down ? nearBottom(viewport) : anchor === 'bottom' && distance <= 2) ? 'bottom' : null;
       if (next !== anchor) setAnchor?.(next);
     }
 
@@ -153,6 +177,7 @@ export function createFeedScroll(jumpId?: string) {
     viewport.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       viewport.removeEventListener('scroll', onScroll);
+      if (scrollSyncs.get(viewport) === syncTop) scrollSyncs.delete(viewport);
       setAnchor?.(null);
       setAnchor = undefined;
     };

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createFeedScroll, drawerCursors, feedEdges, historyCursor, historyPosition, mergeHistory,
-  nearBottom, registerFeedWindow, restoreAnchor, visibleAnchor
+  adjustFeedScroll, createFeedScroll, drawerCursors, feedEdges, historyCursor, historyPosition, mergeHistory,
+  nearBottom, registerFeedWindow, restoreAnchor, setFeedScrollTop, visibleAnchor
 } from '../src/lib/feedScroll.ts';
 
 class Viewport extends EventTarget {
@@ -276,4 +276,40 @@ test('drawers page past 100 rows using server order and keep both sides of a rep
   assert.deepEqual(later, { before: undefined, after: undefined });
   assert.equal(drawerCursors({ ...page, items: [{ id: 'A' }, { id: 'Z' }] }).before, 'Z');
   assert.equal(drawerCursors(page, { before: '51' }).before, undefined);
+});
+
+test('small upward scroll immediately releases bottom pin while bounce-back stays pinned', () => {
+  const scroll = createFeedScroll(), viewport = new Viewport(), content = {};
+  const detach = scroll.attach(viewport, content);
+  assert.equal(scroll.reading, false);
+  assert.equal(viewport.scrollTop, 600);
+  // Rubber-band bounce-back within 2px of bottom stays pinned.
+  viewport.scroll(599);
+  assert.equal(scroll.reading, false);
+  // Intentional small upward scroll (12px) releases bottom immediately so resizes do not snap back.
+  viewport.scroll(588);
+  assert.equal(scroll.reading, true);
+  viewport.scrollHeight += 300;
+  Observer.latest.notify(content);
+  assert.equal(viewport.scrollTop, 588);
+  detach();
+});
+
+test('adjustFeedScroll and setFeedScrollTop sync lastTop and never re-pin bottom on compensation writes', () => {
+  const scroll = createFeedScroll(), viewport = new Viewport(), content = {};
+  const detach = scroll.attach(viewport, content);
+  viewport.scroll(560);
+  assert.equal(scroll.reading, true);
+  // Positive compensation write near the bottom must not look like a user scrolling down to re-pin.
+  viewport.scrollHeight += 20;
+  adjustFeedScroll(viewport, 20);
+  viewport.dispatchEvent(new Event('scroll'));
+  assert.equal(scroll.reading, true);
+  assert.equal(viewport.scrollTop, 580);
+  // Explicit setFeedScrollTop also suppresses synthetic scroll events.
+  setFeedScrollTop(viewport, 590);
+  viewport.dispatchEvent(new Event('scroll'));
+  assert.equal(scroll.reading, true);
+  assert.equal(viewport.scrollTop, 590);
+  detach();
 });
