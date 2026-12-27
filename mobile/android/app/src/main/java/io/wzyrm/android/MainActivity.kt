@@ -41,7 +41,6 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
@@ -55,7 +54,6 @@ import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     private lateinit var mainRoot: View
-    private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var webView: WebView
     private lateinit var loadingBar: ProgressBar
     private lateinit var offlineContainer: View
@@ -70,9 +68,6 @@ class MainActivity : AppCompatActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingMicrophone: PermissionRequest? = null
     private var pageIsDark: Boolean? = null
-
-    @Volatile
-    private var isPageAtTop: Boolean = false
 
     private val setupLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -135,7 +130,6 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         mainRoot = requireViewById(R.id.mainRoot)
-        swipeRefresh = requireViewById(R.id.swipeRefresh)
         webView = requireViewById(R.id.webView)
         loadingBar = requireViewById(R.id.loadingBar)
         offlineContainer = requireViewById(R.id.offlineContainer)
@@ -164,7 +158,6 @@ class MainActivity : AppCompatActivity() {
             openSetup()
         }
 
-        configurePullToRefresh()
         session = WebViewSession(application as WzyrmApp, webView) { loaded = it }
         configureWebView()
         configureBackNavigation()
@@ -235,21 +228,6 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun configurePullToRefresh() {
-        swipeRefresh.setColorSchemeColors(ContextCompat.getColor(this, R.color.accent))
-        swipeRefresh.setProgressBackgroundColorSchemeColor(ContextCompat.getColor(this, R.color.bg_elevated))
-        swipeRefresh.setOnChildScrollUpCallback { _, _ ->
-            offlineContainer.visibility == View.VISIBLE || !isPageAtTop || webView.scrollY > 0
-        }
-        swipeRefresh.setOnRefreshListener {
-            if (loaded != null) {
-                webView.reload()
-            } else {
-                swipeRefresh.isRefreshing = false
-            }
-        }
-    }
-
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
         CookieManager.getInstance().setAcceptCookie(true)
@@ -292,14 +270,12 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 cancelPendingMicrophone()
-                isPageAtTop = false
                 offlineContainer.visibility = View.GONE
                 loadingBar.visibility = View.VISIBLE
                 loadingBar.progress = 15
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
-                swipeRefresh.isRefreshing = false
                 loadingBar.visibility = View.GONE
                 val hub = (application as WzyrmApp).hubConfig.getHubUrl()
                 if (view != null && url != null && hub.isNotEmpty() && HubUrl.isSameOrigin(hub, url)) {
@@ -420,7 +396,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showOfflineState(detail: String?) {
-        swipeRefresh.isRefreshing = false
         loadingBar.visibility = View.GONE
         offlineUrlText.text = loaded?.url
         if (!detail.isNullOrBlank()) {
@@ -511,47 +486,6 @@ class MainActivity : AppCompatActivity() {
                   window.__wzyrmAndroidHooks = true;
                   var obs = new MutationObserver(reportTheme);
                   obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] });
-                  var panels = '[data-wzyrm-part="inspector-drawer"], [data-wzyrm-part="pinned-drawer"], ' +
-                    '[data-wzyrm-part="thread-drawer"], [data-wzyrm-part="semantic-grid"]';
-                  var controls = 'input, textarea, [contenteditable], [role="slider"], audio, video, canvas, ' +
-                    '[data-wzyrm-part="video-player"], [data-wzyrm-part="composer"]';
-                  var target = null, blocked = false, last;
-                  function syncRefresh(force) {
-                    var el = target || document.querySelector('[data-wzyrm-part="feed"]');
-                    var atTop = !blocked && window.scrollY <= 0 && window.getSelection()?.isCollapsed !== false &&
-                      !document.querySelector('dialog[open], [aria-modal="true"], [role="menu"], [role="listbox"]') &&
-                      (target ? target.isConnected && !target.closest(panels + ', ' + controls) : !document.querySelector(panels));
-                    while (el && atTop) {
-                      if (el.scrollTop > 0) atTop = false;
-                      el = el.parentElement;
-                    }
-                    // Reaching the top during an existing scroll must not turn it into a refresh.
-                    if (target && !atTop) blocked = true;
-                    if ((force === true || last !== atTop) && window.$JS_BRIDGE_NAME) {
-                      window.$JS_BRIDGE_NAME.setAtTop(atTop);
-                      last = atTop;
-                    }
-                  }
-                  function release(ev) {
-                    if (ev.touches.length) return;
-                    target = null;
-                    blocked = false;
-                    syncRefresh();
-                  }
-                  var capture = { passive: true, capture: true };
-                  document.addEventListener('touchstart', function(ev) {
-                    target = ev.target;
-                    blocked = ev.touches.length !== 1;
-                    syncRefresh(true);
-                  }, capture);
-                  document.addEventListener('touchend', release, capture);
-                  document.addEventListener('touchcancel', release, capture);
-                  document.addEventListener('scroll', syncRefresh, capture);
-                  document.addEventListener('selectionchange', syncRefresh);
-                  new MutationObserver(syncRefresh).observe(document.body, {
-                    subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'role', 'aria-modal', 'inert']
-                  });
-                  syncRefresh();
                 }
               } catch (e) {}
             })();
@@ -653,11 +587,6 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-        }
-
-        @JavascriptInterface
-        fun setAtTop(atTop: Boolean) {
-            isPageAtTop = atTop
         }
 
         @JavascriptInterface

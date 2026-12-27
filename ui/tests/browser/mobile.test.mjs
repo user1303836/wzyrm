@@ -38,7 +38,7 @@ before(async () => {
     assert.ok(res.ok);
   }
   await save('Field recordings #audio #fieldwork #layout\n\n' + 'Recording notes for tomorrow.\n\n'.repeat(30));
-  await save('Export\n\n~~~js\nconst source = "' + 'coastline'.repeat(20) + '";\n~~~');
+  const note = await save('Export\n\n~~~js\nconst source = "' + 'coastline'.repeat(20) + '";\n~~~');
   await save('Room tone', [['pier.wav', 'audio/wav', generateSyntheticWav()]]);
   const earlier = await save('Earlier frame', [photo(0)]);
   gallery = await save('Contact sheet', Array.from({ length: 7 }, (_, i) => photo(i + 1)));
@@ -52,6 +52,10 @@ before(async () => {
       (id, item_id, url, domain, title, description, status, media_hydrated, created_at)
       VALUES (?, ?, ?, 'x.com', 'Field Notes (@fieldnotes)', ?, 'ready', 1, ?)`)
       .run('contact-sheet', gallery.id, url, 'Seven views of the shore after sunset. '.repeat(5), new Date().toISOString());
+    db.prepare(`INSERT INTO link_embeds
+      (id, item_id, url, domain, title, article_markdown, status, media_hydrated, created_at)
+      VALUES ('notes', ?, 'https://field.example/notes', 'field.example', 'Locations', ?, 'ready', 1, ?)`)
+      .run(note.id, '| File | Recording location |\n|---|---|\n| pier.wav | ' + 'coastline'.repeat(20) + ' |', new Date().toISOString());
   } finally {
     db.close();
   }
@@ -652,43 +656,55 @@ async function swipe(cdp, ...path) {
   await touch(cdp, 'touchEnd');
 }
 
-async function installRefreshHook(page) {
-  const activity = await readFile(new URL('../../../mobile/android/app/src/main/java/io/wzyrm/android/MainActivity.kt', import.meta.url), 'utf8');
+test('Android hosts the WebView directly and only observes page theme changes', async t => {
+  const android = path => readFile(new URL('../../../mobile/android/app/' + path, import.meta.url), 'utf8');
+  const activity = await android('src/main/java/io/wzyrm/android/MainActivity.kt');
+  const layout = await android('src/main/res/layout/activity_main.xml');
+  assert.match(layout, /<FrameLayout\b[^>]*@\+id\/mainRoot[^>]*>\s*<WebView\b[^>]*@\+id\/webView/);
+  assert.doesNotMatch(activity + layout + await android('build.gradle.kts'),
+    /WebRefreshLayout|swipeRefresh|pullToRefresh|isPageAtTop|syncRefresh|setAtTop|webView\.reload/i);
   const script = activity.match(/private fun installPageHooks[\s\S]*?val script = """([\s\S]*?)"""/)[1];
+  assert.doesNotMatch(script, /touchstart|touchend|touchcancel|scroll|selectionchange/);
+  const { page } = await phone(t, { native: true });
   await page.evaluate(() => {
-    window.refreshReports = [];
-    window.WzyrmAndroid = { onThemeChanged() {}, setAtTop(value) { window.refreshReports.push(value); } };
+    window.WzyrmAndroid = { onThemeChanged(bg, dark) { window.nativeDark = dark; } };
   });
   await page.evaluate(script.replaceAll('$JS_BRIDGE_NAME', 'WzyrmAndroid'));
-  return expected => page.waitForFunction(flag => window.refreshReports.at(-1) === flag, expected);
-}
-
-test('Android reports scroll and Attach changes before the next parent DOWN', async t => {
-  const { page, cdp } = await phone(t, { native: true });
-  const reported = await installRefreshHook(page);
-  await reported(false);
-  await page.locator(feed).evaluate(el => el.scrollTop = 0);
-  await reported(true);
-  await page.getByRole('button', { name: 'Attach files' }).tap();
-  await reported(false);
-  await page.getByRole('button', { name: 'Close attachments' }).tap();
-  await reported(true);
-  await swipe(cdp, 90, 130, 3, 200);
-  assert.equal(await page.evaluate(() => window.refreshReports.at(-1)), true);
-  await page.locator(feed).evaluate(el => el.scrollTop = 180);
-  await reported(false);
+  assert.equal(await page.evaluate(() => window.nativeDark), false);
+  await page.evaluate(() => document.documentElement.dataset.theme = 'dark');
+  await page.waitForFunction(() => window.nativeDark);
 });
 
-test('Android leaves Inspector, Pinned, replies and Semantic map drags to the page', async t => {
+test('pulling at the top of a long or short feed leaves the page and touch scrolling intact', async t => {
+  const { page, cdp } = await phone(t);
+  const scroll = page.locator(feed);
+  const origin = await page.evaluate(() => performance.timeOrigin);
+  assert.deepEqual(await page.evaluate(() => [document.documentElement, document.body]
+    .map(el => getComputedStyle(el).overscrollBehaviorY)), ['none', 'none']);
+  await scroll.evaluate(el => el.scrollTop = 0);
+  await swipe(cdp, 90, 130, 3, 200);
+  assert.equal(await scroll.evaluate(el => el.scrollTop), 0);
+  await swipe(cdp, 90, 430, 3, -200);
+  await page.waitForFunction(feed => document.querySelector(feed).scrollTop > 0, feed);
+  await page.getByRole('button', { name: 'Open channels' }).tap();
+  await page.locator('[data-channel-drop-slug="fieldwork"]').tap();
+  await page.locator('main h1').getByText('fieldwork').waitFor();
+  assert.ok(await scroll.evaluate(el => el.scrollHeight === el.clientHeight));
+  await swipe(cdp, 90, 130, 3, 200);
+  await swipe(cdp, 90, 180, 180);
+  await page.locator(opened).waitFor();
+  assert.equal(await page.evaluate(() => performance.timeOrigin), origin);
+});
+
+test('pulling down in Inspector, Pinned, replies and the Semantic map keeps the panel open', async t => {
   const { page, card, cdp } = await phone(t, { native: true });
-  const reported = await installRefreshHook(page);
+  const origin = await page.evaluate(() => performance.timeOrigin);
   async function pull(target) {
     const box = await target.boundingBox();
     assert.ok(box);
-    await page.evaluate(() => window.refreshReports.length = 0);
     await swipe(cdp, box.x + 95, box.y + 120, 3, 192);
-    await reported(false);
-    assert.deepEqual(await page.evaluate(() => [...new Set(window.refreshReports)]), [false]);
+    assert.ok(await target.isVisible());
+    assert.equal(await page.evaluate(() => performance.timeOrigin), origin);
   }
   for (const [action, part] of [['Inspect', 'inspector-drawer'], ['Reply', 'thread-drawer'], ['Pinned', 'pinned-drawer']]) {
     if (action === 'Pinned') await page.keyboard.press('Control+Shift+p');
@@ -770,6 +786,13 @@ test('vertical movement, code, controls, selections and dialogs retain their ges
   await touch(cdp, 'touchEnd');
   await page.locator(feed + '[data-scrolled]').waitFor();
   assert.ok(await scroll.evaluate(el => el.scrollTop) < initial);
+  await closed();
+  await page.locator('[data-link-embed="notes"]').getByRole('button', { name: 'Expand' }).tap();
+  const table = page.locator('main [data-article-table-scroll]');
+  await table.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  const bounds = await table.boundingBox();
+  await swipe(cdp, 280, bounds.y + bounds.height / 2, -150);
+  await page.waitForFunction(el => el.scrollLeft > 0, await table.elementHandle());
   await closed();
   const code = page.locator('main pre').first();
   await code.evaluate(node => { node.scrollIntoView({ block: 'center' }); node.scrollLeft = 250; });

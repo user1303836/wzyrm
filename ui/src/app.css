@@ -820,6 +820,9 @@ kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
 }
 
 @media (hover: none), (pointer: coarse) {
+  /* On desktop Chromium, suppressing root overscroll also consumes Home in text fields. */
+  html, body { overscroll-behavior-y: none; }
+
   [data-wzyrm-part] button[data-attachment-select="false"] { display: none; }
   [data-wzyrm-part] button[data-attachment-select="true"][aria-pressed] {
     opacity: 1;
