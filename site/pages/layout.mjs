@@ -39,6 +39,10 @@ export function community(arrows = true) {
     <a class="discord" href="${discord}">Discord${glyph}</a>`;
 }
 
+function outboundLink(label, href) {
+  return `<a class="bracket outbound" href="${href}" target="_blank" rel="noreferrer" aria-label="${label} (opens in a new tab)">${label.toLowerCase()}<svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></a>`;
+}
+
 export function siteHeader(page) {
   const home = page === 'home';
   const info = page === 'info';
@@ -57,7 +61,8 @@ export function siteHeader(page) {
       <a class="bracket" href="${start}"${info ? ' id="infoClose"' : ''}${current('home')}>home</a>
       <a class="bracket" href="${page === 'docs' ? '/#info' : '#info'}"${home ? ' id="information" aria-haspopup="dialog"' : ''}${current('info')}>info</a>
       <a class="bracket" href="${page === 'docs' ? '#quick-start' : '/docs/'}"${current('docs')}>docs</a>
-      <a class="bracket outbound" href="${repository}" target="_blank" rel="noreferrer" aria-label="GitHub (opens in a new tab)">github<svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></a>
+      ${outboundLink('GitHub', repository)}
+      ${outboundLink('Discord', discord)}
     </nav>
   </header>`;
 }

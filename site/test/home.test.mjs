@@ -7,7 +7,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { docs } from '../pages/docs.mjs';
 import { chapters } from '../pages/guide.mjs';
-import { origin, siteHeader } from '../pages/layout.mjs';
+import { discord, origin, siteHeader } from '../pages/layout.mjs';
 import { endpoint, fallback, fileSize, repository } from '../public/assets/releases.js';
 import { home, sharedScripts } from '../scripts/home.mjs';
 
@@ -179,12 +179,14 @@ test('home, info and docs keep the same navigation with one current page', () =>
   for (const page of ['home', 'info', 'docs']) {
     const nav = siteHeader(page).match(/<nav\b[^>]*>(.*?)<\/nav>/s)[1];
     const links = [...nav.matchAll(/<a\b([^>]+)>(\w+)/g)];
-    assert.deepEqual(links.map(([, , name]) => name), ['home', 'info', 'docs', 'github']);
+    assert.deepEqual(links.map(([, , name]) => name), ['home', 'info', 'docs', 'github', 'discord']);
     const base = new URL(page === 'docs' ? '/docs/' : '/', origin);
-    const destinations = { home: '/', info: '/#info', docs: '/docs/', github: repository };
+    const destinations = { home: '/', info: '/#info', docs: '/docs/', github: repository, discord };
     for (const [, attributes, name] of links) {
       assert.equal(attributes.includes('aria-current="page"'), name === page);
-      assert.equal(attributes.includes('target="_blank"'), name === 'github');
+      const outbound = name === 'github' || name === 'discord';
+      assert.equal(attributes.includes('target="_blank"'), outbound);
+      if (outbound) assert.ok(attributes.includes('rel="noreferrer"'));
       const href = attributes.match(/href="([^"]+)"/)[1];
       const url = new URL(href, base);
       if (name === page && name !== 'info') url.hash = '';
