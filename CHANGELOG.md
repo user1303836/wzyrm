@@ -4,6 +4,17 @@ All notable changes to `wzyrm` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and `wzyrm` adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.35] - 2026-12-27
+
+Prevents retried unacknowledged captures from resurrecting permanently purged posts (`#9`), keeps mobile composer controls and destination search onscreen above software keyboards (`#6`, `#7`), fixes Quick Find pinned Semantic layouts and List sort order (`#13`, `#14`), and fixes Windows/cross-platform Go and UI test suite reliability (`#8`, `#10`, `#11`, `#12`).
+
+### Fixed
+
+- **Capture Receipts Survive Permanent Purge (`#9`, `internal/db/`, `internal/api/`, `ui/`):** Changes `capture_receipts.item_id` from `ON DELETE CASCADE` to `ON DELETE SET NULL` (with an idempotent transactional schema migration for existing libraries) so single-item purges, Empty Trash, and channel/thread deletes reclaim post content and blobs while preserving minimal consumed-receipt records across restarts. Retrying an unacknowledged capture after deletion returns terminal `410 Gone` (`capture_deleted`) without creating a duplicate item, advancing `item.created` sync cursors, or rewriting multipart blobs, and the client Transfers queue, ShelfSend, QuickCapture, and ClipSaver cleanly retire the retry instead of looping.
+- **Mobile Composer & Destination Picker Above Software Keyboards (`#6`, `#7`, `ui/`):** Constrains the mobile composer's staged-file tray and textarea against the live `visualViewport` height budget so the active typing line, destination pill, and Save button stay visible and tappable above the status strip even with multiline notes and multiple staged files across portrait and landscape viewports. Dynamically bounds the `ChannelDestPicker` popover and scrolling channel list against actual `visualViewport` clearance above the trigger (re-evaluated on keyboard resize/scroll and orientation change) so the focused `Find a channel` search box and selectable results stay onscreen.
+- **Quick Find Pin View Layout & List Sort Precedence (`#13`, `#14`, `ui/`):** Adds **Semantic** to Quick Find's Pin view layout picker so Semantic views display and round-trip cleanly instead of showing a blank selector, and ensures explicit `Oldest` / `Newest` choices in Pin view take precedence over a prior workspace's List column sort on initial open and reload.
+- **Cross-Platform Windows Go & UI Test Suites (`#8`, `#10`, `#11`, `#12`, `cmd/`, `internal/`, `ui/`):** Isolates Unix-only `syscall.Mkfifo` test cases behind `//go:build !windows` so Windows Go test binaries compile cleanly across all packages; uses explicit distinct `pinned_at` timestamps in `TestArchivePages` plus a dedicated equal-timestamp `id DESC` tie-break test; replaces direct `.sh` invocation in `ui/tests/releaseNotes.test.mjs` with a portable JS changelog extractor (with Unix parity tests against `scripts/extract-changelog.sh`); and fixes `mobile.test.mjs` Android `onPause` brace parsing, cross-platform landscape batch-tag wrapping, and touch drag pacing.
+
 ## [0.4.34] - 2026-12-27
 
 Adds full Instagram multi-image and mixed carousel downloads, adds in-app Android APK updates and mobile/web download actions, fixes desktop Stream upward-scroll pagination & anchoring on long/backdated channels, and blocks DNS rebinding via strict hub `Host` header validation (`#3`).
