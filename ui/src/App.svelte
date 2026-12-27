@@ -137,6 +137,7 @@
     editOfflineDrop,
     protectOutbox,
     enqueueOfflineDrop,
+    formatMemoryOnlyNotice,
     outboxSignal,
     releaseUnusedDropUrls,
     getStoredLibraryId,
@@ -490,7 +491,7 @@
   let draggingFiles = $state(false);
   let uploadProgress = $state<UploadProgress | null>(null);
   const composerDrafts = createComposerDrafts((drop, keptMemo) => {
-    if (drop.memoryOnly) warnMemoryOnly(drop.memoryOnly);
+    if (drop.memoryOnly) warnMemoryOnly(drop);
     else if (keptMemo && !$recoveries.some(row => row.draft.owns(drop.id))) {
       showToast(drop.channelSlug ? `Voice memo kept in your ${channelLabel(drop.channelSlug)} draft.` : 'Voice memo kept in Transfers.');
     }
@@ -1162,8 +1163,9 @@
     return `lens:${nav.lens}${suffix}`;
   }
 
-  function warnMemoryOnly(reason: string) {
-    showToast(`Keep this window open until saved. ${reason}`, { durationMs: 7000, wrap: true });
+  function warnMemoryOnly(drop: QueuedDrop, opts?: { includeRetry?: boolean; retry?: () => void; retryIds?: string[] }) {
+    const action = opts?.retry ? { actionLabel: 'Retry', onAction: opts.retry, retryIds: opts.retryIds } : undefined;
+    showToast(formatMemoryOnlyNotice(drop, opts), { durationMs: 7000, wrap: true, ...action });
   }
 
   function showToast(msg: string, opts?: ToastOptions) {
@@ -4759,10 +4761,10 @@
         onStaged: drops => {
           for (const id of replaced) transferDrafts.submitted(id);
           retireRetryToast([...replaced, ...drops.map(d => d.id)]);
-          const warning = drops.find(d => d.memoryOnly)?.memoryOnly;
-          if (!warning) draft?.staged(posts);
+          const memoryDrop = drops.find(d => d.memoryOnly);
+          if (!memoryDrop) draft?.staged(posts);
           if (!isCurrent()) return;
-          if (warning) warnMemoryOnly(warning);
+          if (memoryDrop) warnMemoryOnly(memoryDrop, { includeRetry: false });
           void refreshOfflineDrops();
         }
       }, posts);
@@ -4806,13 +4808,13 @@
       if (queued) {
         const targetIds = results.filter((row): row is QueuedDrop => !!row && 'channelSlug' in row).map(row => row.id);
         const retry = () => void flushOfflineQueue({ includeFailed: true, targetIds });
-        if (queued.memoryOnly) warnMemoryOnly(queued.memoryOnly);
+        if (queued.memoryOnly) warnMemoryOnly(queued, { retry, retryIds: targetIds });
         else if (queued.state === 'queued') showToast('Waiting to sync', jump);
         else showToast(queued.state === 'auth_required' ? "Couldn't save. Sign in to retry." :
           queued.lastError === unavailableDestination ? `Couldn't save. ${unavailableDestination}` : "Couldn't save", {
           actionLabel: 'Retry', onAction: retry, durationMs: 5000, retryIds: targetIds
         });
-        confirmSaved(posted, queued.memoryOnly ? { summary: 'Keep this window open until all are saved.', wrap: true }
+        confirmSaved(posted, queued.memoryOnly ? { summary: 'Keep this window open until all are saved.', retry, retryIds: targetIds, wrap: true }
           : queued.state === 'queued' ? { summary: `${targetIds.length} waiting to sync` }
           : { summary: `${targetIds.length} failed`, retry, retryIds: targetIds });
       } else if (posted.length) confirmSaved(posted);

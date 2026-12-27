@@ -2,7 +2,7 @@
   import { channelLabel } from '../lib/channels';
   import { escape, focusPanel, overlayDrag } from '../lib/focus';
   import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
-  import { canRetryDrop } from '../lib/offline';
+  import { canRetryDrop, formatMemoryOnlyNotice } from '../lib/offline';
   import type { Channel, QueuedDrop } from '../lib/types';
   import Icon from './Icon.svelte';
 
@@ -68,10 +68,10 @@
             <button type="button" class="retry" data-outbox-retry={drop.id} disabled={busy} onclick={() => onRetry(drop.id)}>Retry</button>
           {/if}
         </div>
-        {#if !drop.uploading && drop.lastError}
+        {#if !drop.uploading && drop.lastError && !(drop.memoryOnly && drop.state === 'auth_required')}
           <p class="reason">{drop.state === 'auth_required' ? 'Sign in to your hub to retry.' : drop.lastError}</p>
         {/if}
-        {#if drop.memoryOnly}<p class="reason">{drop.memoryOnly} Keep this window open until saved.</p>{/if}
+        {#if drop.memoryOnly}<p class="reason">{formatMemoryOnlyNotice(drop)}</p>{/if}
         <div class="flex items-center flex-wrap gap-1 pt-0.5">
           <button type="button" class="discard" data-outbox-discard={drop.id} disabled={busy || drop.uploading} onclick={() => onDiscard(drop.id)}>Discard</button>
           <span class="flex-1"></span>

@@ -138,7 +138,8 @@ test('unavailable storage keeps a plain Blob recoverable by filename and type', 
   const drop = await enqueueOfflineDrop({ id: 'large', libraryId: 'copy', files: [
     { blob, name: 'session.mov', type: 'video/quicktime', size: blob.size }
   ] });
-  assert.match(drop.memoryOnly, /IndexedDB/);
+  assert.match(drop.memoryOnly, /local storage couldn't save the attached file offline/i);
+  assert.doesNotMatch(drop.memoryOnly, /IndexedDB|object store|Blob\/File|DataCloneError|IDB/i);
   const [file] = transferFiles(drop);
   assert.equal(file.type, 'video/quicktime');
   assert.equal(file.name, 'session.mov');

@@ -16,13 +16,65 @@ export function setOfflineStorageErrorHandler(fn: ((msg: string) => void) | null
   storageWarningHandler = fn;
 }
 
-function describeStorageError(err: unknown, fallback: string): string {
-  const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
-  if (name === 'QuotaExceededError') {
+const RAW_STORAGE_ERROR_RE =
+  /\b(indexeddb|idb[a-z]*|datacloneerror|invalidstateerror|unknownerror|aborterror|transactioninactiveerror|readonlyerror|constrainterror|versionerror|notfounderror|securityerror|notreadableerror|domexception)\b|object\s+store|blob\/file|could not be cloned|transaction aborted|failed to execute\b/i;
+
+function isQuotaStorageError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String((err as { name?: unknown }).name) : '';
+  if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED') return true;
+  const code = 'code' in err ? (err as { code?: unknown }).code : undefined;
+  if (code === 22 || code === 1014) return true;
+  const message = 'message' in err ? String((err as { message?: unknown }).message) : '';
+  return /\bQuotaExceededError\b|quota\s+exceeded/i.test(message);
+}
+
+function isAttachmentStorageError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String((err as { name?: unknown }).name) : '';
+  if (name === 'DataCloneError') return true;
+  const message = 'message' in err ? String((err as { message?: unknown }).message) : '';
+  return /\b(blob|file)\b|object\s+store|could not be cloned/i.test(message);
+}
+
+function storageFallbackForDrop(drop: { files?: QueuedDrop['files'] }): string {
+  const count = drop.files?.length ?? 0;
+  if (count === 1) return "Local storage couldn't save the attached file offline.";
+  if (count > 1) return "Local storage couldn't save the attached files offline.";
+  return "Local storage couldn't save this capture offline.";
+}
+
+function ensureSentence(text: string): string {
+  const clean = text.trim();
+  if (!clean) return '';
+  return /[.!?]$/.test(clean) ? clean : `${clean}.`;
+}
+
+export function describeStorageError(err: unknown, fallback?: string): string {
+  if (isQuotaStorageError(err)) {
     return 'Browser storage is full — free some space to keep offline captures.';
   }
-  if (err instanceof Error && err.message) return err.message;
-  return fallback;
+  if (fallback) return fallback;
+  if (isAttachmentStorageError(err)) {
+    return "Local storage couldn't save the attached files offline.";
+  }
+  return "Local storage couldn't save this capture offline.";
+}
+
+export function formatMemoryOnlyNotice(
+  drop: Pick<QueuedDrop, 'memoryOnly' | 'state' | 'sentItemId' | 'uploading'> & { files?: QueuedDrop['files'] },
+  opts?: { includeRetry?: boolean }
+): string {
+  if (!drop.memoryOnly) return '';
+  const raw = RAW_STORAGE_ERROR_RE.test(drop.memoryOnly) ? storageFallbackForDrop(drop) : drop.memoryOnly;
+  const reason = ensureSentence(raw);
+  if (drop.sentItemId) return reason;
+  const retry = opts?.includeRetry ?? (!drop.uploading && drop.state !== 'editing');
+  if (!retry) return `${reason} Keep this window open until saved.`;
+  const nextStep = drop.state === 'auth_required'
+    ? 'Sign in and choose Retry to send.'
+    : 'Reconnect and choose Retry to send.';
+  return `${reason} Keep this window open until saved. ${nextStep}`;
 }
 
 function reportCacheWriteWarning(err: unknown): void {
@@ -30,7 +82,7 @@ function reportCacheWriteWarning(err: unknown): void {
   const now = Date.now();
   if (now - lastStorageWarnAt < 15000) return;
   lastStorageWarnAt = now;
-  storageWarningHandler(describeStorageError(err, 'Could not write local offline cache'));
+  storageWarningHandler(describeStorageError(err, 'Could not update the local offline cache.'));
 }
 
 export function getStoredLibraryId(): string | null {
@@ -66,7 +118,7 @@ function openIDB(): Promise<IDBDatabase> {
   if (connection) return connection;
   connection = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
-      reject(new Error('Browser offline storage (IndexedDB) is unavailable'));
+      reject(new Error('Local offline storage is unavailable.'));
       return;
     }
     const req = indexedDB.open(DB_NAME, DB_VERSION);
@@ -87,7 +139,7 @@ function openIDB(): Promise<IDBDatabase> {
       };
       resolve(db);
     };
-    req.onerror = () => reject(req.error);
+    req.onerror = () => reject(req.error ?? new Error('Local offline storage is unavailable.'));
   }).catch((err) => {
     connection = undefined;
     throw err;
@@ -102,7 +154,7 @@ async function idbGet<T>(store: string, key: string): Promise<T | null> {
       const tx = db.transaction(store, 'readonly');
       const req = tx.objectStore(store).get(key);
       req.onsuccess = () => resolve((req.result as T) ?? null);
-      req.onerror = () => reject(req.error);
+      req.onerror = () => reject(req.error ?? new Error('Local offline storage is unavailable.'));
     });
   } catch {
     return null;
@@ -114,11 +166,11 @@ async function writeTransaction(store: string, write: (os: IDBObjectStore) => vo
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(store, 'readwrite', store === STORE_OUTBOX ? { durability: 'strict' } : undefined);
     tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    tx.onabort = () => reject(tx.error ?? new Error('Local offline storage could not finish saving.'));
     try {
       write(tx.objectStore(store));
     } catch (error) {
-      tx.abort();
+      try { tx.abort(); } catch {}
       reject(error);
     }
   });
@@ -212,7 +264,7 @@ export async function remapCachedChannels(
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction([STORE_FEEDS, STORE_OUTBOX], 'readwrite');
       tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+      tx.onabort = () => reject(tx.error ?? new Error('Local offline storage could not finish saving.'));
       const feeds = tx.objectStore(STORE_FEEDS);
       const libPrefix = scopedFeedKey('', libraryId);
       const feedReq = feeds.openCursor(
@@ -332,7 +384,7 @@ export async function stageOfflineDrops(
       throw new Error(describeStorageError(err, 'Could not combine transfers. Try again.'));
     }
     if (mode === 'restore') throw new Error(describeStorageError(err, 'Could not pause this transfer for editing.'));
-    for (const drop of copies) holdInMemory(drop, describeStorageError(err, 'Local storage unavailable'));
+    for (const drop of copies) holdInMemory(drop, describeStorageError(err, storageFallbackForDrop(drop)));
   } finally {
     for (const drop of copies) writing.delete(drop);
   }
@@ -456,7 +508,7 @@ export async function listOfflineDrops(libraryId?: string | null): Promise<Queue
       const tx = db.transaction(STORE_OUTBOX, 'readonly');
       const req = tx.objectStore(STORE_OUTBOX).getAll();
       req.onsuccess = () => resolve((req.result as QueuedDrop[]) ?? []);
-      req.onerror = () => reject(req.error);
+      req.onerror = () => reject(req.error ?? new Error('Local offline storage is unavailable.'));
     });
     persisted.clear();
     for (const drop of all) persisted.set(drop.id, drop);
