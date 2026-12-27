@@ -4,6 +4,15 @@ All notable changes to `wzyrm` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and `wzyrm` adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.39] - 2026-12-27
+
+Unifies the desktop window chrome into a continuous full-width top bar with exact macOS traffic-light alignment and symmetric left/right rails, and compacts the sidebar views into flat 2-column horizontal rows matching the channel list.
+
+### Changed
+
+- **Full-Width Window Top Bar & macOS Traffic-Light Alignment (`desktop/`, `ui/`):** Adjusts `desktop/src-tauri/tauri.conf.json` `trafficLightPosition.y` (`24.0 → 20.0`) so macOS window controls center cleanly with the `44px` top-bar icons; lifts the `44px` workspace header (`WorkspaceHeader.svelte`, shared cleanly across main feed, Are.na collections, and Tab Dumps) to span the full window width on the unified `--bg-sidebar` frame surface with an invariant macOS traffic-light inset across expanded, compact, and collapsed sidebar states; starts both the left sidebar/compact icon rail and right utility rail symmetrically underneath at `y = 44px` (eliminating vertical hairlines cutting through traffic lights and reclaiming the `44px` blank macOS spacer in expanded mode); and positions mobile `ChannelDestPicker` popovers via `position: fixed` so shrunk-viewport pickers never clip.
+- **2-Column Flat Horizontal Sidebar Lenses (`ui/`):** Keeps `Everything` as a full-width `30px` row with right-aligned tabular count and arranges the remaining views (`Devices`, `Media`, `Audio`, `Links`, `Files`, `Pinned`) into a dense 2-column grid of flat `28px` horizontal rows (matching channel styling with an inline arrival dot and trailing odd-row span, saving ~`104px` of vertical sidebar height on macOS alongside removing the top spacer while preserving 32×32 compact rail icons and 5-theme WCAG AA contrast).
+
 ## [0.4.38] - 2026-12-27
 
 Hardens Shelf Send failure focus, deleted-channel guards, and dropped-response deduplication (`#50`, `#51`, `#53`); replaces raw IndexedDB storage errors with plain-English recovery guidance (`#52`); fixes reference Lightbox source-deletion focus and reference-only Copy behavior (`#54`, `#55`); restores Pinned drawer keyboard focus, multi-page pagination, and `Load more pins` focus (`#57`, `#58`, `#60`); adds honest past-deadline Scratchpad `ExpiryBadge` states (`#59`); and improves Windows Go test and Playwright browser teardown portability (`#56`, `#61`).
