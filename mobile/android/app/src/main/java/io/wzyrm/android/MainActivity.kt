@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.Settings
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -37,6 +38,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -50,6 +52,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -61,13 +64,26 @@ class MainActivity : AppCompatActivity() {
     private lateinit var offlineErrorDetail: TextView
 
     private lateinit var session: WebViewSession
+    private lateinit var appUpdater: AppUpdater
     private var loaded: HubConnection? = null
     private var loadJob: Job? = null
     private var retryJob: Job? = null
+    private var updateJob: Job? = null
     private var retryDelay = 1000L
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingMicrophone: PermissionRequest? = null
     private var pageIsDark: Boolean? = null
+    private var pendingVerifiedUpdate: PendingInstall? = null
+    private var awaitingInstallerReturn = false
+    private var installerPauseObserved = false
+    private var installerFocusLost = false
+    private var activeInstallVersion: String? = null
+
+    private data class PendingInstall(
+        val version: String,
+        val apkPath: String,
+        val sha256: String
+    )
 
     private val setupLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -109,6 +125,20 @@ class MainActivity : AppCompatActivity() {
         } else {
             request.deny()
         }
+    }
+
+    private val unknownSourcesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val pending = pendingVerifiedUpdate ?: return@registerForActivityResult
+        pendingVerifiedUpdate = null
+        resumePendingInstallAfterPermission(pending)
+    }
+
+    private fun isTrustedHubPage(): Boolean {
+        val hub = (application as WzyrmApp).hubConfig.getHubUrl()
+        return !isFinishing && !isDestroyed && hub.isNotEmpty() &&
+            HubUrl.isSameOrigin(hub, webView.url.orEmpty())
     }
 
     private fun isTrustedMicrophoneRequest(request: PermissionRequest): Boolean {
@@ -158,7 +188,20 @@ class MainActivity : AppCompatActivity() {
             openSetup()
         }
 
-        session = WebViewSession(application as WzyrmApp, webView) { loaded = it }
+        val app = application as WzyrmApp
+        appUpdater = AppUpdater(
+            httpClient = app.httpClient,
+            updatesDir = File(cacheDir, AppUpdater.UPDATES_DIR_NAME),
+            userAgent = "wzyrm-android/${BuildConfig.VERSION_NAME}"
+        )
+        pendingVerifiedUpdate = restorePendingInstall(savedInstanceState)
+        if (pendingVerifiedUpdate == null) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                appUpdater.cleanupStaleUpdates()
+            }
+        }
+
+        session = WebViewSession(app, webView) { loaded = it }
         configureWebView()
         configureBackNavigation()
         requestNotificationPermissionIfNeeded()
@@ -180,6 +223,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        maybeCompleteInstallerReturn(fromResume = true)
         val config = (application as WzyrmApp).hubConfig
         val currentConfigured = config.getHubUrl()
         if (config.isConfigured()) loadHub(force = false)
@@ -204,9 +248,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        if (awaitingInstallerReturn) {
+            installerPauseObserved = true
+        }
         webView.onPause()
         retryJob?.cancel()
         super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (awaitingInstallerReturn) {
+            if (!hasFocus) {
+                installerFocusLost = true
+            } else if (installerFocusLost) {
+                maybeCompleteInstallerReturn(fromResume = false)
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val pending = pendingVerifiedUpdate
+        if (pending != null) {
+            outState.putString(STATE_PENDING_UPDATE_VERSION, pending.version)
+            outState.putString(STATE_PENDING_UPDATE_PATH, pending.apkPath)
+            outState.putString(STATE_PENDING_UPDATE_SHA256, pending.sha256)
+        }
     }
 
     override fun onStop() {
@@ -224,6 +292,12 @@ class MainActivity : AppCompatActivity() {
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         loadJob?.cancel()
+        updateJob?.cancel()
+        pendingVerifiedUpdate = null
+        awaitingInstallerReturn = false
+        installerPauseObserved = false
+        installerFocusLost = false
+        activeInstallVersion = null
         session.detach()
         webView.removeJavascriptInterface(JS_BRIDGE_NAME)
         webView.destroy()
@@ -576,6 +650,188 @@ class MainActivity : AppCompatActivity() {
         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
+    private fun restorePendingInstall(savedInstanceState: Bundle?): PendingInstall? {
+        if (savedInstanceState == null) return null
+        val version = savedInstanceState.getString(STATE_PENDING_UPDATE_VERSION)?.takeIf { it.isNotBlank() } ?: return null
+        val path = savedInstanceState.getString(STATE_PENDING_UPDATE_PATH)?.takeIf { it.isNotBlank() } ?: return null
+        val sha256 = savedInstanceState.getString(STATE_PENDING_UPDATE_SHA256)?.takeIf { it.isNotBlank() } ?: return null
+        return PendingInstall(version = version, apkPath = path, sha256 = sha256)
+    }
+
+    private fun emitUpdateEvent(event: UpdateEvent) {
+        if (!isTrustedHubPage()) return
+        webView.evaluateJavascript(AppUpdater.buildUpdateEventScript(event), null)
+    }
+
+    private fun startVerifiedUpdate(request: UpdateRequest) {
+        if (!isTrustedHubPage()) return
+        if (updateJob?.isActive == true || appUpdater.activeVersion() != null) return
+
+        pendingVerifiedUpdate = null
+        awaitingInstallerReturn = false
+        installerPauseObserved = false
+        installerFocusLost = false
+        activeInstallVersion = null
+
+        updateJob = lifecycleScope.launch {
+            try {
+                val outcome = appUpdater.downloadAndVerify(request) { event ->
+                    withContext(Dispatchers.Main) {
+                        emitUpdateEvent(event)
+                    }
+                }
+                if (isFinishing || isDestroyed) return@launch
+                when (outcome) {
+                    is UpdateDownloadResult.AlreadyInProgress -> Unit
+                    is UpdateDownloadResult.Verified -> handOffVerifiedUpdate(outcome.update)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: UpdateException) {
+                if (!isFinishing && !isDestroyed) {
+                    emitUpdateEvent(
+                        UpdateEvent.Error(
+                            version = request.version,
+                            message = e.message ?: getString(R.string.update_error_generic)
+                        )
+                    )
+                }
+            } catch (_: Exception) {
+                if (!isFinishing && !isDestroyed) {
+                    emitUpdateEvent(
+                        UpdateEvent.Error(
+                            version = request.version,
+                            message = getString(R.string.update_error_generic)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handOffVerifiedUpdate(verified: VerifiedUpdate) {
+        if (isFinishing || isDestroyed) return
+        if (packageManager.canRequestPackageInstalls()) {
+            launchApkInstaller(verified)
+            return
+        }
+        pendingVerifiedUpdate = PendingInstall(
+            version = verified.version,
+            apkPath = verified.apkFile.absolutePath,
+            sha256 = verified.sha256
+        )
+        emitUpdateEvent(
+            UpdateEvent.PermissionRequired(
+                version = verified.version,
+                message = getString(R.string.update_permission_required)
+            )
+        )
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")
+            )
+            unknownSourcesLauncher.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            pendingVerifiedUpdate = null
+            emitUpdateEvent(
+                UpdateEvent.Error(
+                    version = verified.version,
+                    message = getString(R.string.update_permission_settings_unavailable)
+                )
+            )
+        }
+    }
+
+    private fun resumePendingInstallAfterPermission(pending: PendingInstall) {
+        if (isFinishing || isDestroyed) return
+        if (!packageManager.canRequestPackageInstalls()) {
+            emitUpdateEvent(
+                UpdateEvent.Error(
+                    version = pending.version,
+                    message = getString(R.string.update_permission_denied)
+                )
+            )
+            return
+        }
+        updateJob?.cancel()
+        updateJob = lifecycleScope.launch {
+            emitUpdateEvent(UpdateEvent.Verifying(pending.version))
+            val apkFile = File(pending.apkPath)
+            val valid = try {
+                appUpdater.verifyCachedApk(apkFile, pending.sha256)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (isFinishing || isDestroyed) return@launch
+            if (!valid) {
+                emitUpdateEvent(
+                    UpdateEvent.Error(
+                        version = pending.version,
+                        message = getString(R.string.update_file_missing)
+                    )
+                )
+                return@launch
+            }
+            launchApkInstaller(VerifiedUpdate(pending.version, apkFile, pending.sha256))
+        }
+    }
+
+    private fun launchApkInstaller(verified: VerifiedUpdate) {
+        if (isFinishing || isDestroyed) return
+        if (!packageManager.canRequestPackageInstalls()) {
+            emitUpdateEvent(
+                UpdateEvent.Error(
+                    version = verified.version,
+                    message = getString(R.string.update_permission_denied)
+                )
+            )
+            return
+        }
+        try {
+            val apkUri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                verified.apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, AppUpdater.APK_MIME_TYPE)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activeInstallVersion = verified.version
+            awaitingInstallerReturn = true
+            installerPauseObserved = false
+            installerFocusLost = false
+            emitUpdateEvent(UpdateEvent.Installing(verified.version))
+            startActivity(installIntent)
+        } catch (_: Exception) {
+            activeInstallVersion = null
+            awaitingInstallerReturn = false
+            installerPauseObserved = false
+            installerFocusLost = false
+            emitUpdateEvent(
+                UpdateEvent.Error(
+                    version = verified.version,
+                    message = getString(R.string.update_installer_unavailable)
+                )
+            )
+        }
+    }
+
+    private fun maybeCompleteInstallerReturn(fromResume: Boolean) {
+        if (!awaitingInstallerReturn) return
+        val returned = if (fromResume) installerPauseObserved else installerFocusLost
+        if (!returned) return
+        val version = activeInstallVersion.orEmpty()
+        awaitingInstallerReturn = false
+        installerPauseObserved = false
+        installerFocusLost = false
+        activeInstallVersion = null
+        emitUpdateEvent(UpdateEvent.Idle(version))
+    }
+
     inner class WebAppBridge {
         @JavascriptInterface
         fun onThemeChanged(bgHex: String?, isDark: Boolean) {
@@ -595,9 +851,40 @@ class MainActivity : AppCompatActivity() {
         fun openHubSettings() {
             runOnUiThread { openSetup() }
         }
+
+        @JavascriptInterface
+        fun getAppVersion(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun installUpdate(url: String?, version: String?, sha256: String?): Boolean {
+            if (isFinishing || isDestroyed) return false
+            val request = AppUpdater.validateRequest(url, version, sha256)
+            if (request == null) {
+                val safeVersion = AppUpdater.normalizeVersion(version).orEmpty()
+                runOnUiThread {
+                    emitUpdateEvent(
+                        UpdateEvent.Error(
+                            version = safeVersion,
+                            message = getString(R.string.update_error_invalid_request)
+                        )
+                    )
+                }
+                return false
+            }
+            if (appUpdater.activeVersion() != null) {
+                return true
+            }
+            runOnUiThread {
+                startVerifiedUpdate(request)
+            }
+            return true
+        }
     }
 
     companion object {
         private const val JS_BRIDGE_NAME = "WzyrmAndroid"
+        private const val STATE_PENDING_UPDATE_VERSION = "pending_update_version"
+        private const val STATE_PENDING_UPDATE_PATH = "pending_update_path"
+        private const val STATE_PENDING_UPDATE_SHA256 = "pending_update_sha256"
     }
 }

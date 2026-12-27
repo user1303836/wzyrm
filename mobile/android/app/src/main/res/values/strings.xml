@@ -67,4 +67,12 @@
 
     <string name="download_started">Downloading %1$s</string>
     <string name="download_failed">Unable to start download</string>
+
+    <string name="update_error_invalid_request">Invalid update link. Download the latest release from GitHub instead.</string>
+    <string name="update_error_generic">Couldn\'t download the update. Try again.</string>
+    <string name="update_permission_required">Allow wzyrm to install app updates in Android Settings.</string>
+    <string name="update_permission_denied">Allow installing apps from wzyrm in Android Settings, then try again.</string>
+    <string name="update_permission_settings_unavailable">Couldn\'t open Android install settings.</string>
+    <string name="update_file_missing">Downloaded update is no longer available. Tap update to download again.</string>
+    <string name="update_installer_unavailable">Couldn\'t open the Android package installer.</string>
 </resources>
