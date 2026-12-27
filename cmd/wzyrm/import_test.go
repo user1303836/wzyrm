@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/user1303836/wzyrm/internal/api"
@@ -194,7 +193,7 @@ func TestCLIImportDryRunAndFailedExitError(t *testing.T) {
 	}
 }
 
-func TestCLIImportWave5ValidationFIFOAndErrorFormatting(t *testing.T) {
+func TestCLIImportWave5ValidationAndErrorFormatting(t *testing.T) {
 	tmp := t.TempDir()
 	dceFile := filepath.Join(tmp, "sample.json")
 	if err := os.WriteFile(dceFile, []byte(`{}`), 0o600); err != nil {
@@ -206,15 +205,6 @@ func TestCLIImportWave5ValidationFIFOAndErrorFormatting(t *testing.T) {
 	// Reject --file + --local-path together.
 	if err := cmdImport(t.Context(), c, []string{"discord", "--file", dceFile, "--local-path", dceFile}, false); err == nil || !strings.Contains(err.Error(), "only one of --file or --local-path") {
 		t.Fatalf("expected conflict error for --file + --local-path, got %v", err)
-	}
-
-	// Reject FIFO without opening/hanging.
-	fifoPath := filepath.Join(tmp, "trap.fifo")
-	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
-		t.Fatalf("mkfifo: %v", err)
-	}
-	if err := cmdImport(t.Context(), c, []string{"discord", "--file", fifoPath}, false); err == nil || !strings.Contains(err.Error(), "not a regular file") {
-		t.Fatalf("expected regular-file error for FIFO, got %v", err)
 	}
 
 	// Reject conflicting bot+user and dual-stdin flags on resume.

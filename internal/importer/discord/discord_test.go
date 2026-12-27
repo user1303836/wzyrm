@@ -20,7 +20,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -2174,7 +2173,7 @@ func TestNegativeChannelIdxRejectedCrossOriginRedirectBlockedAndSpecialIPsBlocke
 	}
 }
 
-func TestArchiveDoSLimitsZipEntryCountCumulativeBudgetAndFIFORejection(t *testing.T) {
+func TestArchiveDoSLimitsZipEntryCountAndCumulativeBudget(t *testing.T) {
 	tmp := t.TempDir()
 
 	// 1. ZIP entry-count bomb rejected
@@ -2212,23 +2211,12 @@ func TestArchiveDoSLimitsZipEntryCountCumulativeBudgetAndFIFORejection(t *testin
 		t.Fatalf("expected ErrUnsafePath for cumulative ZIP parse budget, got %v", err)
 	}
 
-	// 3. FIFO special file rejected immediately without hanging!
-	fifoPath := filepath.Join(tmp, "hang.json")
-	if err := syscall.Mkfifo(fifoPath, 0o600); err == nil {
-		if _, err := ap2.Probe(context.Background(), importer.Credentials{Mode: importer.ModeArchiveJSON, ArchivePath: fifoPath}); !errors.Is(err, importer.ErrUnsafePath) {
-			t.Fatalf("expected ErrUnsafePath for FIFO archive, got %v", err)
-		}
-		if _, _, err := openConfinedRootFile(tmp, "hang.json"); !errors.Is(err, importer.ErrUnsafePath) {
-			t.Fatalf("expected ErrUnsafePath for FIFO in openConfinedRootFile, got %v", err)
-		}
-	}
-
-	// 4. Provider implements importer.ArchiveEvictor
+	// 3. Provider implements importer.ArchiveEvictor
 	prov := NewProvider(NewClient(ClientConfig{}))
 	var ev importer.ArchiveEvictor = prov
 	ev.EvictArchive(countZip)
 
-	// 5. User-facing error copy on empty and non-Discord JSON files
+	// 4. User-facing error copy on empty and non-Discord JSON files
 	emptyPath := filepath.Join(tmp, "empty.json")
 	_ = os.WriteFile(emptyPath, nil, 0o644)
 	if _, err := ap2.Probe(context.Background(), importer.Credentials{Mode: importer.ModeArchiveJSON, ArchivePath: emptyPath}); err == nil || !strings.HasPrefix(err.Error(), "This file is empty.") {

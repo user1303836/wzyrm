@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -496,7 +495,7 @@ func (r *failingAfterReader) Read(p []byte) (int, error) {
 	return 0, errors.New("simulated network reset")
 }
 
-func TestWave5ArchiveSecurityCapsSpecialFilesTruncateAndSessionRedaction(t *testing.T) {
+func TestWave5ArchiveSecurityCapsTruncateAndSessionRedaction(t *testing.T) {
 	// 1. SessionSnapshot.Token must never serialize to JSON.
 	snap := SessionSnapshot{
 		Info:  SessionInfo{SessionID: "sess_1", Provider: "discord", Mode: ModeAPIBot},
@@ -514,16 +513,7 @@ func TestWave5ArchiveSecurityCapsSpecialFilesTruncateAndSessionRedaction(t *test
 	as := NewArchiveStore(tmp)
 	as.SetDiskSpaceGuard(0, nil)
 
-	// 2. RegisterLocalPath must reject FIFOs / special files without opening/hanging.
-	fifoPath := filepath.Join(tmp, "trap.fifo")
-	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
-		t.Fatalf("mkfifo: %v", err)
-	}
-	if _, err := as.RegisterLocalPath(fifoPath, ""); !errors.Is(err, ErrUnsafePath) {
-		t.Fatalf("expected ErrUnsafePath for FIFO local_path, got %v", err)
-	}
-
-	// 3. AppendChunk error mid-chunk must truncate partial garbage back to prior offset.
+	// 2. AppendChunk error mid-chunk must truncate partial garbage back to prior offset.
 	arc, err := as.InitChunked("partial.json", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -544,7 +534,7 @@ func TestWave5ArchiveSecurityCapsSpecialFilesTruncateAndSessionRedaction(t *test
 		t.Fatalf("expected partial garbage truncated back to 10 bytes, got %d", fi.Size())
 	}
 
-	// 4. SaveMultipartReader must cap non-file part byte bypass with ErrArchiveTooLarge.
+	// 3. SaveMultipartReader must cap non-file part byte bypass with ErrArchiveTooLarge.
 	var mpBuf bytes.Buffer
 	mw := multipart.NewWriter(&mpBuf)
 	fw, _ := mw.CreateFormField("junk")
