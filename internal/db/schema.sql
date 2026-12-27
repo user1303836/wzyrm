@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE TABLE IF NOT EXISTS capture_receipts (
     actor_id TEXT NOT NULL,
     capture_id TEXT NOT NULL,
-    item_id TEXT NOT NULL UNIQUE REFERENCES items(id) ON DELETE CASCADE,
+    item_id TEXT UNIQUE REFERENCES items(id) ON DELETE SET NULL,
     digest BLOB NOT NULL,
     PRIMARY KEY (actor_id, capture_id)
 );

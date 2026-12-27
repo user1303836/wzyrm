@@ -1023,8 +1023,56 @@ func (d *DB) PrepareCapture(ctx context.Context, in *CreateItemInput) (*model.It
 	return d.lookupCapture(ctx, d.sql, *in, digest)
 }
 
+// HasCaptureReceipt reports whether a receipt already exists for (actorID, captureID),
+// including receipts whose saved item was subsequently deleted or permanently purged.
+func (d *DB) HasCaptureReceipt(ctx context.Context, actorID, captureID string) (bool, error) {
+	if captureID == "" {
+		return false, nil
+	}
+	var exists bool
+	err := d.sql.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM capture_receipts WHERE actor_id=? AND capture_id=?)`,
+		actorID, captureID).Scan(&exists)
+	return exists, err
+}
+
+func (d *DB) captureDigestMatches(ctx context.Context, q sqlQueryer, in CreateItemInput, digest, saved []byte, liveChannelID string) bool {
+	if bytes.Equal(digest, saved) {
+		return true
+	}
+	// A retry can arrive after the item's channel merged (using either the old or new channel ID),
+	// but only when the incoming target channel resolves to the saved item's channel (or was merged into it).
+	resolvedInID, _, _, _, rErr := resolveChannelByIDQ(ctx, q, in.ChannelID)
+	if rErr != nil {
+		return false
+	}
+	if liveChannelID != "" && resolvedInID != liveChannelID {
+		return false
+	}
+	checkWithChannel := func(chID string) bool {
+		alt := in
+		alt.ChannelID = chID
+		altDigest, dErr := alt.captureDigest()
+		return dErr == nil && bytes.Equal(altDigest, saved)
+	}
+	if resolvedInID != in.ChannelID && checkWithChannel(resolvedInID) {
+		return true
+	}
+	rows, qErr := q.QueryContext(ctx, `SELECT source_key FROM channel_redirects WHERE source_kind = 'id' AND target_channel_id = ?`, resolvedInID)
+	if qErr != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var srcID string
+		if rows.Scan(&srcID) == nil && checkWithChannel(srcID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *DB) lookupCapture(ctx context.Context, q sqlQueryer, in CreateItemInput, digest []byte) (*model.Item, error) {
-	var previous string
+	var previous sql.NullString
 	var saved []byte
 	err := q.QueryRowContext(ctx, `SELECT item_id, digest FROM capture_receipts WHERE actor_id=? AND capture_id=?`,
 		in.ActorID, in.CaptureID).Scan(&previous, &saved)
@@ -1034,43 +1082,24 @@ func (d *DB) lookupCapture(ctx context.Context, q sqlQueryer, in CreateItemInput
 	if err != nil {
 		return nil, err
 	}
-	it, err := d.getItemQ(ctx, q, previous)
-	if err != nil {
-		if !bytes.Equal(digest, saved) {
+	if !previous.Valid || previous.String == "" {
+		if !d.captureDigestMatches(ctx, q, in, digest, saved, "") {
 			return nil, fmt.Errorf("%w: capture already saved with different content", ErrConflict)
+		}
+		return nil, ErrCaptureDeleted
+	}
+	it, err := d.getItemQ(ctx, q, previous.String)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			if !d.captureDigestMatches(ctx, q, in, digest, saved, "") {
+				return nil, fmt.Errorf("%w: capture already saved with different content", ErrConflict)
+			}
+			return nil, ErrCaptureDeleted
 		}
 		return nil, err
 	}
-	if !bytes.Equal(digest, saved) {
-		// A retry can arrive after the item's channel merged (using either the old or new channel ID),
-		// but only when the incoming target channel resolves to the saved item's current channel.
-		matched := false
-		if resolvedInID, _, _, _, rErr := resolveChannelByIDQ(ctx, q, in.ChannelID); rErr == nil && resolvedInID == it.ChannelID {
-			checkWithChannel := func(chID string) bool {
-				alt := in
-				alt.ChannelID = chID
-				altDigest, dErr := alt.captureDigest()
-				return dErr == nil && bytes.Equal(altDigest, saved)
-			}
-			if checkWithChannel(it.ChannelID) {
-				matched = true
-			} else {
-				rows, qErr := q.QueryContext(ctx, `SELECT source_key FROM channel_redirects WHERE source_kind = 'id' AND target_channel_id = ?`, it.ChannelID)
-				if qErr == nil {
-					for rows.Next() {
-						var srcID string
-						if rows.Scan(&srcID) == nil && checkWithChannel(srcID) {
-							matched = true
-							break
-						}
-					}
-					rows.Close()
-				}
-			}
-		}
-		if !matched {
-			return nil, fmt.Errorf("%w: capture already saved with different content", ErrConflict)
-		}
+	if !d.captureDigestMatches(ctx, q, in, digest, saved, it.ChannelID) {
+		return nil, fmt.Errorf("%w: capture already saved with different content", ErrConflict)
 	}
 	scopes, err := tokenScopesForTx(ctx, q, in.TokenID, in.Scopes)
 	if err != nil {
@@ -1119,15 +1148,6 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	}
 	in.Scopes = scopes
 
-	if in.ThreadID != nil {
-		if err := validateItemThread(ctx, tx, targetChannelID, *in.ThreadID, ""); err != nil {
-			return nil, nil, err
-		}
-	}
-	extractedURLs := ExtractURLs(in.Body)
-	if in.ArchivedLink != nil || (in.RefRelation == "derived" && in.Metadata["derived_kind"] == "article_quote") {
-		extractedURLs = nil
-	}
 	if err := checkItemWrite(scopes, chSlug); err != nil {
 		return nil, nil, err
 	}
@@ -1145,6 +1165,15 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		if it, err := d.lookupCapture(ctx, tx, in, digest); err != nil || it != nil {
 			return it, nil, err
 		}
+	}
+	if in.ThreadID != nil {
+		if err := validateItemThread(ctx, tx, targetChannelID, *in.ThreadID, ""); err != nil {
+			return nil, nil, err
+		}
+	}
+	extractedURLs := ExtractURLs(in.Body)
+	if in.ArchivedLink != nil || (in.RefRelation == "derived" && in.Metadata["derived_kind"] == "article_quote") {
+		extractedURLs = nil
 	}
 	originalSlug, originalTTL := chSlug, defaultTTL
 	routedSlug, ruleTags, ruleName := d.evaluateRoutingRulesTx(ctx, tx, chSlug, in, extractedURLs)

@@ -1091,6 +1091,11 @@ func mapDBError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, db.ErrPairingExpired):
 		writeError(w, http.StatusGone, "pairing_expired")
+	case errors.Is(err, db.ErrCaptureDeleted):
+		writeJSON(w, http.StatusGone, map[string]string{
+			"code":  "capture_deleted",
+			"error": err.Error(),
+		})
 	case strings.Contains(err.Error(), "FOREIGN KEY constraint failed"):
 		writeError(w, http.StatusBadRequest, "referenced resource does not exist")
 	default:

@@ -6,6 +6,11 @@ import type { CapturePost } from './stagedFiles';
 import type { Attachment, Channel, Item, QueuedDrop } from './types';
 
 export const unavailableDestination = 'This channel or thread is unavailable. Choose another channel and try again.';
+export const deletedCaptureMessage = 'This capture was already saved and deleted.';
+
+export function isDeletedCaptureError(err: unknown): boolean {
+  return err instanceof HttpError && err.status === 410 && err.data?.code === 'capture_deleted';
+}
 
 export interface QuickCaptureDraft {
   library: string | null;
@@ -61,6 +66,10 @@ export function createClipSaver(onMissingTools: () => void) {
     } catch (error) {
       if (hub !== getEffectiveHubUrl()) return;
       if (error instanceof HttpError) {
+        if (isDeletedCaptureError(error)) {
+          attempt = undefined;
+          throw new Error(deletedCaptureMessage);
+        }
         if (error.status === 503 && error.data?.code === 'media_tools_missing') {
           onMissingTools();
           return;
@@ -107,10 +116,22 @@ export async function sendDrop(drop: QueuedDrop, options: SendOptions = {}): Pro
     options.onThread?.(thread.id);
     if (options.isCurrent && !options.isCurrent()) throw new Error('Reconnect to the original library.');
   }
-  const saved = await postItem(drop.channelId, {
-    captureId: drop.id, body: drop.body, threadId: drop.threadId, onProgress: options.onProgress,
-    files: drop.files.map(({ blob, name, type }) => ({ file: blob, name, type }))
-  });
+  let saved: Item;
+  try {
+    saved = await postItem(drop.channelId, {
+      captureId: drop.id, body: drop.body, threadId: drop.threadId, onProgress: options.onProgress,
+      files: drop.files.map(({ blob, name, type }) => ({ file: blob, name, type }))
+    });
+  } catch (err) {
+    if (!isDeletedCaptureError(err)) throw err;
+    try {
+      await removeOfflineDrop(drop.id);
+    } catch {
+      await updateOfflineDrop({ ...drop, sentItemId: 'deleted', state: 'needs_attention',
+        lastError: 'Already deleted on the hub. Retry to remove the local copy.' });
+    }
+    return null;
+  }
   if (!saved?.id) throw new Error('Missing confirmation from the hub.');
   try {
     await removeOfflineDrop(drop.id);
@@ -146,7 +167,7 @@ export function failedDrop(drop: QueuedDrop, err: unknown) {
 }
 
 async function transmit(drops: QueuedDrop[], destination: Destination) {
-  const results: (Item | QueuedDrop)[] = [];
+  const results: (Item | QueuedDrop | null)[] = [];
   let previous: QueuedDrop | undefined;
   let threadId = destination.threadId;
   for (const drop of drops) {
@@ -155,7 +176,7 @@ async function transmit(drops: QueuedDrop[], destination: Destination) {
       try {
         const saved = await sendDrop(drop, destination);
         threadId = drop.threadId ?? null;
-        if (saved) results.push(saved);
+        results.push(saved);
         continue;
       } catch (err) {
         previous = await failedDrop(drop, err);

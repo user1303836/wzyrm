@@ -1051,6 +1051,53 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if in.CaptureID != "" && len(in.CaptureID) <= 128 {
+			if exists, err := s.db.HasCaptureReceipt(r.Context(), in.ActorID, in.CaptureID); err == nil && exists {
+				// Avoid writing blobs back to disk for retries of an already-consumed (or purged) capture.
+				if r.MultipartForm != nil {
+					for _, fhs := range r.MultipartForm.File {
+						for _, fh := range fhs {
+							f, err := fh.Open()
+							if err != nil {
+								writeError(w, http.StatusBadRequest, "could not read "+fh.Filename)
+								return
+							}
+							h := sha256.New()
+							size, copyErr := io.Copy(h, f)
+							f.Close()
+							if copyErr != nil {
+								writeError(w, http.StatusInternalServerError, "read upload failed: "+copyErr.Error())
+								return
+							}
+							kind, normMime := storage.ClassifyAttachment(fh.Filename, fh.Header.Get("Content-Type"))
+							in.Attachments = append(in.Attachments, db.CreateAttachmentInput{
+								Kind:           kind,
+								StorageMode:    "managed",
+								StorageBackend: s.store.Store.BackendName(),
+								BlobHash:       hex.EncodeToString(h.Sum(nil)),
+								Filename:       fh.Filename,
+								MimeType:       normMime,
+								SizeBytes:      size,
+							})
+						}
+					}
+				}
+				if strings.TrimSpace(in.Body) == "" && len(in.Attachments) == 0 {
+					writeError(w, http.StatusBadRequest, "item must have body, attachments, or refs")
+					return
+				}
+				previous, err := s.db.PrepareCapture(r.Context(), &in)
+				if err != nil {
+					mapDBError(w, err)
+					return
+				}
+				if previous != nil {
+					writeJSON(w, http.StatusOK, previous)
+					return
+				}
+				in.Attachments = nil
+			}
+		}
 		defer s.store.BeginIngest()()
 		if r.MultipartForm != nil {
 			for _, fhs := range r.MultipartForm.File {

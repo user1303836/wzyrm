@@ -33,6 +33,7 @@ var (
 	ErrConflict       = errors.New("conflict")
 	ErrInvalidInput   = errors.New("invalid input")
 	ErrPairingExpired = errors.New("pairing session expired")
+	ErrCaptureDeleted = errors.New("capture was already saved and deleted")
 )
 
 type DB struct {
@@ -369,6 +370,9 @@ func (d *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("clean up orphaned offline pins: %w", err)
 	}
 
+	if err := d.migrateCaptureReceipts(ctx); err != nil {
+		return err
+	}
 	if err := d.migrateURLs(ctx); err != nil {
 		return err
 	}
@@ -414,6 +418,139 @@ func (d *DB) normalizeLegacyExpiresAt(ctx context.Context) error {
 		if _, err := d.sql.ExecContext(ctx, `UPDATE items SET expires_at = ? WHERE id = ?`, f.norm, f.id); err != nil {
 			return fmt.Errorf("normalize expires_at %s: %w", f.id, err)
 		}
+	}
+	return nil
+}
+
+func (d *DB) migrateCaptureReceipts(ctx context.Context) error {
+	needsRebuild := false
+
+	colRows, err := d.sql.QueryContext(ctx, `PRAGMA table_info(capture_receipts)`)
+	if err != nil {
+		return fmt.Errorf("pragma table_info(capture_receipts): %w", err)
+	}
+	foundItemID := false
+	for colRows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := colRows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			colRows.Close()
+			return err
+		}
+		if strings.EqualFold(name, "item_id") {
+			foundItemID = true
+			if notNull != 0 {
+				needsRebuild = true
+			}
+		}
+	}
+	colRows.Close()
+	if err := colRows.Err(); err != nil {
+		return err
+	}
+	if !foundItemID {
+		return nil
+	}
+
+	fkRows, err := d.sql.QueryContext(ctx, `PRAGMA foreign_key_list(capture_receipts)`)
+	if err != nil {
+		return fmt.Errorf("pragma foreign_key_list(capture_receipts): %w", err)
+	}
+	hasSetNullFK := false
+	for fkRows.Next() {
+		var (
+			id       int
+			seq      int
+			table    string
+			from     string
+			to       string
+			onUpdate string
+			onDelete string
+			match    string
+		)
+		if err := fkRows.Scan(&id, &seq, &table, &from, &to, &onUpdate, &onDelete, &match); err != nil {
+			fkRows.Close()
+			return err
+		}
+		if strings.EqualFold(from, "item_id") {
+			if strings.EqualFold(table, "items") && strings.EqualFold(onDelete, "SET NULL") {
+				hasSetNullFK = true
+			} else {
+				needsRebuild = true
+			}
+		}
+	}
+	fkRows.Close()
+	if err := fkRows.Err(); err != nil {
+		return err
+	}
+	if !hasSetNullFK {
+		needsRebuild = true
+	}
+	if !needsRebuild {
+		return nil
+	}
+
+	conn, err := d.sql.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return fmt.Errorf("disable foreign_keys for capture_receipts migration: %w", err)
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), `PRAGMA foreign_keys = ON`) }()
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	for _, stmt := range []string{
+		`DROP TABLE IF EXISTS capture_receipts_new`,
+		`CREATE TABLE capture_receipts_new (
+			actor_id TEXT NOT NULL,
+			capture_id TEXT NOT NULL,
+			item_id TEXT UNIQUE REFERENCES items(id) ON DELETE SET NULL,
+			digest BLOB NOT NULL,
+			PRIMARY KEY (actor_id, capture_id)
+		)`,
+		`INSERT INTO capture_receipts_new (actor_id, capture_id, item_id, digest)
+		 SELECT actor_id, capture_id,
+		        CASE WHEN item_id IS NOT NULL AND EXISTS (SELECT 1 FROM items WHERE id = capture_receipts.item_id) THEN item_id ELSE NULL END,
+		        digest
+		 FROM capture_receipts`,
+		`DROP TABLE capture_receipts`,
+		`ALTER TABLE capture_receipts_new RENAME TO capture_receipts`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("migrate capture_receipts: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
+		return fmt.Errorf("re-enable foreign_keys after capture_receipts migration: %w", err)
+	}
+	var fkTable, fkParent string
+	var fkRow sql.NullInt64
+	var fkID int
+	err = conn.QueryRowContext(ctx, `PRAGMA foreign_key_check(capture_receipts)`).Scan(&fkTable, &fkRow, &fkParent, &fkID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("foreign_key_check(capture_receipts): %w", err)
+	}
+	if err == nil {
+		return fmt.Errorf("foreign_key_check failed on migrated capture_receipts (parent=%s)", fkParent)
 	}
 	return nil
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { newCapture, saveCaptures, sendDrop } from '../src/lib/capture.ts';
+import { createClipSaver, deletedCaptureMessage, failedDrop, newCapture, saveCaptures, sendDrop } from '../src/lib/capture.ts';
 import { createDrafts, TransferDrafts } from '../src/lib/drafts.ts';
 import * as offline from '../src/lib/offline.ts';
 const { canRetryDrop, editOfflineDrop, listOfflineDrops, removeOfflineDrop } = offline;
@@ -399,4 +399,99 @@ test('denied cross-tab locks do not prevent local persistence or duplicate a req
   assert.equal(staged[0].id, drop.id);
   assert.equal(await (await reload())[0].files[0].blob.text(), 'recording');
   await removeOfflineDrop(drop.id);
+});
+
+test('a retry receiving 410 capture_deleted clears the queued drop cleanly without retrying again', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_, { body }) => {
+    requests.push(JSON.parse(body).capture_id);
+    if (requests.length === 1) throw new TypeError('response lost');
+    return Response.json({ code: 'capture_deleted', error: 'capture was already saved and deleted' }, { status: 410 });
+  });
+  const [queued] = await saveCaptures(destination, [{ body: 'one save', files: [] }]);
+  assert.equal(queued.state, 'queued');
+  const [retry] = await reload();
+  const result = await sendDrop(retry);
+  assert.equal(result, null);
+  assert.deepEqual(requests, [queued.id, queued.id]);
+  assert.deepEqual(await reload(), []);
+  assert.deepEqual(await listOfflineDrops('home'), []);
+});
+
+test('a 410 capture_deleted whose local cleanup aborts finishes locally on retry without another request', async t => {
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    requests++;
+    return Response.json({ code: 'capture_deleted', error: 'capture was already saved and deleted' }, { status: 410 });
+  });
+  const [staged] = await offline.stageOfflineDrops([newCapture(destination, { body: 'purged', files: [] })]);
+  abortNext = 'delete';
+  const first = await sendDrop(staged);
+  assert.equal(first, null);
+  assert.equal(requests, 1);
+  const [cleanup] = await reload();
+  assert.equal(cleanup.sentItemId, 'deleted');
+  assert.equal(cleanup.state, 'needs_attention');
+  const second = await sendDrop(cleanup);
+  assert.equal(second, null);
+  assert.equal(requests, 1);
+  assert.deepEqual(await reload(), []);
+});
+
+test('saveCaptures preserves positional results when one part is 410 capture_deleted and stops auto-retry on 409', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (_, { body }) => {
+    const id = body instanceof FormData ? body.get('capture_id') : JSON.parse(body).capture_id;
+    calls.push(id);
+    if (calls.length === 1) {
+      return Response.json({ code: 'capture_deleted', error: 'capture was already saved and deleted' }, { status: 410 });
+    }
+    if (calls.length === 2) {
+      return Response.json({ id: 'kept-2' });
+    }
+    return Response.json({ error: 'conflict: capture already saved with different content' }, { status: 409 });
+  });
+  const results = await saveCaptures(destination, [
+    { body: 'already purged', files: [] },
+    { body: 'fresh sibling', files: [] }
+  ]);
+  assert.equal(results.length, 2);
+  assert.equal(results[0], null);
+  assert.equal(results[1].id, 'kept-2');
+  assert.deepEqual(await reload(), []);
+
+  const [conflicted] = await saveCaptures(destination, [{ body: 'different body', files: [] }]);
+  assert.equal(conflicted.state, 'needs_attention');
+  assert.equal(canRetryDrop(conflicted), false);
+  await removeOfflineDrop(conflicted.id);
+
+  // Also verify failedDrop marks 409 non-auto-retryable directly.
+  const [staged] = await offline.stageOfflineDrops([newCapture(destination, { body: 'x', files: [] })]);
+  const rejected = await failedDrop(staged, new (await import('../src/lib/api.ts')).HttpError(409, 'conflict'));
+  assert.equal(rejected.state, 'needs_attention');
+  assert.equal(canRetryDrop(rejected), false);
+  await removeOfflineDrop(staged.id);
+});
+
+test('createClipSaver clears its cached capture_id after 410 capture_deleted so a later save uses a new ID', async t => {
+  const captureIds = [];
+  t.mock.method(globalThis, 'fetch', async (_, { body }) => {
+    const parsed = JSON.parse(body);
+    captureIds.push(parsed.capture_id);
+    if (captureIds.length === 1) {
+      return Response.json({ code: 'capture_deleted', error: 'capture was already saved and deleted' }, { status: 410 });
+    }
+    return Response.json({
+      id: 'new-clip-item',
+      attachments: [{ id: 'new-clip-att', kind: 'video', content_url: '/api/v1/attachments/new-clip-att/content' }]
+    });
+  });
+  const saveClip = createClipSaver(() => {});
+  const source = { id: 'src-att', item_id: 'src-item', filename: 'clip.mp4', kind: 'video' };
+  const region = { start_ms: 0, end_ms: 1000 };
+  await assert.rejects(saveClip('ch', source, region), new RegExp(deletedCaptureMessage));
+  const saved = await saveClip('ch', source, region);
+  assert.equal(saved.id, 'new-clip-item');
+  assert.equal(captureIds.length, 2);
+  assert.ok(captureIds[0] && captureIds[1] && captureIds[0] !== captureIds[1]);
 });

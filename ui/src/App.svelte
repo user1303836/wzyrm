@@ -168,7 +168,7 @@
     mergeChannel, mergeChannelRedirects, permanentDestination, type ChannelUpdate
   } from './lib/channels';
   import { applyChannelMove, type ChannelMove } from './lib/channelOrder';
-  import { failedDrop, saveCaptures, sendDrop, unavailableDestination } from './lib/capture';
+  import { deletedCaptureMessage, failedDrop, saveCaptures, sendDrop, unavailableDestination } from './lib/capture';
   import { itemInViewport, savedMessage, saveFeedback, type SavedLink } from './lib/saveFeedback';
   import { createDrafts, pendingDefaultDraft, TransferDrafts, type Draft } from './lib/drafts';
   import { rememberChannel, remapRecentChannels } from './lib/destinations';
@@ -4797,7 +4797,7 @@
       }, posts);
       for (const [i, result] of results.entries()) {
         const post = posts[i];
-        if ('channelSlug' in result) {
+        if (result && 'channelSlug' in result) {
           queued = result;
           // A redirected draft can share the home editor. Leave its rejection in Transfers.
           if (draft && !redirected && result.state === 'needs_attention') {
@@ -4811,7 +4811,7 @@
         } else {
           saved++;
           if (post.transferId) transferDrafts.submitted(post.transferId);
-          if (isCurrent()) {
+          if (result && isCurrent()) {
             confirmedCapture(wasEmpty, result);
             upsertLocalItem(result);
             posted.push(result);
@@ -4833,7 +4833,7 @@
         }
       };
       if (queued) {
-        const targetIds = results.filter(row => 'channelSlug' in row).map(row => row.id);
+        const targetIds = results.filter((row): row is QueuedDrop => !!row && 'channelSlug' in row).map(row => row.id);
         const retry = () => void flushOfflineQueue({ includeFailed: true, targetIds });
         if (queued.memoryOnly) warnMemoryOnly(queued.memoryOnly);
         else if (queued.state === 'queued') showToast('Waiting to sync', jump);
@@ -4844,7 +4844,8 @@
         confirmSaved(posted, queued.memoryOnly ? { summary: 'Keep this window open until all are saved.', wrap: true }
           : queued.state === 'queued' ? { summary: `${targetIds.length} waiting to sync` }
           : { summary: `${targetIds.length} failed`, retry });
-      } else confirmSaved(posted);
+      } else if (posted.length) confirmSaved(posted);
+      else showToast(deletedCaptureMessage);
     } catch (err) {
       if (isCurrent()) {
         if (direct && !threadId && !saved && !queued) stageDrop(posts[0].files, false);

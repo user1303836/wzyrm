@@ -147,8 +147,8 @@
           const [saved] = await saveCaptures({
             libraryId: store.libraryId, channel, threadId: null, isCurrent: () => !signal.aborted && store === shelf
           }, [{ body: '', files }]);
-          if (signal.aborted) return;
-          if (!saved || 'channelSlug' in saved) return onNotify('Files queued. Add them to the shelf once saved.');
+          if (signal.aborted || !saved) return;
+          if ('channelSlug' in saved) return onNotify('Files queued. Add them to the shelf once saved.');
           const item = currentChannels.item(saved);
           await store.add((item.attachments ?? []).map(att => shelfEntry(item, att)));
           if (signal.aborted) return;

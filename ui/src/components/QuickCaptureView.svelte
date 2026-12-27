@@ -7,7 +7,7 @@
   import type { Channel, ChannelMergedEvent, ChannelRedirects, Item } from '../lib/types';
   import { fetchBootstrap, getEffectiveHubUrl, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
   import { channelIndex, channelLabel, mergeChannelRedirects, permanentDestination } from '../lib/channels';
-  import { quickCapturePost, quickCaptureRecovery, saveCaptures, type QuickCaptureDraft } from '../lib/capture';
+  import { deletedCaptureMessage, quickCapturePost, quickCaptureRecovery, saveCaptures, type QuickCaptureDraft } from '../lib/capture';
   import { getStoredLibraryId, listOfflineDrops, outboxSignal, protectOutbox } from '../lib/offline';
   import { fileExtension, formatBytes } from '../lib/format';
   import ChannelSymbol from './ChannelSymbol.svelte';
@@ -271,6 +271,10 @@
           if (drop.memoryOnly) errorMsg = 'Keep window open until saved';
         }
       }, [post]);
+      if (!result) {
+        errorMsg = deletedCaptureMessage;
+        return;
+      }
       if ('channelSlug' in result) {
         if (result.state !== 'queued') {
           draft.memoryOnly = !!result.memoryOnly;
