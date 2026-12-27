@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { after, before, test } from 'node:test';
-import { startHub } from './hub.mjs';
+import { closeContext, startHub } from './hub.mjs';
 import { shelfEntry } from '../../src/lib/shelf.ts';
 
 const require = createRequire(import.meta.url);
@@ -64,7 +64,7 @@ async function setup(t, { allowNetworkErrors = false } = {}) {
   });
 
   t.after(async () => {
-    await context.close();
+    await closeContext(context);
     await hub.close();
     assert.deepEqual(pageErrors, []);
     assert.deepEqual(consoleErrors, []);

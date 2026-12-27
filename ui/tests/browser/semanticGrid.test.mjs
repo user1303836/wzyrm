@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { after, before, test } from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
-import { startHub } from './hub.mjs';
+import { closeContext, startHub } from './hub.mjs';
 import { shelfEntry } from '../../src/lib/shelf.ts';
 
 const { chromium, request } = createRequire(import.meta.url)('playwright');
@@ -158,7 +158,7 @@ async function openApp(t, { width = 1440, height = 900, theme = 'light', hash = 
     })
   );
   t.after(async () => {
-    await page.close();
+    await closeContext(page.context());
     assert.deepEqual(errors, []);
   });
   assert.ok((await api.put('/api/v1/prefs', { data: { theme } })).ok());

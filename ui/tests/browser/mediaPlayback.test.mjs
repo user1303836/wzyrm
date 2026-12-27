@@ -10,7 +10,7 @@ import { createServer as createHttpServer, request as httpRequest } from 'node:h
 import { createRequire } from 'node:module';
 import { connect as netConnect } from 'node:net';
 import { extname, join, resolve } from 'node:path';
-import { startHub } from './hub.mjs';
+import { closeContext, startHub } from './hub.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 let browser;
@@ -90,7 +90,7 @@ async function freshApp(t) {
   const baseURL = proxy ? proxy.baseURL : hub.baseURL;
   const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
   t.after(async () => {
-    await context.close();
+    await closeContext(context);
     if (proxy) await proxy.close();
     await hub.close();
   });

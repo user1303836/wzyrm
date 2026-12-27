@@ -39,3 +39,20 @@ export async function startHub() {
     throw err;
   }
 }
+
+export async function closePage(page) {
+  if (!page || page.isClosed?.()) return;
+  await page.unrouteAll({ behavior: 'wait' });
+  if (!page.isClosed?.()) await page.close();
+}
+
+export async function closeContext(context) {
+  if (!context || context.isClosed?.()) return;
+  for (const page of context.pages()) {
+    if (!page.isClosed?.()) await page.unrouteAll({ behavior: 'wait' });
+  }
+  if (!context.isClosed?.()) {
+    await context.unrouteAll({ behavior: 'wait' });
+    await context.close();
+  }
+}

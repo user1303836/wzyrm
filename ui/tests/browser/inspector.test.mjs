@@ -359,19 +359,23 @@ test('attachment.ready refreshes metadata for the same inspected file', async t 
     data.metadata.format = format;
     await route.fulfill({ json: data });
   });
-  await mode('grid');
-  await tile(left).click();
-  const table = drawer.locator('[data-inspector-meta-table]');
-  await table.getByText(format, { exact: true }).waitFor();
-  const seq = 100000;
-  format = 'Processed';
-  await page.route('**/items/' + c.id, route => route.fulfill({ json: { ...c, seq } }));
-  (await events.promise).send(JSON.stringify({
-    type: 'attachment.ready', seq, item_id: c.id, channel_id: c.channel_id,
-    payload: { item_id: c.id, attachment_id: left.id }
-  }));
-  await table.getByText(format, { exact: true }).waitFor();
-  await showing(c, left);
+  try {
+    await mode('grid');
+    await tile(left).click();
+    const table = drawer.locator('[data-inspector-meta-table]');
+    await table.getByText(format, { exact: true }).waitFor();
+    const seq = 100000;
+    format = 'Processed';
+    await page.route('**/items/' + c.id, route => route.fulfill({ json: { ...c, seq } }));
+    (await events.promise).send(JSON.stringify({
+      type: 'attachment.ready', seq, item_id: c.id, channel_id: c.channel_id,
+      payload: { item_id: c.id, attachment_id: left.id }
+    }));
+    await table.getByText(format, { exact: true }).waitFor();
+    await showing(c, left);
+  } finally {
+    if (!page.isClosed()) await page.unrouteAll({ behavior: 'wait' });
+  }
 });
 
 test('an attachment deletion event drops the inspected sibling from both Inspector and the feed', async t => {

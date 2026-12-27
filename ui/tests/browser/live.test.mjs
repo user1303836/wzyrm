@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { crc32, deflateSync } from 'node:zlib';
-import { startHub } from './hub.mjs';
+import { closeContext, startHub } from './hub.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 let browser, closeHub, home, baseURL, generalItems;
@@ -3940,7 +3940,7 @@ test('enabling media tools preserves the audio selection through dismissal and r
   const { renderWav } = await import('../../src/lib/sampler/dsp/renderWav.ts');
   const { defaultPatch } = await import('../../src/lib/sampler/types.ts');
   const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
-  t.after(() => context.close());
+  t.after(() => closeContext(context));
   const wav = renderWav({ left: new Float32Array(24000), sampleRate: 24000 }, defaultPatch(1), 16);
   const upload = await context.request.post('/api/v1/channels/general/items', {
     multipart: { files: { name: 'slice-me.wav', mimeType: 'audio/wav', buffer: Buffer.from(wav) } }
@@ -5930,7 +5930,7 @@ test('large Lightbox aborts an in-flight original on navigation and opens the ne
 test('large Lightbox, Peek, Float and Quick Find reserve the original for 1:1 when dimensions are pending', { timeout: 20000 }, async t => {
   const [file] = await largeProofPair('pendingproof.png');
   const context = await browser.newContext({ baseURL, serviceWorkers: 'block', reducedMotion: 'reduce' });
-  t.after(() => context.close());
+  t.after(() => closeContext(context));
   const originals = [];
   context.on('request', r => {
     if (new URL(r.url()).pathname === file.content_url) originals.push(r.url());

@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { after, before, test } from 'node:test';
 import { renderWav } from '../../src/lib/sampler/dsp/renderWav.ts';
 import { defaultPatch } from '../../src/lib/sampler/types.ts';
-import { startHub } from './hub.mjs';
+import { closeContext, startHub } from './hub.mjs';
 
 const { chromium, request } = createRequire(import.meta.url)('playwright');
 const names = ['Everything', 'From devices', 'Media', 'Audio', 'Links', 'Files', 'Pinned'];
@@ -53,7 +53,7 @@ async function open(t, width = 1280, height = 800, theme = 'light') {
   page.on('pageerror', error => errors.push(error.message));
   page.setDefaultTimeout(5000);
   t.after(async () => {
-    await page.close();
+    await closeContext(page.context());
     assert.deepEqual(errors, []);
   });
   assert.ok((await api.put('/api/v1/prefs', { data: { theme } })).ok());
@@ -413,4 +413,42 @@ test('custom theme CSS reaches the rail, individual lenses, and current page', a
     const style = getComputedStyle(node);
     return [style.borderRadius, style.getPropertyValue('--custom-selection').trim()];
   }), ['11px', 'yes']);
+});
+
+test('teardown drains an in-flight /api/v1/status route.fetch() without unhandled rejection', async t => {
+  const { page } = await open(t);
+  const started = Promise.withResolvers();
+  let handled = 0;
+  let completed = 0;
+  let inFlight = 0;
+  const unhandled = [];
+  const onUnhandled = error => unhandled.push(error);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await page.route(/\/api\/v1\/status\b/, async route => {
+      handled++;
+      inFlight++;
+      started.resolve();
+      try {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        const response = await route.fetch();
+        const json = await response.json();
+        await route.fulfill({ response, json });
+        completed++;
+      } finally {
+        inFlight--;
+      }
+    });
+    await page.evaluate(() => { void fetch('/api/v1/status').catch(() => {}); });
+    await started.promise;
+    await closeContext(page.context());
+    assert.equal(page.isClosed(), true);
+    assert.ok(handled >= 1);
+    assert.equal(inFlight, 0);
+    assert.equal(completed, handled);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
 });
