@@ -1750,12 +1750,13 @@ function buildWebSocketUrl(qs: URLSearchParams): string {
 export function watchChannelUpdates(
   boot: BootstrapResponse,
   onChange: (channels: Channel[], merged?: ChannelMergedEvent) => void,
-  onStatus?: (status: StatusResponse) => void
+  onStatus?: (status: StatusResponse) => void,
+  onConnectionChange?: (connected: boolean) => void
 ) {
   let { latest_seq: since, channels } = boot;
   return connectEventSocket({
     getSinceSeq: () => since,
-    onStatusChange: () => {},
+    onStatusChange: (connected) => onConnectionChange?.(connected),
     onEvent: (ev) => {
       since = Math.max(since, ev.seq || 0);
       if (ev.type === 'status.updated' && ev.payload?.hub) return onStatus?.(ev.payload);
