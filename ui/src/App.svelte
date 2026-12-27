@@ -16,7 +16,7 @@
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
   import { canPreviewWithSpace, createSpacePreview } from './lib/lightboxPeek';
   import { nameForm, submitName, unchangedForm, savedViewPatch } from './lib/nameForm';
-  import { UndoStack, priorLocation, priorRoute, tabRestore, conditionalDelete, isUndoShortcut, type UndoAction } from './lib/undo';
+  import { UndoStack, priorLocation, priorRoute, conditionalDelete, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
     createNavHistory, draftSavedView, navFromHash, recordStreamReadingPosition, sameWorkspace, savedViewState, workspaceQuery, workspaceState,
     type NavSnapshot, type QuickFindState, type StreamReadingPosition, type TabDumpHistory, type WorkspaceState
@@ -264,6 +264,7 @@
   import { fitViewport, phoneLayout, positionActionToast } from './lib/mobile';
   import { inspectedPost, refreshInspection, type Inspection } from './lib/inspector';
   import { ItemWrites, olderItem } from './lib/itemWrites';
+  import { TrashSync, itemDeleteTargets } from './lib/trashSync';
   import { sidebarSwipe } from './lib/swipe';
   import RightUtilityRail from './components/RightUtilityRail.svelte';
 
@@ -369,6 +370,7 @@
   const mediaTools = provideMediaTools(() => statusInfo, next => statusInfo = next);
   let latestSeq = $state(0);
   const itemWrites = new ItemWrites(upsertLocalItem);
+  const trashSync = new TrashSync();
 
   const initialSafeTheme = isSafeThemeActive();
   let safeThemeActive = $state<boolean>(initialSafeTheme);
@@ -1212,6 +1214,7 @@
     pendingMoves = [];
     channelOrderSeq = 0;
     undo.clear();
+    trashSync.reset();
     trashRequest?.abort();
     clearTimeout(trashTimer);
     trashCount = 0;
@@ -1221,29 +1224,39 @@
     toast = null;
   }
 
-  function forgetTrashUndo(kind: TrashKind, id: string) {
-    const key = `trash:${kind}:${id}`;
-    undo.forget(key);
-    if (toast?.undoKey === key) toast = null;
+  function forgetUndoKeys(keys: Iterable<string>) {
+    for (const key of keys) { undo.forget(key); if (toast?.undoKey?.startsWith(key)) toast = null; }
   }
 
-  async function restoreFromTrash({ kind, id, deleted_at }: Pick<TrashEntry, 'kind' | 'id' | 'deleted_at'>) {
+  function forgetTrashUndo(kind: TrashKind, id: string, version?: string) { forgetUndoKeys(trashSync.forgetUndoTarget(kind, id, version)); }
+  function refreshAfterDelete() { scheduleTrashRefresh(); void refreshOfflinePins(); void refreshBootstrap(); }
+
+  function runConditionalDelete(targets: Pick<Item, 'id' | 'seq' | 'channel_id' | 'thread_id'>[]) {
+    return trashSync.trackDelete(itemDeleteTargets(targets), () => batchItems(conditionalDelete(targets)), r => ({ versions: r.deletion_versions }));
+  }
+
+  async function restoreFromTrash(target: Pick<TrashEntry, 'kind' | 'id' | 'deleted_at'> & { item_id?: string; channel_id?: string }) {
     const revision = connectionRevision;
-    const restored = await restoreDeleted(kind, id, deleted_at).catch(async err => {
+    const outcome = await trashSync.trackRestore(
+      target, () => restoreDeleted(target.kind, target.id, target.deleted_at), () => revision === connectionRevision
+    ).catch(async err => {
       if (revision === connectionRevision && err instanceof HttpError && (err.status === 404 || err.status === 409)) {
-        forgetTrashUndo(kind, id);
+        forgetTrashUndo(target.kind, target.id, target.deleted_at);
         await refreshTrash();
         throw new Error('This deletion changed. Check Recently Deleted.');
       }
       throw err;
     });
-    if (revision !== connectionRevision) return;
-    forgetTrashUndo(kind, id);
-    upsertLocalItem(restored);
-    scheduleTabDumpRefresh();
-    arenaViewRef?.refresh();
-    void refreshBootstrap();
+    if (!outcome) return false;
+    forgetTrashUndo(target.kind, target.id, target.deleted_at);
+    if (outcome.applied) {
+      upsertLocalItem(outcome.restored);
+      scheduleTabDumpRefresh();
+      arenaViewRef?.refresh();
+      void refreshBootstrap();
+    }
     await refreshTrash();
+    return outcome.applied;
   }
 
   async function permanentlyDelete(version: string, entry?: TrashEntry) {
@@ -1256,62 +1269,50 @@
       throw err;
     });
     if (revision !== connectionRevision) return;
-    undo.forget(entry ? `trash:${entry.kind}:${entry.id}` : 'trash:');
-    if (entry?.kind === 'item') {
-      for (const file of trashEntries ?? []) {
-        if (file.item_id === entry.id) undo.forget(`trash:attachment:${file.id}`);
-      }
-    }
+    forgetUndoKeys(trashSync.observePurge(entry));
+    if (entry?.kind === 'item') for (const file of trashEntries ?? []) if (file.item_id === entry.id) forgetTrashUndo('attachment', file.id);
     await refreshTrash();
     if (result.cleanup_pending) trashError = 'Deleted from Trash. Some storage files could not be cleaned up.';
   }
 
-  function deleted(message: string, kind: TrashKind, id: string, version?: string) {
-    if (version) offerUndo(message, () => restoreFromTrash({ kind, id, deleted_at: version }), `trash:${kind}:${id}`);
+  function deleted(message: string, kind: TrashKind, id: string, version?: string, itemId?: string) {
+    if (version) offerUndo(message, async () => {
+      if (!await restoreFromTrash({ kind, id, deleted_at: version, item_id: itemId })) showToast('This deletion changed. Check Recently Deleted.');
+    }, `trash:${kind}:${id}:${version}`);
     else showToast(message + '. Restore it in Recently Deleted.');
-    scheduleTrashRefresh();
-    void refreshOfflinePins();
-    void refreshBootstrap();
+    refreshAfterDelete();
   }
 
   async function deleteTabs(tabs: Item[]) {
     const revision = connectionRevision;
-    const request = conditionalDelete(tabs);
-    const result = await batchItems(request);
+    const { resolution: { removeItemIds, undoable } } = await runConditionalDelete(tabs);
     if (revision !== connectionRevision) return;
-    const restore = tabRestore(request.item_ids, result.deletion_versions);
-    offerUndo(`Deleted ${result.affected} ${result.affected === 1 ? 'tab' : 'tabs'}`, async () => {
-      try {
-        const skipped = await restore(async (id, version) => {
-          if (revision !== connectionRevision) return false;
-          try {
-            const item = await restoreDeleted('item', id, version);
-            if (revision === connectionRevision) upsertLocalItem(item);
-            return true;
-          } catch (err) {
-            if (err instanceof HttpError && (err.status === 404 || err.status === 409)) return false;
-            throw err;
-          }
-        });
-        if (skipped && revision === connectionRevision) showToast('Some tabs could not be restored. Check Recently Deleted.');
-      } finally {
-        if (revision === connectionRevision) {
-          scheduleTabDumpRefresh();
-          scheduleTrashRefresh();
-          void refreshBootstrap();
+    if (removeItemIds.length) handleItemsRemoved(removeItemIds);
+    if (undoable.length) {
+      const batch = trashSync.registerBatchUndo(undoable);
+      offerUndo(`Deleted ${undoable.length} ${undoable.length === 1 ? 'tab' : 'tabs'}`, async () => {
+        try {
+          const skipped = await trashSync.restoreBatch(batch, (id, version) => restoreDeleted('item', id, version), {
+            isCurrent: () => revision === connectionRevision, apply: upsertLocalItem,
+            isChangedError: err => err instanceof HttpError && (err.status === 404 || err.status === 409)
+          });
+          if (skipped && revision === connectionRevision) showToast('Some tabs could not be restored. Check Recently Deleted.');
+        } finally {
+          if (revision === connectionRevision) { scheduleTabDumpRefresh(); scheduleTrashRefresh(); void refreshBootstrap(); }
         }
-      }
-    }, 'trash:tabs:' + request.item_ids.join(','));
+      }, batch.key);
+    }
     scheduleTrashRefresh();
   }
 
   async function deletePost(item: Item) {
     const revision = connectionRevision;
     try {
-      const result = await batchItems(conditionalDelete([item]));
+      const { resolution: { removeItemIds, undoable } } = await runConditionalDelete([item]);
       if (revision !== connectionRevision) return;
-      handleItemsRemoved([item.id]);
-      deleted('Deleted post', 'item', item.id, result.deletion_versions?.[item.id]);
+      if (removeItemIds.length) handleItemsRemoved(removeItemIds);
+      if (undoable[0]) deleted('Deleted post', 'item', undoable[0].id, undoable[0].version, item.id);
+      else refreshAfterDelete();
     } catch (err) {
       if (revision !== connectionRevision) return;
       showToast(err instanceof HttpError && err.status === 409 ? 'This post changed. Review it before deleting.' : 'Could not delete post');
@@ -1351,9 +1352,9 @@
         key: 'revision:clip:' + id,
         run: async () => {
           const revision = connectionRevision;
-          await batchItems(conditionalDelete([item]));
+          const { resolution: { removeItemIds } } = await runConditionalDelete([item]);
           if (revision !== connectionRevision) return;
-          handleItemsRemoved([id]);
+          if (removeItemIds.length) handleItemsRemoved(removeItemIds);
           scheduleTrashRefresh();
           void refreshBootstrap();
         }
@@ -1958,20 +1959,22 @@
   }
 
   async function removeAttachment(att: Attachment, item: Item) {
-    const library = activeLibraryId;
+    const revision = connectionRevision, library = activeLibraryId;
     try {
-      const result = await deleteAttachment(att.id, item.seq);
-      if (library !== activeLibraryId) return;
-      if (result.item_deleted) handleItemsRemoved([result.item_id]);
-      else if (result.item) upsertLocalItem(result.item);
+      const { result, resolution: { removeItemIds, undoable, applyUpdatedItem } } = await trashSync.trackDelete(
+        [{ kind: 'attachment', id: att.id, itemId: item.id, baseSeq: item.seq, channelId: item.channel_id, threadId: item.thread_id }],
+        () => deleteAttachment(att.id, item.seq),
+        r => ({ versions: { [att.id]: r.deleted_at, [r.item_id]: r.deleted_at }, updatedItem: r.item })
+      );
+      if (revision !== connectionRevision || library !== activeLibraryId) return;
+      if (result.item_deleted) { if (removeItemIds.length) handleItemsRemoved(removeItemIds); }
+      else if (result.item) { if (applyUpdatedItem) upsertLocalItem(result.item); }
       else refreshLive(result.item_id);
-      if (result.item_deleted) deleted('Deleted post', 'item', result.item_id, result.deleted_at);
-      else deleted(`Removed ${att.filename}`, 'attachment', att.id, result.deleted_at);
+      if (undoable[0]) deleted(result.item_deleted ? 'Deleted post' : `Removed ${att.filename}`, result.item_deleted ? 'item' : 'attachment', result.item_deleted ? result.item_id : att.id, result.deleted_at, result.item_id);
+      else refreshAfterDelete();
     } catch (err) {
-      if (library !== activeLibraryId) return;
-      showToast(err instanceof HttpError && err.status === 409
-        ? 'This post changed. Review it before removing files.'
-        : err instanceof Error ? err.message : 'Could not remove file');
+      if (revision !== connectionRevision || library !== activeLibraryId) return;
+      showToast(err instanceof HttpError && err.status === 409 ? 'This post changed. Review it before removing files.' : err instanceof Error ? err.message : 'Could not remove file');
     }
   }
 
@@ -2263,9 +2266,11 @@
       const ids = removal.item_ids;
       offerUndo('Added ' + ids.length + (ids.length === 1 ? ' item to ' : ' items to ') + label, async () => {
         if (!current()) return;
-        await batchItems(removal);
+        const { resolution: { removeItemIds } } = await trashSync.trackDelete(
+          itemDeleteTargets(copies, removal.expected_seqs), () => batchItems(removal), r => ({ versions: r.deletion_versions })
+        );
         if (!current()) return;
-        handleItemsRemoved(ids);
+        if (removeItemIds.length) handleItemsRemoved(removeItemIds);
         if (target.kind === 'drawer') refreshLive(target.parentId);
         refreshLive(null);
       }, 'revision:' + ids.join(','));
@@ -4931,10 +4936,12 @@
   }
 
   function upsertLocalItem(it: Item) {
+    if (trashSync.isItemDeleted(it)) return false;
     if (inspectedPost({ item: it }, items, semanticItems, pinnedItems, threadReplies) !== it ||
         (inspectedItem?.id === it.id && olderItem(it, inspectedItem)) ||
         (activeReplyParent?.id === it.id && olderItem(it, activeReplyParent))) return false;
     it = currentChannels.item(it);
+    trashSync.observeItem(it);
     itemWrites.observe(it);
     if (activeReplyParent?.id === it.id) activeReplyParent = it;
     reconcileSource(it.id, it);
@@ -5236,12 +5243,10 @@
   async function handleWSEvent(ev: WSEvent) {
     if (ev.seq > latestSeq) latestSeq = ev.seq;
     itemWrites.event(ev);
-    if (ev.restored && ev.item_id) {
-      forgetTrashUndo('item', ev.item_id);
-      for (const file of ev.payload?.attachments ?? []) forgetTrashUndo('attachment', file.id);
-    }
+    const trashEv = trashSync.observeEvent(ev);
+    if (trashEv.forgetUndoKeys.length) forgetUndoKeys(trashEv.forgetUndoKeys);
     if (ev.type === 'trash.updated' || ev.type === 'item.deleted' || ev.type === 'item.updated' ||
-        (ev.type === 'item.created' && trashCount)) scheduleTrashRefresh();
+        (ev.type === 'item.created' && (trashCount || trashOpen || ev.restored))) scheduleTrashRefresh();
 
     if (ev.type === 'usage.updated') {
       notifyUsageChanged();
@@ -5315,7 +5320,9 @@
         activeReplyParent, inspectedItem, lightboxEntry?.item, firstDrop,
         ...shelfSources($shelf).map((e) => e.item)
       ];
-      handleItemsRemoved(collectRolledBackItemIds(batch, candidates));
+      const rolledBackIds = collectRolledBackItemIds(batch, candidates);
+      trashSync.recordRemovedItems(rolledBackIds, ev.seq, ev.timestamp);
+      handleItemsRemoved(rolledBackIds);
       for (const thread_id of batch.rollback?.removed_thread_ids ?? []) handleContainerRemoved({ type: 'thread.deleted', thread_id });
       for (const channel_id of batch.rollback?.removed_channel_ids ?? []) handleContainerRemoved({ type: 'channel.deleted', channel_id });
       scheduleTrashRefresh();
@@ -5592,7 +5599,7 @@
       recentRevision++;
     }
     if (ev.type === 'item.deleted' && ev.item_id) {
-      handleItemsRemoved([ev.item_id]);
+      if (!trashEv.staleDeletion) handleItemsRemoved([ev.item_id]);
       scheduleSemanticRefresh();
       refreshLive(null);
       return;
@@ -7788,8 +7795,8 @@
   </div>
 
   {#if trashOpen && panels}
-    <panels.TrashView entries={trashEntries} version={trashVersion} error={trashError} onRefresh={refreshTrash} onRestore={restoreFromTrash}
-      onPurge={permanentlyDelete} onClose={() => { trashOpen = false; trashEntries = null; }} />
+    <panels.TrashView entries={trashEntries} version={trashVersion} error={trashError} onRefresh={refreshTrash}
+      onRestore={async entry => { await restoreFromTrash(entry); }} onPurge={permanentlyDelete} onClose={() => { trashOpen = false; trashEntries = null; }} />
   {/if}
 
   {#if quickFind && QuickFind}
