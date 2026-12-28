@@ -4,6 +4,15 @@ All notable changes to `wzyrm` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and `wzyrm` adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.40] - 2026-12-27
+
+Replaces Lightbox's single-slide touch swipe with a preloaded 3-slot side-by-side carousel that never gets stuck on rapid or diagonal swipes, and completely eliminates pull-down-to-refresh inside the image viewer and mobile overlays.
+
+### Fixed
+
+- **Silky 3-Slot Lightbox Touch Carousel & Stuck-Swipe Elimination (`ui/`):** Renders preloaded adjacent slides (`prev`/`current`/`next`) in a GPU-composited horizontal carousel track with zero-flicker bitmap handoff, velocity-matched full-stride ease-out settling (eliminating 1-frame snap-back flashes and `88px` jump-cuts), Android capacitive lift-jitter velocity filtering, natural one-handed diagonal thumb-arc acceptance, asymptotic edge rubber-banding, instant mid-commit finalization on rapid consecutive 120Hz swipes, pinch-out snap-to-fit (`view = null` when returning to 1×), touch-safe drag/backdrop handling, strict `touch.identifier` tracking, full transform cleanup on `touchcancel`/`blur`/`visibilitychange`/`resize`, and strict `prefers-reduced-motion: reduce` compliance.
+- **Complete Image-View & Mobile Pull-to-Refresh Removal (`ui/`, `mobile/android/`):** Adds unconditional `overscroll-behavior: none` and `touch-action` protection across `Lightbox`, `FigureZoomModal`, `ReaderModal`, `VideoPlayer`, `DocumentPreview`, and `LightboxFilmstrip` with a dialog-level non-scrollable vertical `touchmove` guard (while keeping `.recognized` text, `.filmstrip`, video seek sliders, and desktop `Home`-key text navigation untouched), reinforces mobile `.app-viewport`/feed/drawer overscroll containment, and sets `android:overScrollMode="never"` on the Android `WebView`.
+
 ## [0.4.39] - 2026-12-27
 
 Unifies the desktop window chrome into a continuous full-width top bar with exact macOS traffic-light alignment and symmetric left/right rails, and compacts the sidebar views into flat 2-column horizontal rows matching the channel list.
