@@ -822,6 +822,7 @@ kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
 @media (hover: none), (pointer: coarse) {
   /* On desktop Chromium, suppressing root overscroll also consumes Home in text fields. */
   html, body { overscroll-behavior-y: none; }
+  .app-viewport { overscroll-behavior-y: none; }
 
   [data-wzyrm-part] button[data-attachment-select="false"] { display: none; }
   [data-wzyrm-part] button[data-attachment-select="true"][aria-pressed] {
@@ -1153,6 +1154,12 @@ svg[data-icon="play"] { margin-left: 0; }
   max-width: calc(100cqw - 400px);
   border-left: var(--rule-width) solid var(--border-hairline);
   background: var(--bg-canvas);
+  overscroll-behavior-y: contain;
+}
+
+[data-wzyrm-part="feed"],
+.workspace-drawer > .overflow-y-auto {
+  overscroll-behavior-y: contain;
 }
 
 @container workspace (width < 720px) {

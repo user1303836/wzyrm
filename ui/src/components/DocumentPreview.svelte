@@ -61,7 +61,7 @@
   });
 </script>
 
-<div class:large>
+<div class:large data-document-scroll={large ? '' : undefined}>
   {#if message}
     <p role="status">{message}</p>
   {:else if pdf}
@@ -83,6 +83,8 @@
     color: var(--ink-primary);
     background: var(--bg-canvas);
     overflow: auto;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
     border-radius: var(--radius-card);
   }
   p { font-size: 12px; color: var(--ink-secondary); margin-top: 3px; }

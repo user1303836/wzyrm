@@ -71,7 +71,7 @@
 <style>
   .filmstrip {
     display: flex; position: relative; min-width: 0; overflow-x: auto;
-    scrollbar-width: none; overscroll-behavior-x: contain;
+    scrollbar-width: none; overscroll-behavior: contain; touch-action: pan-x;
   }
   .filmstrip::-webkit-scrollbar { display: none; }
   .tile { position: relative; width: 46px; height: 46px; flex: none; }

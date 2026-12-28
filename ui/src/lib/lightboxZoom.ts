@@ -87,7 +87,16 @@ export function doubleClickZoom(frame: Frame, view: View, anchor: Point): View {
   return transformFor(frame, view).scale > fit ? null : zoomAt(frame, null, fit === 1 ? 2 : 1, anchor);
 }
 
+export const PINCH_FIT_SNAP_RATIO = 1.01;
+
+export function snapViewToFit(frame: Frame, view: View, ratio = PINCH_FIT_SNAP_RATIO): View {
+  if (!view) return null;
+  return transformFor(frame, view).scale <= fitScale(frame) * ratio ? null : view;
+}
+
 export function pinchZoom(frame: Frame, view: View, factor: number, anchor: Point): View {
   if (!(factor > 0) || !Number.isFinite(factor)) return view;
-  return zoomAt(frame, view, transformFor(frame, view).scale * factor, anchor);
+  const target = transformFor(frame, view).scale * factor;
+  if (target <= fitScale(frame) * PINCH_FIT_SNAP_RATIO) return null;
+  return zoomAt(frame, view, target, anchor);
 }

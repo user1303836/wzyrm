@@ -274,20 +274,20 @@
 
 {#if activeLink && content}
   <div
-    class="fixed inset-0 z-50 bg-[var(--bg-overlay)] flex items-center justify-center p-2 sm:p-4"
+    class="fixed inset-0 z-50 bg-[var(--bg-overlay)] flex items-center justify-center p-2 sm:p-4 overscroll-none"
     role="dialog"
     aria-modal="true"
     data-history-overlay
     aria-label={activeLink.title || activeLink.domain}
   >
-    <button type="button" aria-label="Close" onclick={onClose} use:overlayDrag class="fixed inset-0 cursor-default"></button>
+    <button type="button" aria-label="Close" onclick={onClose} use:overlayDrag class="fixed inset-0 cursor-default touch-none"></button>
 
     <div
       data-wzyrm-part="reader"
       tabindex="-1"
       use:focusPanel
       use:escape={onClose}
-      class="relative z-10 w-full max-w-[740px] max-h-[86vh] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col overflow-hidden animate-item-in"
+      class="relative z-10 w-full max-w-[740px] max-h-[86vh] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col overflow-hidden overscroll-none animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
       <div data-tauri-drag-region class="min-h-12 px-3 sm:px-4 py-1.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
@@ -390,7 +390,7 @@
         </div>
       {/if}
 
-      <div tabindex="-1" use:autofocus class="flex-1 overflow-y-auto overflow-x-hidden px-5 sm:px-10 py-7">
+      <div tabindex="-1" use:autofocus class="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-10 py-7">
         <article bind:this={article} class="select-text mx-auto min-w-0 text-[var(--ink-primary)] [overflow-wrap:anywhere]">
           {#if activeLink.title}
             <header>

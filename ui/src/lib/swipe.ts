@@ -1,5 +1,6 @@
+import { appendVelocitySample, computeSwipeVelocity, findTouchById, type VelocitySample } from './lightboxSwipe.ts';
+
 const slop = 12;
-const velocityWindow = 90;
 
 type Gesture = {
   accepts?: (dx: number) => boolean;
@@ -31,12 +32,13 @@ export function horizontalSwipe(root: HTMLElement, begin: (target: Element) => G
   let gesture: Gesture | undefined;
   let start: { x: number; y: number; id: number };
   let dragging = false;
-  let samples: { x: number; time: number }[] = [];
+  let samples: VelocitySample[] = [];
 
   function cancel() {
     if (dragging) gesture?.finish(0, 0);
     dragging = false;
     gesture = undefined;
+    samples = [];
   }
 
   root.addEventListener('touchstart', event => {
@@ -52,8 +54,8 @@ export function horizontalSwipe(root: HTMLElement, begin: (target: Element) => G
 
   root.addEventListener('touchmove', event => {
     if (!gesture) return;
-    const point = event.touches[0];
-    if (!event.cancelable || event.touches.length !== 1 || point.identifier !== start.id) return cancel();
+    const point = findTouchById(event.touches, start.id);
+    if (!event.cancelable || event.touches.length !== 1 || !point) return cancel();
     const dx = point.clientX - start.x;
     const dy = point.clientY - start.y;
     if (!dragging) {
@@ -64,21 +66,24 @@ export function horizontalSwipe(root: HTMLElement, begin: (target: Element) => G
       dragging = true;
     }
     event.preventDefault();
-    while (samples.length && event.timeStamp - samples[0].time > velocityWindow) samples.shift();
-    samples.push({ x: point.clientX, time: event.timeStamp });
+    appendVelocitySample(samples, point.clientX, event.timeStamp);
     gesture.move(dx);
   }, { ...capture, passive: false });
 
   root.addEventListener('touchend', event => {
-    if (!gesture || !dragging || event.touches.length) return cancel();
+    if (!gesture) return;
+    const point = findTouchById(event.changedTouches, start.id);
+    if (!point) {
+      if (event.touches.length === 0) cancel();
+      return;
+    }
+    if (!dragging || event.touches.length) return cancel();
     if (event.cancelable) event.preventDefault();
-    const point = event.changedTouches[0];
-    const last = samples[samples.length - 1];
-    const elapsed = last.time - samples[0].time;
-    const velocity = elapsed > 0 && event.timeStamp - last.time <= velocityWindow ? (last.x - samples[0].x) / elapsed : 0;
+    const velocity = computeSwipeVelocity(samples, event.timeStamp);
     gesture.finish(point.clientX - start.x, velocity);
     gesture = undefined;
     dragging = false;
+    samples = [];
   }, { ...capture, passive: false });
 
   root.addEventListener('touchcancel', cancel, capture);

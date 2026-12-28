@@ -71,6 +71,59 @@
   function toggleMat() {
     matOverride = activeMat === 'dark' ? 'light' : 'dark';
   }
+
+  function preventPullRefresh(node: HTMLDialogElement) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let touchId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let prevented = false;
+
+    node.addEventListener('touchstart', (event) => {
+      if (event.touches.length !== 1 || !(event.target instanceof Element)) {
+        touchId = null;
+        prevented = false;
+        return;
+      }
+      if ((actualSize || isCapsule) && event.target.closest('.stage')) {
+        touchId = null;
+        prevented = false;
+        return;
+      }
+      const point = event.touches[0];
+      touchId = point.identifier;
+      startX = point.clientX;
+      startY = point.clientY;
+      prevented = false;
+    }, { capture: true, passive: true, signal });
+
+    node.addEventListener('touchmove', (event) => {
+      if (touchId === null || event.touches.length !== 1) {
+        touchId = null;
+        prevented = false;
+        return;
+      }
+      const point = Array.from(event.touches).find((t) => t.identifier === touchId);
+      if (!point) return;
+      if (event.cancelable && Math.hypot(point.clientX - startX, point.clientY - startY) >= 4) {
+        prevented = true;
+        event.preventDefault();
+      }
+    }, { capture: true, passive: false, signal });
+
+    const clear = (event: TouchEvent) => {
+      if (touchId === null) return;
+      const point = Array.from(event.changedTouches).find((t) => t.identifier === touchId);
+      const dragged = prevented && point ? Math.hypot(point.clientX - startX, point.clientY - startY) >= 8 : false;
+      touchId = null;
+      prevented = false;
+      if (event.type === 'touchend' && dragged && event.cancelable) event.preventDefault();
+    };
+    node.addEventListener('touchend', clear, { capture: true, passive: false, signal });
+    node.addEventListener('touchcancel', clear, { capture: true, signal });
+    return () => controller.abort();
+  }
 </script>
 
 <dialog
@@ -78,6 +131,7 @@
   data-wzyrm-part="figure-zoom"
   use:showDialog={onClose}
   use:escape={onClose}
+  {@attach preventPullRefresh}
   aria-label={title}
   oncancel={(e) => {
     e.preventDefault();
@@ -241,9 +295,11 @@
     max-height: 92vh;
     width: fit-content;
     overflow: hidden;
+    overscroll-behavior: none;
   }
   dialog.figure-zoom-dialog::backdrop {
     background: var(--bg-overlay);
+    overscroll-behavior: none;
   }
   .shell {
     display: flex;
@@ -253,6 +309,7 @@
     min-width: min(300px, 90vw);
     width: 100%;
     box-sizing: border-box;
+    overscroll-behavior: none;
   }
   header {
     display: flex;
@@ -266,6 +323,8 @@
     flex: none;
     min-width: 0;
     box-sizing: border-box;
+    overscroll-behavior: none;
+    touch-action: none;
   }
   .title-group {
     display: flex;
@@ -374,6 +433,7 @@
     font-size: 12px;
     line-height: 1.35;
     flex: none;
+    overscroll-behavior: none;
   }
   .mat-hint-copy {
     display: inline-flex;
@@ -409,10 +469,17 @@
     flex: 1;
     min-height: 0;
     overflow: auto;
+    overscroll-behavior: none;
+    touch-action: none;
     display: grid;
     place-items: center;
     padding: 16px;
     background: var(--bg-canvas);
+  }
+  .stage.actual,
+  .stage:has(.capsule-stage-frame) {
+    overscroll-behavior: contain;
+    touch-action: pan-x pan-y;
   }
   .stage.actual {
     place-items: start;

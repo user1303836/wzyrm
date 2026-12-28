@@ -496,14 +496,14 @@
 </div>
 
 <style>
-  .player { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--bg-media); user-select: none; }
-  .picture { display: grid; place-items: center; position: relative; cursor: pointer; }
+  .player { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--bg-media); user-select: none; overscroll-behavior: none; }
+  .picture { display: grid; place-items: center; position: relative; cursor: pointer; touch-action: none; }
   video { max-width: 100cqw; max-height: 100cqh; }
   .player:fullscreen video { width: 100cqw; height: 100cqh; object-fit: contain; }
   .paused { display: grid; place-items: center; position: absolute; width: 44px; height: 44px; padding-left: 2px; border-radius: 50%; color: var(--crop-line); background: var(--crop-mask); pointer-events: none; }
 
   footer, .transport, .sound, .tools { display: flex; align-items: center; }
-  footer { flex: none; gap: 12px; padding: 12px 16px; background: var(--bg-elevated); }
+  footer { flex: none; gap: 12px; padding: 12px 16px; background: var(--bg-elevated); overscroll-behavior: none; touch-action: none; }
   .trimming { flex-wrap: wrap; padding-block: 16px 10px; }
   .transport { gap: 10px; }
   .sound { gap: 2px; }
@@ -518,7 +518,7 @@
   footer button:disabled { cursor: default; }
   .reset { width: auto; padding-inline: 8px; }
   .reset:disabled { opacity: .55; }
-  input { width: 68px; height: 28px; margin-right: 6px; cursor: pointer; }
+  input { width: 68px; height: 28px; margin-right: 6px; cursor: pointer; touch-action: pan-x; }
   @media (forced-colors: none) {
     input { appearance: none; }
     input::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: var(--ink-muted); }

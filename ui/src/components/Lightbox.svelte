@@ -2,11 +2,18 @@
   import { restoreDialogFocus, showDialog } from '../lib/focus';
   import { dismissLayer } from '../lib/layerStack';
   import { onMount, tick, untrack, type Snippet } from 'svelte';
-  import { horizontalSwipe, swipeCommits } from '../lib/swipe';
+  import {
+    LIGHTBOX_SWIPE_EASING, LIGHTBOX_SWIPE_EXCLUDED_SELECTOR, LIGHTBOX_SWIPE_GAP, LIGHTBOX_SWIPE_SLOP,
+    appendVelocitySample, beginCancelTransition, beginCommitTransition, beginTouchTransition,
+    classifyLightboxAxis, completeTransition, computeSwipeVelocity, createCarouselState, findTouchById,
+    neighborPreviewPlan, resetCarouselState, resolveLightboxSwipe, shouldGuardPullToRefresh, trackOffsetForDrag,
+    type CarouselState, type GestureAxis, type VelocitySample
+  } from '../lib/lightboxSwipe';
   import type { Attachment, Item, MatchContext } from '../lib/types';
   import { highlightPassage } from '../lib/quickFind';
   import { formatBytes } from '../lib/format';
-  import { savePiece } from '../lib/api';
+  import { resolveAssetUrl, savePiece } from '../lib/api';
+  import { withCorsParam } from '../lib/assetUrl';
   import { createClipSaver } from '../lib/capture';
   import type { SavedLink } from '../lib/saveFeedback';
   import SaveNotice from './SaveNotice.svelte';
@@ -99,7 +106,13 @@
   });
   let trimming = $state(untrack(() => initial?.derived_kind === 'video_clip'));
   let pressedBackdrop = false;
+  let backdropStart: { pointer: number; x: number; y: number } | undefined;
+  let carouselState: CarouselState = createCarouselState();
+  let carouselTargetId = '';
   let slideMotion: Animation | undefined;
+  let settleFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+  let activeTrackEl: HTMLElement | null = null;
+  let handoff = $state.raw<{ id: string; url: string; cors: boolean } | null>(null);
   let disposed = false;
   let viewer = $state<ReturnType<typeof LightboxCompare>>();
   let view = $state.raw<View>(null);
@@ -124,6 +137,30 @@
   const browsing = $derived(!cropping && !trimming);
   const sequence = $derived(secondary ? alternatives : items);
   const position = $derived(secondary ? sequence.findIndex(item => item.att.id === compareId) : index);
+  const canCarousel = $derived(
+    multiple && browsing && !secondary && !entry.peek && (isImage || att.kind === 'video')
+  );
+  const prevEntry = $derived(canCarousel && position > 0 ? sequence[position - 1] : undefined);
+  const nextEntry = $derived(canCarousel && position >= 0 && position < sequence.length - 1 ? sequence[position + 1] : undefined);
+
+  function neighborSlideInfo(target?: Entry) {
+    if (!target) return null;
+    const file = target.att;
+    const plan = neighborPreviewPlan(file);
+    const url = plan.path
+      ? (plan.cors ? withCorsParam(resolveAssetUrl(plan.path)) : resolveAssetUrl(plan.path))
+      : '';
+    const slideBackdrop: Backdrop = file.kind === 'image'
+      ? (chosenBackdrop ?? (isSvgImage(file) ? 'light' : 'dark'))
+      : 'dark';
+    return { entry: target, file, kind: plan.kind, url, cors: plan.cors, backdrop: slideBackdrop };
+  }
+
+  const prevSlide = $derived(neighborSlideInfo(prevEntry));
+  const nextSlide = $derived(neighborSlideInfo(nextEntry));
+  const activeHandoff = $derived(
+    handoff && handoff.id === att.id && !secondary && !view && isImage ? handoff : null
+  );
 
   function storedBackdrop(): Backdrop | undefined {
     try {
@@ -148,12 +185,57 @@
     window.addEventListener('copy', onCopy, true);
     return () => {
       disposed = true;
-      slideMotion?.cancel();
+      clearMotionTimers();
       clearTimeout(timer);
       clearTimeout(copyTimer);
       window.removeEventListener('keydown', keydown, true);
       window.removeEventListener('copy', onCopy, true);
     };
+  });
+
+  $effect(() => {
+    const slides = [prevSlide, nextSlide].filter(
+      (slide): slide is NonNullable<typeof slide> => !!slide && !!slide.url && (slide.kind === 'image' || slide.kind === 'video')
+    );
+    if (!slides.length) return;
+    const preloaded: HTMLImageElement[] = [];
+    for (const slide of slides) {
+      const img = new Image();
+      if (slide.cors) img.crossOrigin = 'anonymous';
+      img.decoding = 'async';
+      img.src = slide.url;
+      void img.decode?.().catch(() => {});
+      preloaded.push(img);
+    }
+    return () => {
+      preloaded.length = 0;
+    };
+  });
+
+  $effect(() => {
+    if (handoff && (handoff.id !== att.id || !!primary.image || primary.failed || !!secondary || !!view)) {
+      handoff = null;
+    }
+  });
+
+  $effect(() => {
+    const id = att.id;
+    untrack(() => {
+      if ((carouselState.phase !== 'idle' && id !== carouselTargetId) ||
+          (carouselState.phase === 'idle' && activeTrackEl?.style.transform)) {
+        abortOrFinalizeCarousel(false);
+      }
+    });
+  });
+
+  $effect(() => {
+    if (view || cropping || trimming || secondary || picking) {
+      untrack(() => {
+        if (carouselState.phase !== 'idle' || activeTrackEl?.style.transform) {
+          abortOrFinalizeCarousel(false);
+        }
+      });
+    }
   });
 
   $effect(() => {
@@ -245,7 +327,53 @@
     return reference?.att.id ?? null;
   }
 
+  function clearMotionTimers() {
+    clearTimeout(settleFallbackTimer);
+    settleFallbackTimer = undefined;
+    slideMotion?.cancel();
+    slideMotion = undefined;
+  }
+
+  function resetTrackStyle(track?: HTMLElement | null) {
+    if (!track) return;
+    track.style.removeProperty('transform');
+    track.style.removeProperty('will-change');
+  }
+
+  function liveTrackX(track: HTMLElement): number {
+    const raw = getComputedStyle(track).transform;
+    if (!raw || raw === 'none') return 0;
+    try {
+      const x = new DOMMatrixReadOnly(raw).m41;
+      return Number.isFinite(x) ? x : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function applyCommitStep(direction: -1 | 1, expectedId: string) {
+    const target = sequence[position + direction];
+    if (!target || target.att.id !== expectedId) return;
+    const info = neighborSlideInfo(target);
+    if (info && info.kind === 'image' && info.url) {
+      handoff = { id: target.att.id, url: info.url, cors: info.cors };
+    }
+    step(direction);
+  }
+
+  function abortOrFinalizeCarousel(finalizePending = false) {
+    const { state, abortedCommit } = resetCarouselState(carouselState);
+    carouselState = state;
+    carouselTargetId = '';
+    clearMotionTimers();
+    resetTrackStyle(activeTrackEl);
+    if (finalizePending && abortedCommit && !disposed) {
+      applyCommitStep(abortedCommit.direction, abortedCommit.targetId);
+    }
+  }
+
   function compare(next?: Entry) {
+    if (carouselState.phase !== 'idle') abortOrFinalizeCarousel(false);
     flickKey = flickButton = false;
     compareId = next?.att.id;
     if (next) {
@@ -261,6 +389,7 @@
   }
 
   function navigate(next: Entry, swap = false) {
+    if (carouselState.phase !== 'idle') abortOrFinalizeCarousel(false);
     compare(swap ? entry : undefined);
     if (!swap) view = null;
     showText = cropping = adjusting = trimming = copied = false;
@@ -278,6 +407,7 @@
   }
 
   function step(delta: number) {
+    if (carouselState.phase !== 'idle') abortOrFinalizeCarousel(false);
     const next = sequence[position + delta];
     if (!next || position < 0) return;
     const fromNav = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains('nav')
@@ -292,45 +422,367 @@
     }
   }
 
+  function guardPullRefresh(node: HTMLDialogElement) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let guardId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let prevented = false;
+
+    node.addEventListener('touchstart', (event) => {
+      if (event.touches.length !== 1 || !(event.target instanceof Element) ||
+          !shouldGuardPullToRefresh(event.target, node)) {
+        guardId = null;
+        prevented = false;
+        return;
+      }
+      const point = event.touches[0];
+      guardId = point.identifier;
+      startX = point.clientX;
+      startY = point.clientY;
+      prevented = false;
+    }, { capture: true, passive: true, signal });
+
+    node.addEventListener('touchmove', (event) => {
+      if (guardId === null) return;
+      if (event.touches.length !== 1) {
+        guardId = null;
+        prevented = false;
+        return;
+      }
+      const point = findTouchById(event.touches, guardId);
+      if (!point) return;
+      const dx = point.clientX - startX;
+      const dy = point.clientY - startY;
+      if (Math.hypot(dx, dy) >= 4) {
+        prevented = true;
+        if (event.cancelable) event.preventDefault();
+      }
+    }, { capture: true, passive: false, signal });
+
+    const finish = (event: TouchEvent) => {
+      if (guardId === null) return;
+      const point = findTouchById(event.changedTouches, guardId);
+      if (!point && event.touches.length > 0) return;
+      const dragged = prevented && point ? Math.hypot(point.clientX - startX, point.clientY - startY) >= 8 : false;
+      guardId = null;
+      prevented = false;
+      if (event.type === 'touchend' && dragged && event.cancelable) event.preventDefault();
+    };
+
+    node.addEventListener('touchend', finish, { capture: true, passive: false, signal });
+    node.addEventListener('touchcancel', finish, { capture: true, signal });
+    return () => controller.abort();
+  }
+
   function swipeStage(stage: HTMLElement) {
+    const track = stage.querySelector<HTMLElement>('[data-lightbox-track]');
+    if (!track) return;
+    activeTrackEl = track;
+    const controller = new AbortController();
+    const { signal } = controller;
     const canSwipe = () => multiple && browsing && !view && !picking && !entry.peek && !secondary &&
       !busy && !document.fullscreenElement && (isImage || att.kind === 'video');
-    return horizontalSwipe(stage, target => {
-      if (!canSwipe() || target.closest('button:not([data-lightbox-slide]), a, input, [role="slider"], audio, video[controls]')) return;
-      const slide = stage.querySelector<HTMLElement>('[data-lightbox-slide]');
-      if (!slide) return;
-      const id = att.id;
-      const width = stage.clientWidth;
-      let offset = 0;
-      return {
-        accepts: () => canSwipe() && att.id === id,
-        move(dx) {
-          slideMotion?.cancel();
-          const direction = -Math.sign(dx);
-          offset = sequence[position + direction] ? dx : Math.sign(dx) * Math.min(36, Math.abs(dx) * 0.18);
-          slide.style.transform = `translate3d(${offset}px, 0, 0)`;
-        },
-        async finish(dx, velocity) {
-          slide.style.removeProperty('transform');
-          if (disposed || !slide.isConnected || id !== att.id || !canSwipe()) return;
-          const direction = -Math.sign(dx);
-          const next = sequence[position + direction];
-          if (next && swipeCommits(dx, velocity, Math.min(width * 0.22, 110))) {
-            step(direction);
-            offset = direction * Math.min(width * 0.25, 88);
-            await tick();
-            if (disposed || att.id !== next.att.id) return;
-          }
-          if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-          slideMotion = dialog.querySelector('[data-lightbox-slide]')?.animate(
-            [{ transform: `translate3d(${offset}px, 0, 0)` }, { transform: 'translate3d(0, 0, 0)' }],
-            { duration: 140, easing: 'cubic-bezier(.2,.8,.2,1)' });
+
+    let touchId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let baseOffset = 0;
+    let offset = 0;
+    let axis: GestureAxis = 'undecided';
+    let activeId = '';
+    let trackWidth = 0;
+    let samples: VelocitySample[] = [];
+    let pinchSuppressed = false;
+    let movedVertically = false;
+
+    function clearTouchSession() {
+      touchId = null;
+      axis = 'undecided';
+      baseOffset = 0;
+      offset = 0;
+      samples = [];
+      movedVertically = false;
+    }
+
+    function runCancelAnimation(fromX: number, durationMs: number) {
+      clearMotionTimers();
+      track!.style.removeProperty('transform');
+      if (durationMs <= 0 || Math.abs(fromX) < 1 || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        carouselState = resetCarouselState(carouselState).state;
+        resetTrackStyle(track);
+        return;
+      }
+      carouselState = beginCancelTransition(carouselState);
+      const token = carouselState.generation;
+      track!.style.willChange = 'transform';
+      const motion = track!.animate(
+        [{ transform: `translate3d(${fromX}px, 0, 0)` }, { transform: 'translate3d(0, 0, 0)' }],
+        { duration: durationMs, easing: LIGHTBOX_SWIPE_EASING }
+      );
+      slideMotion = motion;
+      const done = () => {
+        const res = completeTransition(carouselState, token);
+        if (!res.applied) return;
+        carouselState = res.state;
+        clearMotionTimers();
+        resetTrackStyle(track);
+      };
+      motion.onfinish = done;
+      settleFallbackTimer = setTimeout(done, durationMs + 120);
+    }
+
+    function runCommitAnimation(
+      fromX: number,
+      direction: -1 | 1,
+      targetEntry: Entry,
+      targetOffset: number,
+      durationMs: number
+    ) {
+      clearMotionTimers();
+      if (durationMs <= 0 || Math.abs(targetOffset - fromX) < 1 ||
+          matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        carouselState = resetCarouselState(carouselState).state;
+        resetTrackStyle(track);
+        applyCommitStep(direction, targetEntry.att.id);
+        return;
+      }
+      carouselState = beginCommitTransition(carouselState, {
+        direction,
+        targetId: targetEntry.att.id,
+        targetOffset
+      });
+      const token = carouselState.generation;
+      track!.style.willChange = 'transform';
+      // Hold target position underneath the Web Animation so there is never a 1-frame snap-back before step().
+      track!.style.transform = `translate3d(${targetOffset}px, 0, 0)`;
+      const motion = track!.animate(
+        [{ transform: `translate3d(${fromX}px, 0, 0)` }, { transform: `translate3d(${targetOffset}px, 0, 0)` }],
+        { duration: durationMs, easing: LIGHTBOX_SWIPE_EASING }
+      );
+      slideMotion = motion;
+      const done = () => {
+        const res = completeTransition(carouselState, token);
+        if (!res.applied) return;
+        carouselState = res.state;
+        clearMotionTimers();
+        resetTrackStyle(track);
+        if (res.commit && !disposed) {
+          applyCommitStep(res.commit.direction, res.commit.targetId);
         }
       };
-    });
+      motion.onfinish = done;
+      settleFallbackTimer = setTimeout(done, durationMs + 120);
+    }
+
+    function cancelActiveDrag(animateBack: boolean) {
+      const currentOffset = offset;
+      const hadOffset = axis === 'horizontal' || Math.abs(currentOffset) >= 1;
+      clearTouchSession();
+      if (!hadOffset) {
+        if (carouselState.phase === 'dragging') carouselState = resetCarouselState(carouselState).state;
+        resetTrackStyle(track);
+        return;
+      }
+      if (!animateBack || matchMedia('(prefers-reduced-motion: reduce)').matches || Math.abs(currentOffset) < 1) {
+        carouselState = resetCarouselState(carouselState).state;
+        clearMotionTimers();
+        resetTrackStyle(track);
+        return;
+      }
+      runCancelAnimation(currentOffset, 180);
+    }
+
+    stage.addEventListener('touchstart', (event) => {
+      if (event.touches.length > 1) {
+        pinchSuppressed = true;
+        pressedBackdrop = false;
+        backdropStart = undefined;
+        viewer?.cancelBlankTap();
+        if (touchId !== null || carouselState.phase === 'dragging') cancelActiveDrag(false);
+        else if (carouselState.phase === 'committing') abortOrFinalizeCarousel(true);
+        else if (carouselState.phase === 'canceling') abortOrFinalizeCarousel(false);
+        return;
+      }
+      if (event.touches.length === 1) pinchSuppressed = false;
+      if (pinchSuppressed || event.touches.length !== 1 || event.defaultPrevented ||
+          !(event.target instanceof Element) || window.getSelection()?.isCollapsed === false ||
+          (window.visualViewport?.scale ?? 1) > 1.01) return;
+      if (event.target.closest(LIGHTBOX_SWIPE_EXCLUDED_SELECTOR)) return;
+
+      let initialOffset = 0;
+      if (carouselState.phase === 'committing') {
+        const transition = beginTouchTransition(carouselState);
+        carouselState = transition.state;
+        clearMotionTimers();
+        resetTrackStyle(track);
+        if (transition.finalizeCommit) {
+          applyCommitStep(transition.finalizeCommit.direction, transition.finalizeCommit.targetId);
+        }
+        if (!canSwipe()) {
+          carouselState = resetCarouselState(carouselState).state;
+          return;
+        }
+      } else {
+        if (!canSwipe()) return;
+        const transition = beginTouchTransition(carouselState);
+        if (transition.catchBounce) {
+          const liveX = liveTrackX(track);
+          clearMotionTimers();
+          carouselState = transition.state;
+          const stride = (track.clientWidth || stage.clientWidth || 1) + LIGHTBOX_SWIPE_GAP;
+          initialOffset = Math.max(-stride, Math.min(stride, liveX));
+          if (Math.abs(initialOffset) >= 1) {
+            track.style.willChange = 'transform';
+            track.style.transform = `translate3d(${initialOffset}px, 0, 0)`;
+          } else {
+            initialOffset = 0;
+            resetTrackStyle(track);
+          }
+        } else {
+          carouselState = transition.state;
+        }
+      }
+
+      const point = event.touches[0];
+      touchId = point.identifier;
+      startX = point.clientX;
+      startY = point.clientY;
+      baseOffset = initialOffset;
+      offset = initialOffset;
+      activeId = att.id;
+      carouselTargetId = att.id;
+      trackWidth = track.clientWidth || stage.clientWidth || 1;
+      axis = Math.abs(initialOffset) >= LIGHTBOX_SWIPE_SLOP ? 'horizontal' : 'undecided';
+      samples = [{ x: startX, time: event.timeStamp }];
+      movedVertically = false;
+    }, { capture: true, passive: true, signal });
+
+    stage.addEventListener('touchmove', (event) => {
+      if (touchId === null) return;
+      if (event.touches.length !== 1 || pinchSuppressed) {
+        pinchSuppressed = event.touches.length > 0;
+        cancelActiveDrag(false);
+        return;
+      }
+      const point = findTouchById(event.touches, touchId);
+      if (!point) return;
+      const dx = point.clientX - startX;
+      const dy = point.clientY - startY;
+      if (Math.hypot(dx, dy) >= 4) {
+        pressedBackdrop = false;
+        backdropStart = undefined;
+        viewer?.cancelBlankTap();
+        if (event.cancelable) event.preventDefault();
+      }
+      if (Math.abs(dy) >= 8) movedVertically = true;
+      if (!canSwipe() || att.id !== activeId || window.getSelection()?.isCollapsed === false) {
+        cancelActiveDrag(false);
+        return;
+      }
+      axis = classifyLightboxAxis(dx, dy, axis);
+      if (axis !== 'horizontal') return;
+      track.style.willChange = 'transform';
+      const hasPrev = position > 0;
+      const hasNext = position >= 0 && position < sequence.length - 1;
+      offset = trackOffsetForDrag(baseOffset + dx, hasPrev, hasNext, trackWidth, LIGHTBOX_SWIPE_GAP);
+      track.style.transform = `translate3d(${offset}px, 0, 0)`;
+      appendVelocitySample(samples, point.clientX, event.timeStamp);
+    }, { capture: true, passive: false, signal });
+
+    stage.addEventListener('touchend', (event) => {
+      if (event.touches.length === 0) pinchSuppressed = false;
+      if (touchId === null) return;
+      const ended = findTouchById(event.changedTouches, touchId);
+      if (!ended) {
+        if (event.touches.length === 0) cancelActiveDrag(true);
+        return;
+      }
+      if (event.touches.length > 0) {
+        cancelActiveDrag(true);
+        return;
+      }
+      const finalAxis = axis;
+      const finalOffset = offset;
+      const finalBase = baseOffset;
+      const finalId = activeId;
+      const finalWidth = trackWidth;
+      const finalSamples = samples;
+      const wasVertical = movedVertically;
+      clearTouchSession();
+
+      if (finalAxis === 'horizontal') {
+        if (event.cancelable) event.preventDefault();
+        if (disposed || !track.isConnected || finalId !== att.id || !canSwipe()) {
+          abortOrFinalizeCarousel(false);
+          return;
+        }
+        const velocity = computeSwipeVelocity(finalSamples, event.timeStamp);
+        const hasPrev = position > 0;
+        const hasNext = position >= 0 && position < sequence.length - 1;
+        const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const resolution = resolveLightboxSwipe({
+          offset: finalOffset,
+          velocity,
+          stageWidth: finalWidth,
+          hasPrev,
+          hasNext,
+          gap: LIGHTBOX_SWIPE_GAP,
+          reducedMotion
+        });
+        if (resolution.action === 'commit') {
+          const targetEntry = sequence[position + resolution.direction];
+          if (targetEntry) {
+            runCommitAnimation(finalOffset, resolution.direction, targetEntry, resolution.targetOffset, resolution.durationMs);
+          } else {
+            runCancelAnimation(finalOffset, resolution.durationMs);
+          }
+        } else {
+          runCancelAnimation(finalOffset, resolution.durationMs);
+        }
+      } else if (Math.abs(finalBase) >= 1) {
+        const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        runCancelAnimation(finalBase, reducedMotion ? 0 : 180);
+      } else {
+        if (wasVertical && event.cancelable) event.preventDefault();
+        if (carouselState.phase === 'dragging') carouselState = resetCarouselState(carouselState).state;
+        resetTrackStyle(track);
+      }
+    }, { capture: true, passive: false, signal });
+
+    stage.addEventListener('touchcancel', (event) => {
+      if (event.touches.length === 0) pinchSuppressed = false;
+      if (touchId === null) return;
+      const cancelled = findTouchById(event.changedTouches, touchId);
+      if (cancelled || event.touches.length === 0) cancelActiveDrag(false);
+    }, { capture: true, signal });
+
+    const interrupt = () => {
+      pinchSuppressed = false;
+      clearTouchSession();
+      abortOrFinalizeCarousel(carouselState.phase === 'committing');
+    };
+    const onVisibility = () => { if (document.hidden) interrupt(); };
+    window.addEventListener('blur', interrupt, { signal });
+    window.addEventListener('resize', interrupt, { signal });
+    window.addEventListener('orientationchange', interrupt, { signal });
+    document.addEventListener('visibilitychange', onVisibility, { signal });
+
+    return () => {
+      controller.abort();
+      clearTouchSession();
+      if (activeTrackEl === track) {
+        clearMotionTimers();
+        resetTrackStyle(track);
+        if (carouselState.phase !== 'idle') carouselState = resetCarouselState(carouselState).state;
+        activeTrackEl = null;
+      }
+    };
   }
 
   function toggleCrop() {
+    if (carouselState.phase !== 'idle') abortOrFinalizeCarousel(false);
     compare();
     eyedropper = option = showText = adjusting = copied = false;
     cropping = !cropping;
@@ -338,6 +790,7 @@
   }
 
   function dismiss() {
+    if (carouselState.phase !== 'idle') abortOrFinalizeCarousel(false);
     if (entry.peek) return onClose();
     if (player && document.fullscreenElement) return void player.toggleFullscreen();
     if (picking) eyedropper = option = false;
@@ -573,16 +1026,67 @@
   </div>
 {/snippet}
 
+{#snippet neighborSlot(slide: NonNullable<ReturnType<typeof neighborSlideInfo>>, side: 'prev' | 'next')}
+  <div class="carousel-neighbor {side}" data-lightbox-neighbor={side} data-backdrop={slide.backdrop} aria-hidden="true">
+    {#if slide.kind === 'image' && slide.url}
+      <img src={slide.url} crossorigin={slide.cors ? 'anonymous' : undefined} alt="" draggable="false"
+        onerror={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+    {:else if slide.kind === 'video'}
+      <div class="video-poster">
+        {#if slide.url}
+          <img src={slide.url} alt="" draggable="false"
+            onerror={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+        {/if}
+        <span class="video-play"><Icon name="play" size={22} /></span>
+      </div>
+    {:else if slide.kind === 'offline'}
+      <div class="offline neighbor-card"><Icon name="hard-drive" size={18} /></div>
+    {:else}
+      <div class="document neighbor-card">
+        <FileTypeIcon filename={slide.file.filename} localPath={slide.file.linked_path} size={64} />
+        <strong>{slide.file.filename}</strong>
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet stage(content: Snippet)}
   <div class="stage" {@attach swipeStage} class:movie={att.kind === 'video'} data-lightbox-backdrop={!isImage || undefined} role="presentation"
-    onpointerdown={(e) => pressedBackdrop = e.isPrimary && e.target === e.currentTarget}
+    onpointerdown={(e) => {
+      const hitBackdrop = e.target === e.currentTarget ||
+        (e.target instanceof HTMLElement && ('lightboxTrack' in e.target.dataset || 'lightboxActive' in e.target.dataset));
+      pressedBackdrop = e.isPrimary && hitBackdrop;
+      backdropStart = pressedBackdrop ? { pointer: e.pointerId, x: e.clientX, y: e.clientY } : undefined;
+    }}
+    onpointermove={(e) => {
+      if (backdropStart && e.pointerId === backdropStart.pointer &&
+          Math.hypot(e.clientX - backdropStart.x, e.clientY - backdropStart.y) > 6) {
+        pressedBackdrop = false;
+        backdropStart = undefined;
+      }
+    }}
+    onpointercancel={() => { pressedBackdrop = false; backdropStart = undefined; }}
     onclick={(e) => {
-      if (pressedBackdrop && e.target === e.currentTarget && browsing && !picking && !document.fullscreenElement) onClose();
+      const hitBackdrop = e.target === e.currentTarget ||
+        (e.target instanceof HTMLElement && ('lightboxTrack' in e.target.dataset || 'lightboxActive' in e.target.dataset));
+      if (pressedBackdrop && hitBackdrop && browsing && !picking && !document.fullscreenElement) onClose();
+      pressedBackdrop = false;
+      backdropStart = undefined;
     }}>
     {#if position > 0 && browsing && !secondary}
       <button class="nav prev" type="button" aria-label="Previous" onclick={() => step(-1)}><Icon name="chevron-left" size={18} /></button>
     {/if}
-    {@render content()}
+    <div class="carousel-track" data-lightbox-track style:--carousel-gap={LIGHTBOX_SWIPE_GAP + 'px'}>
+      {#if canCarousel && !view && prevSlide}
+        {@render neighborSlot(prevSlide, 'prev')}
+      {/if}
+      <div class="carousel-active" data-lightbox-active>
+        {@render content()}
+      </div>
+      {#if canCarousel && !view && nextSlide}
+        {@render neighborSlot(nextSlide, 'next')}
+      {/if}
+    </div>
     {#if position >= 0 && position < sequence.length - 1 && browsing && !secondary}
       <button class="nav next" type="button" aria-label="Next" onclick={() => step(1)}><Icon name="chevron-right" size={18} /></button>
     {/if}
@@ -601,7 +1105,8 @@
 {#snippet still()}
   {#if isImage}
     <LightboxCompare bind:this={viewer} {primary} {secondary} bind:view {backdrop} {flick} {picking}
-      {cropping} {adjusting} {selectedIds} {selectedAttachments} {onToggle} {onClose} onDragError={tell}
+      {cropping} {adjusting} handoffSrc={activeHandoff?.url} handoffCors={activeHandoff?.cors}
+      {selectedIds} {selectedAttachments} {onToggle} {onClose} onDragError={tell}
       onPick={pickColor} onReadError={() => { eyedropper = option = false; tell('Could not read image pixels.'); }}>
       {#snippet status(media: PreviewMedia)}
         <ImagePreviewStatus {media} {storageAvailable} {storageVolumeLabel} {onReconnectStorage} />
@@ -626,7 +1131,7 @@
   {/if}
 {/snippet}
 
-<dialog bind:this={dialog} tabindex="-1" use:showDialog={{ afterClose: () => tick() }} aria-label={att.filename} data-wzyrm-part="lightbox" data-history-overlay
+<dialog bind:this={dialog} tabindex="-1" use:showDialog={{ afterClose: () => tick() }} {@attach guardPullRefresh} aria-label={att.filename} data-wzyrm-part="lightbox" data-history-overlay
   data-peek={entry.peek || undefined} data-flick={flick || undefined}
   oncancel={(e) => { e.preventDefault(); dismiss(); }}>
   <header class:mac={tauriMac} data-tauri-drag-region>
@@ -812,17 +1317,18 @@
 </dialog>
 
 <style>
+  dialog, dialog::backdrop { overscroll-behavior: none; }
   dialog[open] {
     display: flex; flex-direction: column; margin: 0; width: 100vw; max-width: none;
     height: 100dvh; max-height: none; overflow: hidden; background: var(--bg-media);
-    color: var(--ink-primary); font-size: 12px;
+    color: var(--ink-primary); font-size: 12px; overscroll-behavior: none;
   }
   header, footer, button, .tools-left, .backdrops, .zoom, .notice { display: flex; align-items: center; gap: 5px; }
   header, footer {
     background: var(--bg-elevated); flex: none; padding: 6px 12px; min-height: 44px;
-    user-select: none; white-space: nowrap;
+    user-select: none; white-space: nowrap; overscroll-behavior: none;
   }
-  header { border-bottom: 1px solid var(--border-hairline); gap: 3px; }
+  header { border-bottom: 1px solid var(--border-hairline); gap: 3px; touch-action: none; }
   header.mac { height: var(--titlebar-height); min-height: 0; padding-block: 0; padding-left: var(--traffic-light-inset); }
   strong, .channel { display: block; overflow: hidden; text-overflow: ellipsis; }
   header strong { font-size: 13px; font-weight: 500; letter-spacing: -0.015em; margin-inline: 2px 6px; }
@@ -851,13 +1357,40 @@
   .drag:enabled { cursor: grab; touch-action: none; }
   .drag:active { cursor: grabbing; }
   .flick { touch-action: none; }
-  .body, .stage { flex: 1; min-height: 0; min-width: 0; display: flex; }
-  .stage { align-items: center; justify-content: center; position: relative; overflow: clip; }
-  .movie { container-type: size; padding: 16px; }
+  .body, .stage { flex: 1; min-height: 0; min-width: 0; display: flex; overscroll-behavior: none; }
+  .stage { align-items: center; justify-content: center; position: relative; overflow: clip; touch-action: none; }
+  .carousel-track {
+    position: relative; flex: 1; width: 100%; height: 100%; min-width: 0; min-height: 0;
+    display: flex; align-items: center; justify-content: center; overscroll-behavior: none;
+  }
+  .carousel-active {
+    width: 100%; height: 100%; min-width: 0; min-height: 0;
+    display: flex; align-items: center; justify-content: center; overscroll-behavior: none;
+  }
+  .carousel-neighbor {
+    position: absolute; top: 0; width: 100%; height: 100%;
+    display: grid; place-items: center; overflow: clip; pointer-events: none; user-select: none;
+    background: var(--bg-media); overscroll-behavior: none;
+  }
+  .carousel-neighbor.prev { left: calc(-100% - var(--carousel-gap, 16px)); }
+  .carousel-neighbor.next { left: calc(100% + var(--carousel-gap, 16px)); }
+  .carousel-neighbor[data-backdrop="light"] { background: var(--media-light); }
+  .carousel-neighbor[data-backdrop="gray"] { background: var(--media-gray); }
+  .carousel-neighbor[data-backdrop="checkerboard"] { background: var(--bg-frame); }
+  .carousel-neighbor[data-backdrop="checkerboard"] img { background: var(--media-checker) 0 0 / 20px 20px; }
+  .carousel-neighbor img { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; }
+  .carousel-neighbor .video-poster { position: relative; display: grid; place-items: center; width: 100%; height: 100%; padding: 16px; }
+  .carousel-neighbor .video-play {
+    position: absolute; display: grid; place-items: center; width: 44px; height: 44px;
+    border-radius: 50%; color: var(--crop-line); background: var(--crop-mask);
+  }
+  .carousel-neighbor .neighbor-card { pointer-events: none; }
+  .movie .carousel-active { container-type: size; padding: 16px; }
+  :global(:fullscreen) .movie .carousel-active { padding: 0; }
   :global(:fullscreen) .movie .nav { display: none; }
   .nav, .offline, .notice, .document { color: var(--ink-primary); background: var(--bg-elevated); }
   .nav {
-    position: absolute; z-index: 1; width: 32px; height: 32px; border-radius: 50%; padding: 0;
+    position: absolute; z-index: 2; width: 32px; height: 32px; border-radius: 50%; padding: 0;
     border: 1px solid var(--border-subtle); opacity: .86; transition: opacity 100ms;
   }
   .nav:hover, .nav:focus-visible { opacity: 1; }
@@ -873,10 +1406,14 @@
   .document { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: min(660px, 88%); max-height: 90%; }
   .document strong { max-width: 100%; white-space: nowrap; }
   .offline button { display: inline-flex; border: 1px solid var(--border-subtle); margin-top: 10px; }
-  aside { background: var(--bg-canvas); width: min(340px, 38vw); padding: 12px; display: flex; flex-direction: column; }
-  .recognized { margin-top: 8px; user-select: text; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; padding: 4px 8px; font-size: 13px; line-height: 1.6; text-align: left; }
-  footer { border-top: 1px solid var(--border-hairline); }
-  .crop-tools { justify-content: center; flex-wrap: wrap; }
+  aside { background: var(--bg-canvas); width: min(340px, 38vw); padding: 12px; display: flex; flex-direction: column; overscroll-behavior: none; }
+  .recognized {
+    margin-top: 8px; user-select: text; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere;
+    padding: 4px 8px; font-size: 13px; line-height: 1.6; text-align: left;
+    overscroll-behavior: contain; touch-action: pan-y;
+  }
+  footer { border-top: 1px solid var(--border-hairline); touch-action: pan-x; }
+  .crop-tools { justify-content: center; flex-wrap: wrap; touch-action: none; }
   kbd { border: 1px solid var(--border-strong); padding: 1px 4px; border-radius: 4px; }
   .tools {
     display: grid; grid-template-columns: 210px minmax(0, 1fr) 210px;
@@ -912,7 +1449,7 @@
     kbd, header .divider, .count { display: none; }
     button { min-height: 36px; padding-inline: 6px; }
     .body { flex-direction: column; }
-    .movie { padding: 6px; }
+    .movie .carousel-active, .carousel-neighbor .video-poster { padding: 6px; }
     aside { width: 100%; max-height: 42%; }
     .prev { left: 5px; }
     .next { right: 5px; }

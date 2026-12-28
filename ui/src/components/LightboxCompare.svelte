@@ -8,7 +8,7 @@
   import type { Layer, PreviewMedia } from '../lib/previewMedia.svelte';
   import { needsOriginal } from '../lib/imagePreview';
   import {
-    actualSize, doubleClickZoom, nextScale, panBy, pinchZoom, transformFor, zoomAt, type Point, type View
+    actualSize, doubleClickZoom, nextScale, panBy, pinchZoom, snapViewToFit, transformFor, zoomAt, type Point, type View
   } from '../lib/lightboxZoom';
   import { gridSize, pixelAt, pixelReader } from '../lib/eyedropper';
   import { attachmentDragProps } from '../lib/native';
@@ -16,6 +16,7 @@
 
   let {
     primary, secondary, view = $bindable(), backdrop, flick, picking, cropping, adjusting,
+    handoffSrc, handoffCors = false,
     selectedIds, selectedAttachments, onToggle, onDragError, onClose, onPick, onReadError, overlay, status
   }: {
     primary: PreviewMedia;
@@ -26,6 +27,8 @@
     picking: boolean;
     cropping: boolean;
     adjusting: boolean;
+    handoffSrc?: string;
+    handoffCors?: boolean;
     selectedIds: Set<string>;
     selectedAttachments: Attachment[];
     onDragError: (message: string) => void;
@@ -40,6 +43,8 @@
   let animated = $state.raw<PreviewMedia>();
   let drag = $state.raw<{ pointer: number; start: Point; media: PreviewMedia; view: View }>();
   let pressedBlank = false;
+  let blankStart: { pointer: number; x: number; y: number } | undefined;
+  let touchActive = false;
   let cursor = $state.raw<{ media: PreviewMedia; point: Point }>();
   let loupe = $state.raw<{ x: number; y: number; hex: string; rgb: string; pixels: ImageData }>();
   let canvas = $state<HTMLCanvasElement>();
@@ -48,6 +53,7 @@
   const inspecting = $derived(picking && !drag && !cropping && !flick);
 
   export function isDragging() { return !!drag; }
+  export function cancelBlankTap() { pressedBlank = false; blankStart = undefined; }
 
   function frameFor(media: PreviewMedia) {
     return media.frame(media === primary ? secondary : primary);
@@ -125,27 +131,57 @@
       }
     }
 
+    let touchStartPoint: Point | undefined;
+
     function touch(e: TouchEvent) {
+      touchActive = e.touches.length > 0;
+      if (e.type === 'touchcancel' || e.touches.length > 1) {
+        pressedBlank = false;
+        blankStart = undefined;
+      } else if (e.touches.length === 1) {
+        const pt = e.touches[0];
+        if (e.type === 'touchstart') {
+          touchStartPoint = { x: pt.clientX, y: pt.clientY };
+        } else if (e.type === 'touchmove' && touchStartPoint &&
+            Math.hypot(pt.clientX - touchStartPoint.x, pt.clientY - touchStartPoint.y) > 4) {
+          pressedBlank = false;
+          blankStart = undefined;
+        }
+      } else {
+        touchStartPoint = undefined;
+      }
+
       if (e.touches.length !== 2 || !media.image || adjusting || cropping || picking) {
-        fingers = undefined;
+        if (fingers) {
+          fingers = undefined;
+          drag = undefined;
+          pressedBlank = false;
+          blankStart = undefined;
+          view = snapViewToFit(frameFor(media), view, 1.015);
+        }
         return;
       }
       const [a, b] = e.touches;
       if (e.cancelable) e.preventDefault();
-      const scale = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      const scale = Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY));
       const point = anchor(node, { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 });
-      if (e.type === 'touchstart') {
+      if (e.type === 'touchstart' || !fingers) {
         pressedBlank = false;
+        blankStart = undefined;
         drag = animated = gesture = undefined;
         fingers = { scale, anchor: point, view };
-      } else if (fingers) {
+      } else {
         const frame = frameFor(media);
         const zoom = pinchZoom(frame, fingers.view, scale / fingers.scale, fingers.anchor);
         view = panBy(frame, zoom, { x: point.x - fingers.anchor.x, y: point.y - fingers.anchor.y });
       }
     }
 
-    const reset = () => gesture = fingers = undefined;
+    const reset = () => {
+      gesture = fingers = undefined;
+      touchActive = false;
+      touchStartPoint = undefined;
+    };
     const touches = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const;
     const events = ['gesturestart', 'gesturechange', 'gestureend'];
     node.addEventListener('wheel', wheel, { passive: false });
@@ -166,8 +202,10 @@
 
   function start(e: PointerEvent, media: PreviewMedia) {
     pressedBlank = false;
+    blankStart = undefined;
     if (!e.isPrimary || e.button || cropping || inspecting || flick || !(e.target instanceof HTMLElement)) return;
     pressedBlank = e.target === e.currentTarget;
+    if (pressedBlank) blankStart = { pointer: e.pointerId, x: e.clientX, y: e.clientY };
     if (!view || !media.image || !(e.target instanceof HTMLImageElement || pressedBlank)) return;
     e.target.setPointerCapture(e.pointerId);
     drag = { pointer: e.pointerId, start: { x: e.clientX, y: e.clientY }, media, view };
@@ -175,9 +213,17 @@
   }
 
   function move(e: PointerEvent, media: PreviewMedia) {
+    if (blankStart && e.pointerId === blankStart.pointer &&
+        Math.hypot(e.clientX - blankStart.x, e.clientY - blankStart.y) > 6) {
+      pressedBlank = false;
+      blankStart = undefined;
+    }
     if (drag && e.pointerId === drag.pointer) {
       const delta = { x: e.clientX - drag.start.x, y: e.clientY - drag.start.y };
-      if (Math.hypot(delta.x, delta.y) > 2) pressedBlank = false;
+      if (Math.hypot(delta.x, delta.y) > 2) {
+        pressedBlank = false;
+        blankStart = undefined;
+      }
       view = panBy(frameFor(drag.media), drag.view, delta);
       cursor = undefined;
     } else if (!e.buttons) {
@@ -187,7 +233,29 @@
 
   function end(e: PointerEvent) {
     if (drag?.pointer === e.pointerId) drag = undefined;
-    if (e.type === 'pointercancel') pressedBlank = false;
+    if (blankStart?.pointer === e.pointerId) blankStart = undefined;
+    if (e.type === 'pointercancel') {
+      pressedBlank = false;
+      blankStart = undefined;
+    }
+  }
+
+  function imageDragProps(file: Attachment) {
+    const base = attachmentDragProps(file, onDragError, selectedAttachments);
+    return {
+      ...base,
+      onpointerdown: (event: PointerEvent) => {
+        if (event.pointerType === 'touch') return;
+        base.onpointerdown(event);
+      },
+      ondragstart: (event: DragEvent) => {
+        if (touchActive) {
+          event.preventDefault();
+          return;
+        }
+        base.ondragstart(event);
+      }
+    };
   }
 
   function sample(media: PreviewMedia, point: Point) {
@@ -235,6 +303,7 @@
       if (color) onPick(color.hex);
     } else if (pressedBlank && e.target === e.currentTarget && !picking && !cropping && !flick) onClose();
     pressedBlank = false;
+    blankStart = undefined;
   }
 
   function doubleClick(e: MouseEvent & { currentTarget: HTMLElement }, media: PreviewMedia) {
@@ -244,7 +313,7 @@
   }
 </script>
 
-<svelte:window onblur={() => { drag = undefined; pressedBlank = false; cursor = undefined; }} />
+<svelte:window onblur={() => { drag = undefined; pressedBlank = false; blankStart = undefined; touchActive = false; cursor = undefined; }} />
 
 {#snippet picture(media: PreviewMedia, mirror = false)}
   {@const transform = transformFor(frameFor(media), view)}
@@ -253,7 +322,7 @@
     {#if !mirror || (visible && flick)}
       <img src={layer.url} alt={mirror || !visible ? '' : media.file.filename} data-image-tier={layer.tier}
         {...mirror || view || picking || cropping || adjusting || flick
-          ? { draggable: false } : attachmentDragProps(media.file, onDragError, selectedAttachments)}
+          ? { draggable: false } : imageDragProps(media.file)}
         class:mirror class:sharp={transform.scale >= 2 && media.original}
         class:hidden={!mirror && media === primary && flick}
         onload={(e) => { if (!mirror) void ready(media, layer, e.currentTarget); }}
@@ -291,6 +360,10 @@
         onpointerdown={(e) => start(e, media)} onpointermove={(e) => move(e, media)}
         onpointerup={end} onpointercancel={end} onlostpointercapture={end} onpointerleave={() => cursor = undefined}
         onclick={(e) => click(e, media)} ondblclick={(e) => doubleClick(e, media)}>
+        {#if !i && handoffSrc && !media.image && !media.failed && !secondary && !view}
+          <img class="handoff" src={handoffSrc} crossorigin={handoffCors ? 'anonymous' : undefined}
+            alt="" aria-hidden="true" draggable="false" />
+        {/if}
         {@render picture(media)}
         {#if !i && secondary}{@render picture(secondary, true)}{/if}
         {@render status(showing)}
@@ -325,11 +398,11 @@
 {/if}
 
 <style>
-  .panes { flex: 1; height: 100%; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); user-select: none; }
+  .panes { flex: 1; height: 100%; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); user-select: none; overscroll-behavior: none; }
   .compare { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--border-subtle); }
-  section { display: flex; min-height: 0; flex-direction: column; }
+  section { display: flex; min-height: 0; flex-direction: column; overscroll-behavior: none; }
   .surface {
-    position: relative; flex: 1; overflow: clip; min-height: 0; touch-action: none;
+    position: relative; flex: 1; overflow: clip; min-height: 0; touch-action: none; overscroll-behavior: none;
     display: grid; place-items: center; background: var(--bg-media);
   }
   [data-backdrop="light"] .surface { background: var(--media-light); }
@@ -351,6 +424,16 @@
   .caption button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
   img, .overlay { position: absolute; top: 50%; left: 50%; max-width: none; max-height: none; }
   img { cursor: zoom-in; }
+  img.handoff {
+    position: static;
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    pointer-events: none;
+    cursor: default;
+  }
   img.sharp, canvas { image-rendering: pixelated; }
   .zoomed img { cursor: grab; }
   .dragging img { cursor: grabbing; }
