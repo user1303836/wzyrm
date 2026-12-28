@@ -188,6 +188,59 @@ test('rapid 3x back-to-back flicks and mid-bounce re-grab advance cleanly and ne
   await waitTrackRest(page);
 });
 
+test('coalesced same-frame touchStart + touchMove mid-commit keeps dragged x across rAF without snapping to 0', async (t) => {
+  const { page, cdp, card } = await phone(t);
+  await openFrame(page, card, 1);
+
+  // Start commit animation from frame-1 -> frame-2
+  await drag(cdp, 340, 420, -130, 0, 5, 16);
+  await touch(cdp, 'touchEnd');
+  await delay(30);
+
+  // Confirm commit animation is still mid-flight on frame-1
+  const midFlight = await page.evaluate(() => ({
+    label: document.querySelector('[data-wzyrm-part="lightbox"]')?.getAttribute('aria-label'),
+    anims: document.querySelector('[data-lightbox-track]')?.getAnimations().length ?? 0
+  }));
+  assert.equal(midFlight.label, 'frame-1.png');
+  assert.ok(midFlight.anims > 0, `expected mid-flight commit animation, got ${JSON.stringify(midFlight)}`);
+
+  // Dispatch immediate back-to-back touchStart + touchMove (coalesced before Svelte $effect flush)
+  const ts = Date.now() / 1000;
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    timestamp: ts,
+    touchPoints: [{ id: 0, x: 340, y: 420 }]
+  });
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchMove',
+    timestamp: ts + 0.004,
+    touchPoints: [{ id: 0, x: 220, y: 420 }]
+  });
+
+  // Across multiple animation frames while finger stays held down, track must stay at -120px (never snap back to 0!)
+  const held = await page.evaluate(async () => {
+    const samples = [];
+    for (let i = 0; i < 4; i++) {
+      await new Promise((r) => requestAnimationFrame(r));
+      samples.push({
+        label: document.querySelector('[data-wzyrm-part="lightbox"]')?.getAttribute('aria-label'),
+        x: Math.round(document.querySelector('[data-lightbox-track]')?.getBoundingClientRect().x ?? 999)
+      });
+    }
+    return samples;
+  });
+  for (const s of held) {
+    assert.equal(s.label, 'frame-2.png', `expected pending commit finalized to frame-2: ${JSON.stringify(held)}`);
+    assert.ok(Math.abs(s.x - (-120)) < 3, `dragged track snapped back instead of staying at -120px: ${JSON.stringify(held)}`);
+  }
+
+  // Release advances smoothly to frame-3 and rests at 0px
+  await touch(cdp, 'touchEnd');
+  await expectFrame(page, 3);
+  await waitTrackRest(page);
+});
+
 test('diagonal one-handed thumb arcs and curved starts advance cleanly without pull-to-refresh', async (t) => {
   const { page, cdp, card } = await phone(t);
   await openFrame(page, card, 2);

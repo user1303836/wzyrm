@@ -613,17 +613,11 @@
 
       let initialOffset = 0;
       if (carouselState.phase === 'committing') {
-        const transition = beginTouchTransition(carouselState);
-        carouselState = transition.state;
-        clearMotionTimers();
-        resetTrackStyle(track);
-        if (transition.finalizeCommit) {
-          applyCommitStep(transition.finalizeCommit.direction, transition.finalizeCommit.targetId);
-        }
-        if (!canSwipe()) {
-          carouselState = resetCarouselState(carouselState).state;
-          return;
-        }
+        const previousKind = att.kind;
+        // Finalize the pending commit through 'idle' first so step() never clobbers the new 'dragging' phase.
+        abortOrFinalizeCarousel(true);
+        if (!canSwipe() || previousKind === 'video' || att.kind === 'video') return;
+        carouselState = beginTouchTransition(carouselState).state;
       } else {
         if (!canSwipe()) return;
         const transition = beginTouchTransition(carouselState);
