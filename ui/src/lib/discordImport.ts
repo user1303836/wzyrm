@@ -736,11 +736,12 @@ export function mergeActiveImportBatch(
   }
   if (current && current.id === next.id) {
     if (compareTimestamp(next.updated_at, current.updated_at) < 0) return current;
+    // A poll during media cleanup can report rolling_back with the final DB timestamp.
+    if (current.status === 'rolled_back' && next.status !== 'rolled_back') return current;
     const terminalNonRetryable =
       current.status === 'completed' ||
       current.status === 'partial' ||
-      current.status === 'cancelled' ||
-      current.status === 'rolled_back';
+      current.status === 'cancelled';
     if (terminalNonRetryable && (next.status === 'running' || next.status === 'rate_limited')) {
       return current;
     }

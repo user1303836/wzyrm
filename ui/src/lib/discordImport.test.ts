@@ -544,6 +544,22 @@ test('late Discord snapshots cannot undo a pause, retry, or rollback within the 
   assert.equal(mergeActiveImportBatch(undone, { ...retry, status: 'completed' }), undone);
 });
 
+test('Discord Undo keeps preserved channels when a cleanup poll shares the committed timestamp', () => {
+  const cleaning: ImportBatch = {
+    id: 'archive', provider: 'discord', mode: 'archive_json', label: 'Studio', status: 'rolling_back',
+    stats: { imported_items: 3, imported_attachments: 0, imported_bytes: 0 },
+    created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:01:00Z'
+  };
+  const undone: ImportBatch = {
+    ...cleaning, status: 'rolled_back',
+    rollback: { preserved_channels: [{ id: 'ch_a', slug: 'studio', name: 'Studio' }] }
+  };
+  assert.equal(mergeActiveImportBatch(cleaning, undone), undone);
+  const afterPoll = mergeActiveImportBatch(undone, cleaning);
+  assert.equal(afterPoll?.status, 'rolled_back');
+  assert.equal(mergeActiveImportBatch(afterPoll, { ...undone, rollback: null })?.rollback, undone.rollback);
+});
+
 test('getImportMeta and continuesCapture group consecutive imported messages by same author within 5 min', () => {
   const base = {
     id: '1',
