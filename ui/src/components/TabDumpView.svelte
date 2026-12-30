@@ -215,15 +215,16 @@
   }
 
   const filteredTabs = $derived.by(() => {
-    const q = filterText.trim().toLowerCase();
+    const fold = (text: string) => text.normalize('NFC').toLowerCase();
+    const q = fold(filterText.trim());
     if (!q) return tabs;
     const cleanTag = q.startsWith('#') ? q.slice(1) : q;
     return tabs.filter((it) => {
-      if (tabTitle(it).toLowerCase().includes(q)) return true;
-      if (tabDomain(it).toLowerCase().includes(q)) return true;
-      if (tabUrl(it).toLowerCase().includes(q)) return true;
-      if (it.tags?.some((t) => t.name.toLowerCase().includes(cleanTag))) return true;
-      if (typeof it.metadata?.tab_group === 'string' && it.metadata.tab_group.toLowerCase().includes(q)) {
+      if (fold(tabTitle(it)).includes(q)) return true;
+      if (fold(tabDomain(it)).includes(q)) return true;
+      if (fold(tabUrl(it)).includes(q)) return true;
+      if (it.tags?.some((t) => fold(t.name).includes(cleanTag))) return true;
+      if (typeof it.metadata?.tab_group === 'string' && fold(it.metadata.tab_group).includes(q)) {
         return true;
       }
       return false;

@@ -5151,6 +5151,20 @@ test('Tab Dump exposes touch actions before the first tap and Undo restores the 
   await remove.waitFor();
 });
 
+test('Tab Dump filters canonically equivalent titles without losing the selected tab', async t => {
+  const page = await openPage(t);
+  const tabs = [{ url: baseURL + '/field', title: 'Café' }, { url: baseURL + '/garden', title: 'Garden' }];
+  const result = await page.request.post('/api/v1/channels/general/tab-dumps', { data: { title: 'Locations', tabs } });
+  const { item } = await result.json();
+  await page.locator(`article[data-item-id="${item.id}"]`).press('Enter');
+  await page.getByRole('button', { name: 'Select Café', exact: true }).click();
+  const selected = page.getByRole('button', { name: 'Deselect Café', exact: true });
+  await selected.waitFor();
+  await page.getByLabel('Filter tabs').fill('CAFÉ'.normalize('NFD'));
+  assert.equal(await page.getByRole('button', { name: 'Select Garden', exact: true }).count(), 0);
+  assert.ok(await selected.isVisible());
+});
+
 test('Back restores the live Tab Dump filter, grid, grouping, selection, destination and scroll', async t => {
   const page = await openPage(t);
   const tabs = Array.from({ length: 24 }, (_, i) => ({
