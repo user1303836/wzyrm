@@ -1214,7 +1214,7 @@ export class DiscordImportState {
     this.runBusy = true;
     this.runError = null;
     try {
-      this.batch = await pauseImportBatch(this.batch.id);
+      this.applyBatchUpdate(await pauseImportBatch(this.batch.id));
     } catch (err) {
       this.runError = errMsg(err, 'Could not pause import.');
     } finally {
@@ -1229,11 +1229,10 @@ export class DiscordImportState {
     try {
       const activeSessionId =
         this.session?.session_id && this.session.mode === this.batch.mode ? this.session.session_id : undefined;
-      this.batch = await resumeImportBatch(this.batch.id, {
+      this.applyBatchUpdate(await resumeImportBatch(this.batch.id, {
         ...(activeSessionId ? { session_id: activeSessionId } : {}),
         ...(this.refreshSession?.session_id ? { refresh_session_id: this.refreshSession.session_id } : {})
-      });
-      this.startStatusPollingIfNeeded();
+      }));
     } catch (err) {
       this.runError = errMsg(err, 'Could not resume import.');
     } finally {
@@ -1259,8 +1258,7 @@ export class DiscordImportState {
       );
       if (this.disposed || ctrl.signal.aborted) return false;
       this.session = nextSession;
-      this.batch = await resumeImportBatch(this.batch.id, { session_id: nextSession.session_id });
-      this.startStatusPollingIfNeeded();
+      this.applyBatchUpdate(await resumeImportBatch(this.batch.id, { session_id: nextSession.session_id }));
       return true;
     } catch (err) {
       if (this.disposed || ctrl.signal.aborted) return false;
@@ -1277,7 +1275,7 @@ export class DiscordImportState {
     this.runBusy = true;
     this.runError = null;
     try {
-      this.batch = await cancelImportBatch(this.batch.id);
+      this.applyBatchUpdate(await cancelImportBatch(this.batch.id));
     } catch (err) {
       this.runError = errMsg(err, 'Could not cancel import.');
     } finally {
@@ -1290,7 +1288,7 @@ export class DiscordImportState {
     this.rollbackBusy = true;
     this.runError = null;
     try {
-      this.batch = await rollbackImportBatch(this.batch.id);
+      this.applyBatchUpdate(await rollbackImportBatch(this.batch.id));
       return true;
     } catch (err) {
       this.runError = errMsg(err, 'Could not undo this import.');
@@ -1301,7 +1299,7 @@ export class DiscordImportState {
   }
 
   applyBatchUpdate(next: ImportBatch) {
-    if (!this.batch || this.batch.id !== next.id || this.batch === next) return;
+    if (this.disposed || !this.batch || this.batch.id !== next.id || this.batch === next) return;
     const merged = mergeActiveImportBatch(this.batch, next);
     if (!merged || merged === this.batch) return;
     this.batch = merged;

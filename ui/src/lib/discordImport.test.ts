@@ -529,6 +529,21 @@ test('422 message_content_intent_disabled detection, WS payload extraction, coun
   assert.equal(richMsg.poll?.answers?.[0]?.count, 7);
 });
 
+test('late Discord snapshots cannot undo a pause, retry, or rollback within the same millisecond', () => {
+  const earlier: ImportBatch = {
+    id: 'archive', provider: 'discord', mode: 'archive_json', label: 'Studio', status: 'running',
+    stats: { imported_items: 3, imported_attachments: 0, imported_bytes: 0 },
+    created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:01:00.000000001Z'
+  };
+  const paused: ImportBatch = { ...earlier, status: 'paused', updated_at: '2026-12-01T00:01:00.000000002Z' };
+  const retry: ImportBatch = { ...earlier, updated_at: '2026-12-01T00:01:00.000000003Z' };
+  const undone: ImportBatch = { ...earlier, status: 'rolled_back', updated_at: '2026-12-01T00:01:00.000000004Z' };
+  assert.equal(mergeActiveImportBatch(paused, earlier), paused);
+  assert.equal(mergeActiveImportBatch(paused, retry), retry);
+  assert.equal(mergeActiveImportBatch(retry, paused), retry);
+  assert.equal(mergeActiveImportBatch(undone, { ...retry, status: 'completed' }), undone);
+});
+
 test('getImportMeta and continuesCapture group consecutive imported messages by same author within 5 min', () => {
   const base = {
     id: '1',

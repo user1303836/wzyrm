@@ -10,6 +10,7 @@ import {
 } from './api.ts';
 import { resolveDateFilterParams, type DateFilterValue } from './dateFilter.ts';
 import { detectDefaultDevice } from './format.ts';
+import { compareTimestamp } from './trashSync.ts';
 import type { Category, Channel, Item } from './types';
 
 export type ImportMode = 'archive_json' | 'api_bot' | 'api_user';
@@ -734,6 +735,7 @@ export function mergeActiveImportBatch(
     return current;
   }
   if (current && current.id === next.id) {
+    if (compareTimestamp(next.updated_at, current.updated_at) < 0) return current;
     const terminalNonRetryable =
       current.status === 'completed' ||
       current.status === 'partial' ||
