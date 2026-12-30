@@ -77,7 +77,8 @@ func ExtractArticleWithOptions(r io.Reader, base *url.URL, opts ExtractOptions) 
 	if opts.Styles == nil && len(opts.StyleSheets) > 0 {
 		opts.Styles = CompileDocumentStyles(opts.StyleSheets)
 	}
-	return extractArticleRichFromNode(doc, base, parseHTMLMetaNode(doc, base).Title, opts)
+	meta := parseHTMLMetaNode(doc, base)
+	return extractArticleRichFromNode(doc, meta.baseURL, meta.Title, opts)
 }
 
 func extractArticleFromNode(doc *html.Node, base *url.URL, title string) (string, string) {

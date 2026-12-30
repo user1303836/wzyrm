@@ -687,12 +687,12 @@ func (w *Worker) extractContentForURLWithStats(ctx context.Context, doc *html.No
 
 	// Collect bounded document stylesheets ONCE for ALL HTML pages (including pure HTML/CSS
 	// layout diagrams without any candidate SVG) so visual capsules preserve full CSS cascade.
-	sheets, stats := collectDocumentStylesheetsWithStats(ctx, doc, finalURL, w.client)
+	sheets, stats := collectDocumentStylesheetsWithStats(ctx, doc, meta.baseURL, w.client)
 	var styles *CompiledStyleSheet
 	if len(sheets) > 0 {
 		styles = CompileDocumentStyles(sheets)
 	}
-	return extractArticleRichFromNode(doc, finalURL, meta.Title, ExtractOptions{
+	return extractArticleRichFromNode(doc, meta.baseURL, meta.Title, ExtractOptions{
 		Styles:         styles,
 		StyleSheets:    sheets,
 		HTMLTruncated:  htmlTruncated,
@@ -715,7 +715,7 @@ func extractContentForURL(doc *html.Node, reqURL, finalURL *url.URL, meta *pageM
 		}
 		return "", ""
 	}
-	return extractArticleFromNode(doc, finalURL, meta.Title)
+	return extractArticleFromNode(doc, meta.baseURL, meta.Title)
 }
 
 func (w *Worker) cacheRemoteImage(ctx context.Context, rawURL string, maxBytes int64) string {
@@ -769,6 +769,7 @@ func (w *Worker) cacheRemoteImage(ctx context.Context, rawURL string, maxBytes i
 }
 
 type pageMeta struct {
+	baseURL      *url.URL
 	CanonicalURL string
 	Title        string
 	Description  string
@@ -784,8 +785,25 @@ func parseHTMLMeta(r io.Reader, base *url.URL) pageMeta {
 	return parseHTMLMetaNode(doc, base)
 }
 
-func parseHTMLMetaNode(doc *html.Node, base *url.URL) pageMeta {
-	var m pageMeta
+func documentBaseURL(doc *html.Node, page *url.URL) *url.URL {
+	if head := findFirstElement(doc, "head"); head != nil {
+		for n := head.FirstChild; n != nil; n = n.NextSibling {
+			if n.Type != html.ElementNode || n.Data != "base" || !hasAttr(n, "href") {
+				continue
+			}
+			raw := resolveURL(page, strings.TrimSpace(getAttr(n, "href")))
+			if u, err := url.Parse(raw); err == nil && u.Host != "" && u.User == nil {
+				return u
+			}
+			break
+		}
+	}
+	return page
+}
+
+func parseHTMLMetaNode(doc *html.Node, page *url.URL) pageMeta {
+	base := documentBaseURL(doc, page)
+	m := pageMeta{baseURL: base}
 
 	var fallbackTitle string
 	var walk func(*html.Node)
@@ -833,8 +851,8 @@ func parseHTMLMetaNode(doc *html.Node, base *url.URL) pageMeta {
 	if m.Title == "" {
 		m.Title = fallbackTitle
 	}
-	if m.FaviconURL == "" && base != nil {
-		m.FaviconURL = resolveURL(base, "/favicon.ico")
+	if m.FaviconURL == "" && page != nil {
+		m.FaviconURL = resolveURL(page, "/favicon.ico")
 	}
 	m.Title = limitText(m.Title, 300)
 	m.Description = limitText(m.Description, 600)

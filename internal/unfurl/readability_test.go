@@ -190,6 +190,51 @@ func TestExtractArticleLimitsAndNonArticles(t *testing.T) {
 	}
 }
 
+func TestArticleUsesDocumentBaseForRelativeResources(t *testing.T) {
+	const page = `<!doctype html><head>
+		<template><base href="/template/"></template>
+		<base target="_blank"><base href="../edition/"><base href="/ignored/">
+		<link rel="stylesheet" href="paper.css"><meta property="og:image" content="cover.png">
+		</head><article><p>When driving ferric oxide tape past nominal flux levels, subtle third-order
+		harmonics emerge alongside a response curve that rounds harsh digital transients.
+		See the <a href="notes.html">studio notes</a> for details.</p>
+		<img src="diagram.png" alt="Response curve"></article>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/posts/guide/index.html":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, page)
+		case "/posts/edition/paper.css":
+			w.Header().Set("Content-Type", "text/css")
+			fmt.Fprint(w, "article { color: black }")
+		default:
+			t.Errorf("unexpected article resource %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	worker := &Worker{client: srv.Client()}
+	address := srv.URL + "/posts/guide/index.html"
+	result, _, err := worker.fetchAndExtractLinkWithOptions(t.Context(), address, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := srv.URL + "/posts/edition/"
+	if result.StyleStats.fetchedExternal != 1 {
+		t.Errorf("expected to load paper.css, got %+v", result.StyleStats)
+	}
+	if result.ImageURL != want+"cover.png" || result.CanonicalURL != address {
+		t.Errorf("cover %q, page %q", result.ImageURL, result.CanonicalURL)
+	}
+	base, _ := url.Parse(address)
+	md, _ := ExtractArticle(strings.NewReader(page), base)
+	for _, text := range []string{result.ArticleMarkdown, md} {
+		if !strings.Contains(text, want+"diagram.png") || !strings.Contains(text, want+"notes.html") {
+			t.Errorf("wrong article links: %s", text)
+		}
+	}
+}
+
 func TestUnfurlStoresArticleAndFTS5SearchesBodyText(t *testing.T) {
 	ctx := context.Background()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
