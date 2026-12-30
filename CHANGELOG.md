@@ -4,6 +4,17 @@ All notable changes to `wzyrm` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and `wzyrm` adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.41] - 2026-12-30
+
+Hardens data integrity, Discord import recovery, Lightbox/Reader interactions, Unicode destination/Tab Dump matching, and content extraction across 19 verified reliability fixes.
+
+### Fixed
+
+- **Linked Channel Folders, Backup Safety & Capture Upload Receipts (`internal/db/`, `internal/storage/`, `internal/backup/`, `internal/api/`):** Reserves missing/offline linked originals in SQLite under the write lock (including case and NFC/NFD aliases across channels and Trash) so new uploads cannot hijack an older post's missing path; treats linked channel-folder bindings as populated state so unconfirmed restores cannot silently clear a folder mapping; consumes and garbage-collects unreferenced blobs on exact chunked capture retries; and records migration-safe `capture_upload_receipts` (with channel-merge lineage lookup) so exact JSON upload retries after purge return `410 capture_deleted` or `200` instead of `400` or false `409`.
+- **Discord Importer Lifecycle, Rollback & Poll Races (`internal/db/`, `internal/importer/`, `ui/`):** Retains staging databases and uploaded archives for all resumable/in-flight imports (including `failed` batches and batches beyond the first 500 history rows), commits and checkpoints collected history pages before sleeping on a `429` rate-limit retry cursor, clones cached archive attachment slices so refresh state stays batch-local, reconciles attachment/byte counts post-commit while reclaiming unreferenced blobs after failed chunk commits, and guards Discord poll/control/Undo state merges so delayed responses cannot regress job status or erase `rolled_back` preserved-channel summaries.
+- **Lightbox, Reader, Destination Pickers & Unicode Filters (`ui/`):** Refreshes offline linked PDF/document state via `fetchItem` on Lightbox **Try again** so retries run through the bounded Range document preview instead of the image loader; keys Lightbox adjacent neighbor images/video posters by URL so one failed preview cannot leave later neighbors hidden; tracks composer `ChannelDestPicker` keyboard highlight by channel ID across remote channel deletions; computes Reader quote offsets from `renderedText` (preserving paragraph separators for repeated passages) and includes floating quote/highlight controls in the Reader dialog focus trap; and normalizes composer/Quick Capture destination matching and Tab Dump filters to Unicode NFC.
+- **Article Archiver & Apple Podcasts Extraction (`internal/unfurl/`, `internal/xdl/`):** Resolves archived article stylesheets, figures, cover images, and links against `<head><base href>` while preserving original page identity and fallback favicon, and prefers exact episode GUID matches over ambiguous title matches in Apple Podcasts feeds.
+
 ## [0.4.40] - 2026-12-27
 
 Replaces Lightbox's single-slide touch swipe with a preloaded 3-slot side-by-side carousel that never gets stuck on rapid or diagonal swipes, and completely eliminates pull-down-to-refresh inside the image viewer and mobile overlays.
