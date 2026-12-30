@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
@@ -178,8 +179,12 @@ func (s *Server) retryFileCapture(ctx context.Context, in *db.CreateItemInput, f
 	if exists, err := s.db.HasCaptureReceipt(ctx, in.ActorID, in.CaptureID); err != nil || !exists {
 		return nil, err
 	}
+	var managed []string
 	for i, file := range files {
 		if file.session != nil {
+			if file.session.TempPath == "" {
+				managed = append(managed, file.session.ID)
+			}
 			continue
 		}
 		src, err := s.openIncoming(ctx, file)
@@ -194,7 +199,26 @@ func (s *Server) retryFileCapture(ctx context.Context, in *db.CreateItemInput, f
 		}
 		in.Attachments[i].BlobHash = hex.EncodeToString(h.Sum(nil))
 	}
-	return s.db.PrepareCapture(ctx, in)
+	if len(managed) == 0 {
+		return s.db.PrepareCapture(ctx, in)
+	}
+	defer s.store.BeginRemoval()()
+	item, err := s.db.PrepareCapture(ctx, in)
+	if item == nil && !errors.Is(err, db.ErrCaptureDeleted) {
+		return nil, err
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	orphans, cleanupErr := s.db.ConsumeReplayedUploads(cleanup, managed)
+	if cleanupErr != nil {
+		return nil, cleanupErr
+	}
+	for _, hash := range orphans {
+		if e := s.store.Store.Delete(cleanup, hash); e != nil && !os.IsNotExist(e) {
+			log.Printf("clean up replayed upload: %v", e)
+		}
+	}
+	return item, err
 }
 
 func (s *Server) createUploadedItem(w http.ResponseWriter, r *http.Request, auth AuthInfo, in db.CreateItemInput, files []incomingFile) (*model.Item, int) {
@@ -212,23 +236,25 @@ func (s *Server) createUploadedItem(w http.ResponseWriter, r *http.Request, auth
 	if in.CaptureID != "" {
 		defer s.lockUpload("capture:" + in.ActorID + "\x00" + in.CaptureID)()
 	}
-	defer s.store.BeginIngest()()
 	batch := newUploadBatch(files)
-	defer s.finishBatch(batch)
 	in.Attachments = append(batch.inputs, in.Attachments...)
 	batch.inputs = in.Attachments[:len(files)]
 	if in.CaptureID != "" {
 		previous, err := s.retryFileCapture(ctx, &in, files)
+		if previous != nil || errors.Is(err, db.ErrCaptureDeleted) {
+			batch.committed = true
+			s.finishBatch(batch)
+		}
 		if err != nil {
-			batch.committed = errors.Is(err, db.ErrCaptureDeleted)
 			mapDBError(w, err)
 			return nil, 0
 		}
 		if previous != nil {
-			batch.committed = true
 			return previous, http.StatusOK
 		}
 	}
+	defer s.store.BeginIngest()()
+	defer s.finishBatch(batch)
 	folder, err := s.db.UploadFolder(ctx, in)
 	if err == nil {
 		err = s.stageBatch(ctx, batch, folder)

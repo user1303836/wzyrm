@@ -215,6 +215,64 @@ func TestCaptureMultipartRetryAfterPurgeDoesNotRewriteBlob(t *testing.T) {
 	}
 }
 
+func TestCaptureChunkedReplayDoesNotRetainManagedBlob(t *testing.T) {
+	for _, when := range []string{"live", "trashed", "purged"} {
+		t.Run(when, func(t *testing.T) {
+			s, _ := newTestServer(t)
+			h := s.Handler()
+			save := func(status int) model.Item {
+				t.Helper()
+				id := completeFolderUpload(t, h, "voice.txt", "private data")
+				body := map[string]any{"capture_id": "retry", "upload_ids": []string{id}}
+				var item model.Item
+				folderRequest(t, h, "POST", generalPosts, body, status, &item)
+				return item
+			}
+			original := save(201)
+			hash := original.Attachments[0].BlobHash
+			if when == "live" && save(200).ID != original.ID {
+				t.Fatal("retry did not return the original post")
+			}
+			folderRequest(t, h, "DELETE", "/api/v1/items/"+original.ID, nil, 200, nil)
+			if when == "trashed" {
+				save(410)
+			}
+			if _, err := s.store.Store.Stat(t.Context(), hash); err != nil {
+				t.Fatal("lost original while still restorable", err)
+			}
+			folderRequest(t, h, "POST", "/api/v1/trash/empty", nil, 200, nil)
+			if when == "purged" {
+				save(410)
+			}
+			if _, err := s.store.Store.Stat(t.Context(), hash); err == nil {
+				t.Fatal("retry left the permanently purged bytes on disk")
+			}
+		})
+	}
+}
+
+func TestCaptureChunkedReplayPreservesOtherUploads(t *testing.T) {
+	s, _ := newTestServer(t)
+	h := s.Handler()
+	save := func(id, capture string, code int) model.Item {
+		t.Helper()
+		var item model.Item
+		body := map[string]any{"capture_id": capture, "upload_ids": []string{id}}
+		folderRequest(t, h, "POST", generalPosts, body, code, &item)
+		return item
+	}
+	original := save(completeFolderUpload(t, h, "one.txt", "same bytes"), "retry", 201)
+	folderRequest(t, h, "DELETE", "/api/v1/items/"+original.ID, nil, 200, nil)
+	folderRequest(t, h, "POST", "/api/v1/trash/empty", nil, 200, nil)
+	pending := completeFolderUpload(t, h, "other.txt", "same bytes")
+	save(pending, "retry", 409)
+	save(completeFolderUpload(t, h, "one.txt", "same bytes"), "retry", 410)
+	next := save(pending, "new capture", 201)
+	if rec := doReq(h, "GET", next.Attachments[0].ContentURL, nil, nil); rec.Code != 200 || rec.Body.String() != "same bytes" {
+		t.Fatalf("lost the unrelated upload: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestCaptureRetryAfterPurgeSurvivesServerRestart(t *testing.T) {
 	dir := t.TempDir()
 

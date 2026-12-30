@@ -54,6 +54,38 @@ func (a CreateAttachmentInput) markUploadAttached(ctx context.Context, tx *sql.T
 	return nil
 }
 
+// A matching capture retry consumes its fresh uploads without inserting any attachments.
+// The caller holds the storage removal lock through deletion of the returned orphans.
+func (d *DB) ConsumeReplayedUploads(ctx context.Context, ids []string) ([]string, error) {
+	var orphans []string
+	err := d.withWriteLock(ctx, func(tx *sql.Tx) error {
+		filter, args, err := itemIDFilter(ids)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `UPDATE upload_sessions SET attached=1
+			WHERE status='complete' AND attached=0 AND id IN `+filter+` RETURNING sha256`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		candidates := make(map[string]struct{})
+		for rows.Next() {
+			var hash string
+			if err := rows.Scan(&hash); err != nil {
+				return err
+			}
+			candidates[hash] = struct{}{}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		orphans, err = collectOrphanBlobsTx(ctx, tx, candidates)
+		return err
+	})
+	return orphans, err
+}
+
 func (d *DB) writableAttachmentTx(ctx context.Context, tx *sql.Tx, id string, scopes []string) (*model.Item, int, error) {
 	var parent string
 	err := tx.QueryRowContext(ctx, `SELECT item_id FROM attachments WHERE id=? AND deleted_at IS NULL`, id).Scan(&parent)
