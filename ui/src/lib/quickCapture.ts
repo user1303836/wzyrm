@@ -41,8 +41,8 @@ export interface QuickCaptureOutboxSummary {
 
 export function fuzzyScore(haystack: string, needle: string): number {
   if (!needle) return 1;
-  const h = haystack.toLowerCase();
-  const n = needle.toLowerCase();
+  const h = haystack.normalize('NFC').toLowerCase();
+  const n = needle.normalize('NFC').toLowerCase();
   if (h === n) return 1000;
   if (h.startsWith(n)) return 500 - (h.length - n.length);
   const subIdx = h.indexOf(n);

@@ -3,11 +3,11 @@ import { sidebarPrefs, sidebarStorageKey } from './sidebar.ts';
 import type { Channel } from './types';
 
 export function filterChannels(channels: Channel[], query: string) {
-  const text = query.trim().replace(/^#/, '').toLowerCase();
+  const text = query.trim().replace(/^#/, '').normalize('NFC').toLowerCase();
   if (!text) return channels;
   const matches: Channel[][] = [[], [], []];
   for (const channel of channels) {
-    const names = [channel.slug, channel.name, channelLabel(channel.slug, false)].map(name => name.toLowerCase());
+    const names = [channel.slug, channel.name, channelLabel(channel.slug, false)].map(name => name.normalize('NFC').toLowerCase());
     if (names.includes(text)) matches[0].push(channel);
     else if (names.some(name => name.startsWith(text))) matches[1].push(channel);
     else if (names.some(name => name.includes(text))) matches[2].push(channel);

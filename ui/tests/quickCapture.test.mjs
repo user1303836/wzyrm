@@ -33,6 +33,13 @@ function ch(id, name, slug = name.toLowerCase().replace(/\s+/g, '-')) {
   };
 }
 
+test('Quick Capture destinations match canonically equivalent names in either direction', () => {
+  const channel = ch('studio', '音がく', 'studio');
+  const decomposed = channel.name.normalize('NFD');
+  assert.deepEqual(filterQuickCaptureChannels([channel], decomposed), [channel]);
+  assert.deepEqual(filterQuickCaptureChannels([{ ...channel, name: decomposed }], channel.name).map(c => c.id), [channel.id]);
+});
+
 function keyEvent(props = {}) {
   return {
     key: 'j',

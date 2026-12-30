@@ -519,6 +519,13 @@ test('picker matches names and slugs, ignores # and finds the Scratchpad by its 
   assert.deepEqual(filterChannels(choices, '#inspo').map(ch => ch.slug), ['inspo', 'inspo-2', 'dev-inspo']);
 });
 
+test('composer destinations rank canonically equivalent names ahead of prefixes', () => {
+  const exact = { slug: 'recordings', name: 'Café'.normalize('NFD') };
+  const prefix = { slug: 'photos', name: 'Café photos' };
+  assert.deepEqual(filterChannels([prefix, exact], '#CAFÉ'), [exact, prefix]);
+  assert.deepEqual(filterChannels([prefix, exact], 'café'.normalize('NFD')), [exact, prefix]);
+});
+
 test('palette ranks live favorite channels then library recents then popular channels with room for Scratchpad', t => {
   const values = storage(t);
   values.set('wzyrm_sidebar_v1:A', JSON.stringify({ favorites: [
