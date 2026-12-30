@@ -1005,7 +1005,8 @@ type CreateItemInput struct {
 	RefItemIDs   []string
 	RefRelation  string
 
-	preparedDigest []byte
+	UploadRequestDigest []byte
+	preparedDigest      []byte
 }
 
 // A retry can have different upload session IDs for the same ordered file contents.
@@ -1046,6 +1047,37 @@ func (d *DB) HasCaptureReceipt(ctx context.Context, actorID, captureID string) (
 	err := d.sql.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM capture_receipts WHERE actor_id=? AND capture_id=?)`,
 		actorID, captureID).Scan(&exists)
 	return exists, err
+}
+
+func (in CreateItemInput) rememberUploadRequest(ctx context.Context, tx *sql.Tx) error {
+	if len(in.UploadRequestDigest) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO capture_upload_receipts(actor_id,capture_id,request_digest)
+		VALUES(?,?,?)`, in.ActorID, in.CaptureID, in.UploadRequestDigest)
+	return err
+}
+
+// RetryConsumedUploads recognizes an exact request after purge removed its upload
+// sessions. Only the receipt is reusable, never the missing files.
+func (d *DB) RetryConsumedUploads(ctx context.Context, in CreateItemInput) (*model.Item, error) {
+	var saved []byte
+	var matched bool
+	err := d.sql.QueryRowContext(ctx, `SELECT c.digest, EXISTS (
+		SELECT 1 FROM capture_upload_receipts u
+		WHERE u.actor_id=c.actor_id AND u.capture_id=c.capture_id AND u.request_digest=?
+	) FROM capture_receipts c WHERE c.actor_id=? AND c.capture_id=?`,
+		in.UploadRequestDigest, in.ActorID, in.CaptureID).Scan(&saved, &matched)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !matched {
+		return nil, fmt.Errorf("%w: capture already saved with different content", ErrConflict)
+	}
+	return d.lookupCapture(ctx, d.sql, in, saved)
 }
 
 func (d *DB) captureDigestMatches(ctx context.Context, q sqlQueryer, in CreateItemInput, digest, saved []byte, liveChannelID string) bool {
@@ -1269,6 +1301,9 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	if in.CaptureID != "" {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO capture_receipts(actor_id,capture_id,item_id,digest) VALUES(?,?,?,?)`,
 			in.ActorID, in.CaptureID, itemID, digest); err != nil {
+			return nil, nil, err
+		}
+		if err := in.rememberUploadRequest(ctx, tx); err != nil {
 			return nil, nil, err
 		}
 	}

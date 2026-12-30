@@ -251,6 +251,55 @@ func TestCaptureChunkedReplayDoesNotRetainManagedBlob(t *testing.T) {
 	}
 }
 
+func TestCaptureRetryWithConsumedUploadIDs(t *testing.T) {
+	for _, remove := range []string{"post", "attachment"} {
+		t.Run(remove, func(t *testing.T) {
+			s, d := newTestServer(t)
+			h := s.Handler()
+			upload := func() string { return completeFolderUpload(t, h, "memo.txt", "private bytes") }
+			post := func(t *testing.T, id string, status int) model.Item {
+				t.Helper()
+				var item model.Item
+				body := map[string]any{"capture_id": "memo", "body": "caption", "upload_ids": []string{id}}
+				rec := folderRequest(t, h, "POST", generalPosts, body, status, &item)
+				if status == 410 && !strings.Contains(rec.Body.String(), "capture_deleted") {
+					t.Fatalf("expected capture_deleted, got %s", rec.Body)
+				}
+				return item
+			}
+			first := upload()
+			item := post(t, first, 201)
+			att := item.Attachments[0]
+			path, want := "/api/v1/items/"+item.ID, 410
+			if remove == "attachment" {
+				path, want = "/api/v1/attachments/"+att.ID, 200
+			}
+			folderRequest(t, h, "DELETE", path, nil, 200, nil)
+			folderRequest(t, h, "POST", "/api/v1/trash/empty", nil, 200, nil)
+			retry := upload()
+			post(t, retry, want)
+			for name, id := range map[string]string{"retry": retry, "first": first} {
+				t.Run(name, func(t *testing.T) {
+					if _, err := d.GetUploadSession(t.Context(), id); err == nil {
+						t.Fatal("purged upload session is still usable")
+					}
+					got := post(t, id, want)
+					if want == 200 && (got.ID != item.ID || len(got.Attachments) != 0) {
+						t.Fatal("replay changed the surviving post")
+					}
+				})
+			}
+			if _, err := s.store.Store.Stat(t.Context(), att.BlobHash); err == nil {
+				t.Fatal("purged bytes survived")
+			}
+			changed := map[string]any{"capture_id": "memo", "body": "different", "upload_ids": []string{retry}}
+			folderRequest(t, h, "POST", generalPosts, changed, 409, nil)
+			changed["capture_id"] = "new"
+			folderRequest(t, h, "POST", generalPosts, changed, 400, nil)
+		})
+	}
+}
+
 func TestCaptureChunkedReplayPreservesOtherUploads(t *testing.T) {
 	s, _ := newTestServer(t)
 	h := s.Handler()

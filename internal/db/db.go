@@ -716,6 +716,7 @@ var restoreTables = []string{
 	"threads",
 	"items",
 	"capture_receipts",
+	"capture_upload_receipts",
 	"attachments",
 	"asset_usage",
 	"link_embeds",

@@ -91,6 +91,14 @@ CREATE TABLE IF NOT EXISTS capture_receipts (
     PRIMARY KEY (actor_id, capture_id)
 );
 
+CREATE TABLE IF NOT EXISTS capture_upload_receipts (
+    actor_id TEXT NOT NULL,
+    capture_id TEXT NOT NULL,
+    request_digest BLOB NOT NULL,
+    PRIMARY KEY (actor_id, capture_id, request_digest),
+    FOREIGN KEY (actor_id, capture_id) REFERENCES capture_receipts(actor_id, capture_id) ON DELETE CASCADE
+) WITHOUT ROWID;
+
 CREATE INDEX IF NOT EXISTS idx_items_channel_created ON items(channel_id, thread_id, deleted_at, id DESC);
 CREATE INDEX IF NOT EXISTS idx_items_thread ON items(thread_id, id) WHERE thread_id IS NOT NULL AND deleted_at IS NULL;
 -- Keep ID first so broad date filters can stop at LIMIT without sorting.

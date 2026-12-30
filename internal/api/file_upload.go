@@ -209,7 +209,7 @@ func (s *Server) retryFileCapture(ctx context.Context, in *db.CreateItemInput, f
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	orphans, cleanupErr := s.db.ConsumeReplayedUploads(cleanup, managed)
+	orphans, cleanupErr := s.db.ConsumeReplayedUploads(cleanup, *in, managed)
 	if cleanupErr != nil {
 		return nil, cleanupErr
 	}

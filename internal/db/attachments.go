@@ -56,9 +56,12 @@ func (a CreateAttachmentInput) markUploadAttached(ctx context.Context, tx *sql.T
 
 // A matching capture retry consumes its fresh uploads without inserting any attachments.
 // The caller holds the storage removal lock through deletion of the returned orphans.
-func (d *DB) ConsumeReplayedUploads(ctx context.Context, ids []string) ([]string, error) {
+func (d *DB) ConsumeReplayedUploads(ctx context.Context, in CreateItemInput, ids []string) ([]string, error) {
 	var orphans []string
 	err := d.withWriteLock(ctx, func(tx *sql.Tx) error {
+		if err := in.rememberUploadRequest(ctx, tx); err != nil {
+			return err
+		}
 		filter, args, err := itemIDFilter(ids)
 		if err != nil {
 			return err

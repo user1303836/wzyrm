@@ -1085,7 +1085,27 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if in.CaptureID != "" && len(req.UploadIDs) > 0 && len(req.LocalPaths) == 0 && len(req.LinkedPaths) == 0 {
+			raw, err := json.Marshal([]any{channelID, req})
+			if err != nil {
+				mapDBError(w, db.ErrInvalidInput)
+				return
+			}
+			digest := sha256.Sum256(raw)
+			in.UploadRequestDigest = digest[:]
+		}
 		uploads, err := s.db.CompletedUploads(r.Context(), req.UploadIDs)
+		if errors.Is(err, db.ErrInvalidInput) && in.UploadRequestDigest != nil {
+			previous, retryErr := s.db.RetryConsumedUploads(r.Context(), in)
+			if retryErr != nil {
+				mapDBError(w, retryErr)
+				return
+			}
+			if previous != nil {
+				writeJSON(w, http.StatusOK, previous)
+				return
+			}
+		}
 		if err != nil {
 			mapDBError(w, err)
 			return
