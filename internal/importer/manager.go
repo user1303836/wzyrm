@@ -792,21 +792,17 @@ func (m *Manager) Startup(ctx context.Context) error {
 	if _, err := m.db.MarkInterruptedImportBatchesPaused(ctx); err != nil {
 		return err
 	}
-	keepBatches := make(map[string]bool)
-	keepArchives := make(map[string]bool)
-	if batches, err := m.db.ListImportBatches(ctx, 500); err == nil {
-		for _, b := range batches {
-			switch b.Status {
-			case "draft", "staging", "running", "paused":
-				keepBatches[b.ID] = true
-				var src BatchSourceSummary
-				if json.Unmarshal([]byte(b.SourceSummaryJSON), &src) == nil && src.ArchiveID != "" {
-					keepArchives[src.ArchiveID] = true
-				}
+	if refs, err := m.db.ImportTempRefs(ctx, nil); err == nil {
+		keepBatches := make(map[string]bool, len(refs))
+		keepArchives := make(map[string]bool)
+		for batchID, archiveID := range refs {
+			keepBatches[batchID] = true
+			if archiveID != "" {
+				keepArchives[archiveID] = true
 			}
 		}
+		_ = CleanupStaleImportTemp(m.dataDir, 7*24*time.Hour, keepBatches, keepArchives)
 	}
-	_ = CleanupStaleImportTemp(m.dataDir, 7*24*time.Hour, keepBatches, keepArchives)
 	m.Sessions.StartSweeper(m.rootCtx)
 	m.wg.Add(1)
 	go func() {
@@ -1278,41 +1274,21 @@ func (m *Manager) archiveReferencedByOtherBatch(ctx context.Context, aid, exclud
 		return false
 	}
 	m.mu.Lock()
-	activeIDs := make(map[string]bool)
-	for id := range m.runs {
-		if id != excludeBatchID {
-			activeIDs[id] = true
-		}
-	}
+	activeIDs := slices.Collect(maps.Keys(m.runs))
 	for id, cnt := range m.previewing {
-		if cnt > 0 && id != excludeBatchID {
-			activeIDs[id] = true
+		if cnt > 0 {
+			activeIDs = append(activeIDs, id)
 		}
 	}
-	for id := range m.rollingBack {
-		if id != excludeBatchID {
-			activeIDs[id] = true
-		}
-	}
+	activeIDs = slices.AppendSeq(activeIDs, maps.Keys(m.rollingBack))
 	m.mu.Unlock()
 
-	batches, err := m.db.ListImportBatches(ctx, 1000)
+	refs, err := m.db.ImportTempRefs(ctx, activeIDs)
 	if err != nil {
 		return true
 	}
-	for _, b := range batches {
-		if b.ID == excludeBatchID {
-			continue
-		}
-		src := decodeBatchSourceSummary(b.SourceSummaryJSON)
-		if src.ArchiveID != aid {
-			continue
-		}
-		if activeIDs[b.ID] {
-			return true
-		}
-		switch b.Status {
-		case "draft", "staging", "running", "paused":
+	for batchID, archiveID := range refs {
+		if batchID != excludeBatchID && archiveID == aid {
 			return true
 		}
 	}

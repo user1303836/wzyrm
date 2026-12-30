@@ -386,6 +386,33 @@ func (d *DB) ListImportBatches(ctx context.Context, limit int) ([]ImportBatch, e
 	return out, rows.Err()
 }
 
+// ImportTempRefs maps every resumable or in-flight batch to its archive ID
+// (empty for live imports). Cleanup must never use paginated history.
+func (d *DB) ImportTempRefs(ctx context.Context, activeIDs []string) (map[string]string, error) {
+	active, err := json.Marshal(activeIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT id, COALESCE(json_extract(source_summary_json, '$.archive_id'), '')
+		FROM import_batches
+		WHERE status IN ('draft', 'staging', 'running', 'paused', 'failed')
+		   OR id IN (SELECT value FROM json_each(?))`, string(active))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	refs := make(map[string]string)
+	for rows.Next() {
+		var batchID, archiveID string
+		if err := rows.Scan(&batchID, &archiveID); err != nil {
+			return nil, err
+		}
+		refs[batchID] = archiveID
+	}
+	return refs, rows.Err()
+}
+
 func (d *DB) UpdateImportBatch(ctx context.Context, id string, in UpdateImportBatchInput) (*ImportBatch, error) {
 	var sets []string
 	var args []any

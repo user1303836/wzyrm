@@ -121,6 +121,76 @@ func TestStagingDBPermissionsAndStaleTempGC(t *testing.T) {
 	}
 }
 
+func TestResumableArchiveRetention(t *testing.T) {
+	for _, status := range []string{"failed", "paused"} {
+		t.Run(status, func(t *testing.T) {
+			ctx := t.Context()
+			tmp := t.TempDir()
+			database, err := db.Open(filepath.Join(tmp, "hub.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer database.Close()
+			mgr := NewManager(ManagerConfig{DataDir: tmp, DB: database})
+			defer mgr.Shutdown(context.Background())
+			arc, err := mgr.Archives.InitChunked("archive.json", 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.Archives.AppendChunk(arc.ID, 0, strings.NewReader("{}"), 2); err != nil {
+				t.Fatal(err)
+			}
+			src, _ := json.Marshal(BatchSourceSummary{ArchiveID: arc.ID})
+			b, err := database.CreateImportBatch(ctx, db.CreateImportBatchInput{
+				Provider: "discord", Mode: ModeArchiveJSON, Status: status, SourceSummaryJSON: string(src),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status == "paused" {
+				for range 501 {
+					if _, err := database.CreateImportBatch(ctx, db.CreateImportBatchInput{
+						Provider: "discord", Mode: ModeAPIBot, Status: "completed",
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			st, err := OpenStagingDB(tmp, b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Close(); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-10 * 24 * time.Hour)
+			for _, path := range []string{st.Path(), filepath.Dir(arc.MediaDir)} {
+				if err := os.Chtimes(path, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := mgr.Startup(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !StagingDBExists(tmp, b.ID) {
+				t.Error("startup removed resumable staging data")
+			}
+			if _, err := os.Stat(arc.ArchivePath); err != nil {
+				t.Errorf("startup removed resumable archive: %v", err)
+			}
+			if err := mgr.DeleteArchive(ctx, arc.ID); !errors.Is(err, ErrBatchRunning) {
+				t.Fatalf("expected referenced archive to be protected, got %v", err)
+			}
+			if _, err := mgr.CancelBatch(ctx, b.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := mgr.Archives.Get(arc.ID); ok {
+				t.Fatal("cancel left an unreferenced archive")
+			}
+		})
+	}
+}
+
 func TestArchiveStoreDiskFreeGuard(t *testing.T) {
 	tmp := t.TempDir()
 	as := NewArchiveStore(tmp)
