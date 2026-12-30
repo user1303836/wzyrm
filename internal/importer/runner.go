@@ -605,36 +605,9 @@ func (rs *runState) streamRemainingPages(ctx context.Context) error {
 		}
 		rs.stats.ScannedMessages += page.ScannedCount
 
-		if page.RateLimitRetryAfterMS > 0 {
-			if page.NextCursor != "" {
-				rs.cp.StreamCursor = page.NextCursor
-			}
-			if page.SnapshotMaxID != "" {
-				rs.cp.SnapshotMaxID = page.SnapshotMaxID
-			}
-			if sleepErr := rs.waitRateLimit(ctx, time.Duration(page.RateLimitRetryAfterMS)*time.Millisecond, "Discord rate limit"); sleepErr != nil {
-				return sleepErr
-			}
-			continue
-		}
-		if page.IndexingRetryAfterMS > 0 {
-			if page.NextCursor != "" {
-				rs.cp.StreamCursor = page.NextCursor
-			}
-			if page.SnapshotMaxID != "" {
-				rs.cp.SnapshotMaxID = page.SnapshotMaxID
-			}
-			if sleepErr := rs.waitRateLimit(ctx, time.Duration(page.IndexingRetryAfterMS)*time.Millisecond, "Discord search index warming up"); sleepErr != nil {
-				return sleepErr
-			}
-			continue
-		}
-
 		if page.SnapshotMaxID != "" {
 			rs.cp.SnapshotMaxID = page.SnapshotMaxID
 		}
-		nextCursor := page.NextCursor
-		streamDone := !page.HasMore || (nextCursor != "" && nextCursor == rs.cp.StreamCursor && len(page.Items) == 0)
 
 		if len(page.Items) > 0 {
 			rs.setPhase("committing")
@@ -666,17 +639,28 @@ func (rs *runState) streamRemainingPages(ctx context.Context) error {
 			if err := rs.flushReadyDeferredReplies(ctx); err != nil {
 				return err
 			}
-			// Only advance stream cursor/done after every micro-batch of this page has committed.
-			rs.cp.StreamCursor = nextCursor
-			rs.cp.StreamDone = streamDone
-			rs.persistCheckpoint(ctx)
-			rs.mgr.publishProgress(rs.batch, rs.run, rs.stats, rs.warnings, false)
-		} else {
-			rs.cp.StreamCursor = nextCursor
-			rs.cp.StreamDone = streamDone
-			rs.persistCheckpoint(ctx)
-			rs.mgr.publishProgress(rs.batch, rs.run, rs.stats, rs.warnings, false)
 		}
+
+		// A history scan may collect messages before a later channel asks us to wait.
+		// Advance to the retry cursor only after those messages have committed.
+		retryMS, reason := page.RateLimitRetryAfterMS, "Discord rate limit"
+		if retryMS <= 0 {
+			retryMS, reason = page.IndexingRetryAfterMS, "Discord search index warming up"
+		}
+		if retryMS > 0 {
+			if page.NextCursor != "" {
+				rs.cp.StreamCursor = page.NextCursor
+			}
+			rs.persistCheckpoint(ctx)
+			if err := rs.waitRateLimit(ctx, time.Duration(retryMS)*time.Millisecond, reason); err != nil {
+				return err
+			}
+			continue
+		}
+		rs.cp.StreamDone = !page.HasMore || (page.NextCursor != "" && page.NextCursor == rs.cp.StreamCursor && len(page.Items) == 0)
+		rs.cp.StreamCursor = page.NextCursor
+		rs.persistCheckpoint(ctx)
+		rs.mgr.publishProgress(rs.batch, rs.run, rs.stats, rs.warnings, false)
 	}
 	return nil
 }

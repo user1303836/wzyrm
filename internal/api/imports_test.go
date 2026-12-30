@@ -1142,6 +1142,51 @@ func TestImportArchivesAllFormatsAndPreviewMediaProxy(t *testing.T) {
 	}
 }
 
+func TestImportCommitsHistoryBeforeRateLimitRetry(t *testing.T) {
+	srv, database := newTestServer(t)
+	var secondHits atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/channels/3001/messages":
+			io.WriteString(w, `[{"id":"1350000000000000001","channel_id":"3001","content":"first"}]`)
+		case "/channels/3002/messages":
+			if secondHits.Add(1) == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				io.WriteString(w, `{"retry_after":0.1}`)
+				return
+			}
+			io.WriteString(w, `[{"id":"1350000000000000002","channel_id":"3002","content":"second"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mock.Close()
+	mgr := srv.Importer()
+	defer mgr.Shutdown(context.Background())
+	mgr.RegisterProvider(discord.NewProvider(discord.NewClient(discord.ClientConfig{
+		APIBaseURL: mock.URL, HTTPClient: mock.Client(), MaxRateLimitSingleWait: time.Millisecond,
+	})))
+	sess := mgr.Sessions.Create("discord", importer.ModeAPIBot, "test", importer.ProbeResult{})
+	batch, err := mgr.CreateBatch(t.Context(), importer.CreateBatchRequest{
+		Mode: importer.ModeAPIBot, SessionID: sess.SessionID,
+		Scope:   importer.BatchScope{ChannelIDs: []string{"3001", "3002"}},
+		Mapping: importer.BatchMapping{Strategy: "single", TargetChannelSlug: "general"},
+		Options: importer.DefaultBatchOptions(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.StartBatch(t.Context(), batch.ID, importer.StartBatchRequest{SkipPreview: true}); err != nil {
+		t.Fatal(err)
+	}
+	done := waitBatchTerminal(t, srv.Handler(), batch.ID)
+	ids, err := database.LookupImportedItemIDs(t.Context(), "discord", []string{"1350000000000000001", "1350000000000000002"})
+	if err != nil || len(ids) != 2 || done.Status != "completed" || done.Stats.ImportedItems != 2 || secondHits.Load() != 2 {
+		t.Fatalf("status=%s scanned=%d imported=%d ids=%v second channel requests=%d err=%v",
+			done.Status, done.Stats.ScannedMessages, done.Stats.ImportedItems, ids, secondHits.Load(), err)
+	}
+}
+
 func TestImportPauseSimulateRestartResumeZeroDuplicates(t *testing.T) {
 	srv, database := newTestServer(t)
 
