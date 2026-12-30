@@ -39,7 +39,7 @@ func TestChannelFolderPortableNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		path, err := staged.Publish(t.Context(), name)
+		path, err := staged.Publish(t.Context(), name, nil)
 		staged.Finish(err == nil)
 		if err != nil || path != filepath.Join(root.Name(), want) {
 			t.Errorf("publish %q: %q (%v), want %q", name, path, err, want)
@@ -67,7 +67,7 @@ func TestChannelFolderConcurrentPublishAndRollback(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			_, err = staged.Publish(t.Context(), "clip.wav")
+			_, err = staged.Publish(t.Context(), "clip.wav", nil)
 			staged.Finish(err == nil)
 			if err != nil {
 				t.Error(err)
@@ -85,7 +85,7 @@ func TestChannelFolderConcurrentPublishAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, err := f.Publish(t.Context(), "new.wav")
+	path, err := f.Publish(t.Context(), "new.wav", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestChannelFolderInterruptedStageAndScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Publish(t.Context(), "rollback.txt"); err != nil {
+	if _, err := f.Publish(t.Context(), "rollback.txt", nil); err != nil {
 		t.Fatal(err)
 	}
 	f.Finish(false)

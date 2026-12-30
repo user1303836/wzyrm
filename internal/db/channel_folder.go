@@ -111,7 +111,17 @@ func (a *CreateAttachmentInput) finishUpload(ctx context.Context, tx *sql.Tx, ch
 		}
 	}
 	if a.StagedFile != nil {
-		path, err := a.StagedFile.Publish(ctx, a.Filename)
+		// Missing originals still belong to their posts, including other channels and Trash.
+		path, err := a.StagedFile.Publish(ctx, a.Filename, func(path string, caseInsensitive bool) (bool, error) {
+			match := "linked_path=?"
+			if caseInsensitive {
+				match = "wzyrm_lower(linked_path)=wzyrm_lower(?)"
+			}
+			var reserved bool
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM attachments
+				WHERE storage_mode='linked' AND `+match+`)`, path).Scan(&reserved)
+			return reserved, err
+		})
 		if err != nil {
 			return err
 		}

@@ -182,7 +182,7 @@ func (f *StagedFolderFile) matches(name string) bool {
 
 // Publish runs only after the transaction checks the capture receipt and destination.
 // Link, unlike Rename, cannot replace a conflicting file or dangling symlink.
-func (f *StagedFolderFile) Publish(ctx context.Context, filename string) (string, error) {
+func (f *StagedFolderFile) Publish(ctx context.Context, filename string, reserved func(path string, caseInsensitive bool) (bool, error)) (string, error) {
 	name := SafeFilename(filename)
 	if strings.HasPrefix(name, ".") {
 		name = "_" + name
@@ -194,12 +194,24 @@ func (f *StagedFolderFile) Publish(ctx context.Context, filename string) (string
 	if err != nil || pathErr != nil || !os.SameFile(dir, atPath) || !f.matches(f.temp) {
 		return "", ErrFolderUnavailable
 	}
+	caseInsensitive := f.matches(strings.ToUpper(f.temp))
 	for n := 1; n <= 10000; n++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		if n > 1 {
 			name = fmt.Sprintf("%s (%d)%s", stem, n, ext)
+		}
+		path := filepath.Join(f.root.Name(), name)
+		if reserved != nil {
+			if _, err := f.root.Lstat(name); err == nil {
+				continue
+			}
+			if taken, err := reserved(path, caseInsensitive); err != nil {
+				return "", err
+			} else if taken {
+				continue
+			}
 		}
 		err := f.root.Link(f.temp, name)
 		if errors.Is(err, os.ErrExist) {
@@ -213,7 +225,7 @@ func (f *StagedFolderFile) Publish(ctx context.Context, filename string) (string
 			return "", ErrFolderUnavailable
 		}
 		f.published = name
-		return filepath.Join(f.root.Name(), name), nil
+		return path, nil
 	}
 	return "", ErrFolderUnavailable
 }

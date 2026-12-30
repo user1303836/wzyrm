@@ -311,6 +311,51 @@ func TestChannelFolderMultipartAndChunkedCollisions(t *testing.T) {
 	}
 }
 
+func TestChannelFolderUploadDoesNotRetargetMissingOriginal(t *testing.T) {
+	s, _ := newTestServer(t)
+	h := s.Handler()
+	dir := bindFolder(t, h, "general", t.TempDir())
+	first := uploadFileItem(t, h, "general", "take.txt", []byte("original"), "")
+	original := first.Attachments[0]
+	if err := os.Rename(original.LinkedPath, original.LinkedPath+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	folderRequest(t, h, "DELETE", generalFolder, nil, 200, nil)
+	bindFolder(t, h, "audio", dir)
+	next := uploadFileItem(t, h, "audio", "take.txt", []byte("second"), "")
+	if rec := doReq(h, "GET", original.ContentURL, nil, nil); rec.Code != 503 {
+		t.Fatalf("missing original now serves %d %q", rec.Code, rec.Body)
+	}
+	assertLinked(t, h, next.Attachments[0], dir, "take (2).txt", "second")
+	if err := os.Rename(original.LinkedPath+".bak", original.LinkedPath); err != nil {
+		t.Fatal(err)
+	}
+	assertLinked(t, h, original, dir, "take.txt", "original")
+	assertLinked(t, h, next.Attachments[0], dir, "take (2).txt", "second")
+}
+
+func TestChannelFolderUploadRespectsMissingOriginalAliases(t *testing.T) {
+	s, _ := newTestServer(t)
+	h := s.Handler()
+	dir := bindFolder(t, h, "general", t.TempDir())
+	first := uploadFileItem(t, h, "general", "Café.txt", []byte("first"), "")
+	original := first.Attachments[0]
+	alias, want := "café.txt", "café.txt"
+	if _, err := os.Stat(filepath.Join(dir, "cafe\u0301.txt")); err == nil {
+		alias, want = "cafe\u0301.txt", "cafe\u0301 (2).txt"
+	} else if _, err := os.Stat(filepath.Join(dir, alias)); err == nil {
+		want = "café (2).txt"
+	}
+	if err := os.Rename(original.LinkedPath, original.LinkedPath+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	next := uploadFileItem(t, h, "general", alias, []byte("second"), "")
+	if rec := doReq(h, "GET", original.ContentURL, nil, nil); rec.Code != 503 {
+		t.Fatalf("missing original now serves %d %q", rec.Code, rec.Body)
+	}
+	assertLinked(t, h, next.Attachments[0], dir, want, "second")
+}
+
 func TestChannelFolderCaptureRetries(t *testing.T) {
 	for _, kind := range []string{"multipart", "chunked"} {
 		t.Run(kind, func(t *testing.T) {
