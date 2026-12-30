@@ -158,6 +158,24 @@ test('3-slot carousel tracks 1:1 with preloaded neighbor at stageWidth + 16px ga
   assert.ok(minX < -240, `Expected track to glide across stage toward -${stageBox.width + 16}, got minX=${minX}`);
 });
 
+test('a failed neighbor preview does not hide subsequent images in that carousel slot', async (t) => {
+  const { page, cdp, card } = await phone(t);
+  const failedId = gallery.attachments[2].id;
+  await page.route(url => url.pathname.includes(failedId), route => route.fulfill({ status: 503 }));
+  await openFrame(page, card, 1);
+  const next = page.locator(lightbox + ' [data-lightbox-neighbor="next"] img');
+  await page.waitForFunction(img => img.complete && !img.naturalWidth, await next.elementHandle());
+
+  await page.locator(lightbox).getByRole('button', { name: 'Preview frame-3.png' }).tap();
+  await expectFrame(page, 3);
+  await next.evaluate(img => img.decode());
+  assert.ok((await next.getAttribute('src')).includes(gallery.attachments[4].id));
+  await drag(cdp, 330, 420, -150);
+  assert.equal(await next.isVisible(), true, 'newly decoded neighbor should be visible during the drag');
+  await touch(cdp, 'touchEnd');
+  await expectFrame(page, 4);
+});
+
 test('rapid 3x back-to-back flicks and mid-bounce re-grab advance cleanly and never get stuck', async (t) => {
   const { page, cdp, card } = await phone(t);
   await openFrame(page, card, 1);

@@ -1020,17 +1020,20 @@
   </div>
 {/snippet}
 
+{#snippet neighborImage(slide: NonNullable<ReturnType<typeof neighborSlideInfo>>)}
+  {#key slide.url}
+    <img src={slide.url} crossorigin={slide.cors ? 'anonymous' : undefined} alt="" draggable="false"
+      onerror={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+  {/key}
+{/snippet}
+
 {#snippet neighborSlot(slide: NonNullable<ReturnType<typeof neighborSlideInfo>>, side: 'prev' | 'next')}
   <div class="carousel-neighbor {side}" data-lightbox-neighbor={side} data-backdrop={slide.backdrop} aria-hidden="true">
     {#if slide.kind === 'image' && slide.url}
-      <img src={slide.url} crossorigin={slide.cors ? 'anonymous' : undefined} alt="" draggable="false"
-        onerror={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+      {@render neighborImage(slide)}
     {:else if slide.kind === 'video'}
       <div class="video-poster">
-        {#if slide.url}
-          <img src={slide.url} alt="" draggable="false"
-            onerror={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
-        {/if}
+        {#if slide.url}{@render neighborImage(slide)}{/if}
         <span class="video-play"><Icon name="play" size={22} /></span>
       </div>
     {:else if slide.kind === 'offline'}
