@@ -311,6 +311,29 @@ func TestRecoveryKeyChecksumAndObjectBinding(t *testing.T) {
 	}
 }
 
+func TestRecoveryRequiresConfirmationForChannelFolder(t *testing.T) {
+	ctx := t.Context()
+	src, path, _ := backupFixture(t)
+	_, mf, err := src.Run(ctx)
+	check(t, err)
+	dst := backupHub(t)
+	folder := storage.ChannelFolder{Path: t.TempDir(), Identity: "studio"}
+	_, _, err = dst.db.UpdateChannel(ctx, "general", db.UpdateChannelInput{LocalFolder: &folder}, "owner")
+	check(t, err)
+	req := RestoreRequest{Source: Source{Path: path, RecoveryKey: activeKey(t, src)}, LibraryID: mf.LibraryID, Snapshot: mf.LatestSnapshot}
+	if _, err := dst.Recover(ctx, req); !errors.Is(err, db.ErrConfirmRestore) {
+		t.Fatalf("restore without confirming replacement of a channel folder: %v", err)
+	}
+	_, got, err := dst.db.ChannelFolder(ctx, "general")
+	check(t, err)
+	if got != folder {
+		t.Fatalf("lost folder binding: %+v", got)
+	}
+	req.ConfirmReplace = true
+	_, err = dst.Recover(ctx, req)
+	check(t, err)
+}
+
 func TestPopulatedLibrarySurvivesFailedRecovery(t *testing.T) {
 	ctx := t.Context()
 	src, path, hash := backupFixture(t)

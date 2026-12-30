@@ -264,7 +264,8 @@ func (d *DB) RecoveryTarget(ctx context.Context) (RecoveryTarget, error) {
 		(SELECT value FROM meta WHERE key='seq'),
 		(SELECT COUNT(*) FROM items),
 		EXISTS(SELECT 1 FROM saved_views) OR EXISTS(SELECT 1 FROM categories) OR EXISTS(SELECT 1 FROM threads)
-			OR EXISTS(SELECT 1 FROM routing_rules) OR EXISTS(SELECT 1 FROM tags) OR (SELECT COUNT(*) FROM channels) != 7
+			OR EXISTS(SELECT 1 FROM routing_rules) OR EXISTS(SELECT 1 FROM tags)
+			OR EXISTS(SELECT 1 FROM channel_local_folders) OR (SELECT COUNT(*) FROM channels) != 7
 			OR EXISTS(SELECT 1 FROM channels WHERE name != slug OR slug NOT IN ('_', 'general','audio','dev-inspo','inspo','notes','misc'))`).Scan(&t.LibraryID, &t.Seq, &t.Items, &t.Populated)
 	t.Populated = t.Populated || t.Items > 0
 	return t, err
