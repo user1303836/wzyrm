@@ -267,6 +267,32 @@ func TestApplePodcastRSSMatch(t *testing.T) {
 	assertFiles(t, p, "Same title.mp3", "Same title artwork.jpg")
 }
 
+func TestApplePodcastPrefersEpisodeIdentityToTitle(t *testing.T) {
+	const sameTitle = `<item><title>Daily</title><enclosure url="https://example.org/other.mp3"/></item>`
+	for _, tc := range []struct{ name, items, want string }{
+		{"unique title fallback", sameTitle, "other.mp3"},
+		{"later exact GUID", sameTitle + `<item><guid>requested</guid><title>Daily</title><enclosure url="https://example.org/right.mp3"/></item>`, "right.mp3"},
+		{"ambiguous title", sameTitle + `<item><title>Daily</title><enclosure url="https://example.org/second.mp3"/></item>`, "lookup.mp3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := fixtureWorker(t, func(rw http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/lookup":
+					fmt.Fprint(rw, `{"results":[{"trackId":55,"feedUrl":"https://example.org/show.xml"},{"trackId":333,"episodeGuid":"requested","trackName":"Daily","episodeUrl":"https://example.org/lookup.mp3"}]}`)
+				case "/show.xml":
+					serveBytes(rw, "application/rss+xml", "<rss><channel>"+tc.items+"</channel></rss>")
+				default:
+					t.Error(r.URL)
+				}
+			})
+			post, err := w.applePodcasts(t.Context(), MediaLink{User: "55", ItemID: "333"}, 0)
+			if err != nil || len(post.Files) != 1 || post.Files[0].URL != "https://example.org/"+tc.want {
+				t.Fatalf("wanted %s, got %+v (%v)", tc.want, post.Files, err)
+			}
+		})
+	}
+}
+
 func TestFragmentDownloadBudget(t *testing.T) {
 	if os.Getenv("WZYRM_TEST_FRAGMENTS") == "1" {
 		dir := os.Args[len(os.Args)-1]

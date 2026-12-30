@@ -60,19 +60,27 @@ func (w *Worker) applePodcasts(ctx context.Context, l MediaLink, _ int64) (sourc
 		var feed podcastFeed
 		if feedErr := w.fetch(ctx, feedURL, nil, func(r io.Reader) error { return xml.NewDecoder(r).Decode(&feed) }); feedErr == nil {
 			episode.CollectionName = first(episode.CollectionName, feed.Channel.Title)
-			for _, item := range feed.Channel.Items {
-				if episode.EpisodeGUID != "" && item.GUID != "" {
-					if item.GUID != episode.EpisodeGUID {
-						continue
-					}
-				} else if item.Title == "" || !strings.EqualFold(singleLine(item.Title), singleLine(episode.TrackName)) {
-					continue
+			match, titleMatches := -1, 0
+			title := singleLine(episode.TrackName)
+			for i, item := range feed.Channel.Items {
+				if episode.EpisodeGUID != "" && item.GUID == episode.EpisodeGUID {
+					match = i
+					break
 				}
+				if title != "" && strings.EqualFold(singleLine(item.Title), title) {
+					titleMatches++
+					match = -1
+					if titleMatches == 1 && (item.GUID == "" || episode.EpisodeGUID == "") {
+						match = i
+					}
+				}
+			}
+			if match >= 0 {
+				item := feed.Channel.Items[match]
 				episode.EpisodeURL = first(item.Enclosure.URL, episode.EpisodeURL)
 				episode.ArtworkURL600 = first(item.Image.Href, episode.ArtworkURL600)
 				episode.TrackName = first(item.Title, episode.TrackName)
 				episode.Description = first(item.Description, episode.Description)
-				break
 			}
 		}
 	}
