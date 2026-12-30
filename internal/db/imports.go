@@ -1765,6 +1765,17 @@ func (d *DB) LinkImportedThreadParents(ctx context.Context, batchID, provider st
 	return linked, err
 }
 
+// The caller holds the storage removal lock until the returned blobs are deleted.
+func (d *DB) CollectOrphanImportBlobs(ctx context.Context, candidates map[string]struct{}) ([]string, error) {
+	var orphans []string
+	err := d.withWriteLock(ctx, func(tx *sql.Tx) error {
+		var err error
+		orphans, err = collectOrphanBlobsTx(ctx, tx, candidates)
+		return err
+	})
+	return orphans, err
+}
+
 func collectOrphanBlobsTx(ctx context.Context, tx *sql.Tx, candidateHashSet map[string]struct{}) ([]string, error) {
 	if len(candidateHashSet) == 0 {
 		return []string{}, nil

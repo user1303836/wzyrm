@@ -3,8 +3,10 @@ package importer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime/multipart"
 	"os"
 	"path/filepath"
@@ -331,6 +333,79 @@ func (s stubNoCallProvider) ResolveAttachment(context.Context, Credentials, Norm
 }
 func (s stubNoCallProvider) RefreshCDNURLs(context.Context, Credentials, []string) (map[string]string, error) {
 	return nil, nil
+}
+
+type localImportProvider struct {
+	stubNoCallProvider
+	dir string
+}
+
+func (p localImportProvider) ResolveAttachment(_ context.Context, _ Credentials, _ NormalizedMessage, att NormalizedAttachment) (DownloadSource, error) {
+	return DownloadSource{Kind: "local", RootDir: p.dir, LocalRelPath: att.Filename}, nil
+}
+
+func TestFailedChunkDiscardsOnlyUnreferencedBlobs(t *testing.T) {
+	ctx := t.Context()
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Normalize()
+	database, err := db.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	store, err := storage.NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(ManagerConfig{DataDir: cfg.DataDir, DB: database, Store: store})
+	defer mgr.Shutdown(context.Background())
+	batch, err := database.CreateImportBatch(ctx, db.CreateImportBatchInput{Provider: "discord", Mode: ModeArchiveJSON})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := database.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, size, err := store.Store.Put(ctx, strings.NewReader("shared"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := database.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Attachments: []db.CreateAttachmentInput{{
+			Kind: "file", Filename: "existing", StorageMode: "managed", StorageBackend: "local", BlobHash: shared, SizeBytes: size,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	msg := NormalizedMessage{ID: "message", ChannelID: "source"}
+	for _, name := range []string{"shared", "orphan"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		msg.Attachments = append(msg.Attachments, NormalizedAttachment{Filename: name})
+	}
+	rs := runState{
+		mgr: mgr, batch: batch, provider: localImportProvider{dir: dir},
+		opts: DefaultBatchOptions(), mapping: BatchMapping{Strategy: "single", TargetChannelID: "deleted"},
+	}
+	if err := rs.commitSingleChunk(ctx, []NormalizedMessage{msg}); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("expected missing target, got %v", err)
+	}
+	if _, err := store.Store.Stat(ctx, shared); err != nil {
+		t.Fatalf("lost pre-existing blob: %v", err)
+	}
+	orphan := fmt.Sprintf("%x", sha256.Sum256([]byte("orphan")))
+	if _, err := store.Store.Stat(ctx, orphan); !errors.Is(err, storage.ErrBlobNotFound) {
+		t.Errorf("failed chunk left unreferenced blob: %v", err)
+	}
+	if rs.stats.ImportedAtts != 0 || rs.stats.ImportedBytes != 0 {
+		t.Errorf("failed chunk counted %d attachments and %d bytes", rs.stats.ImportedAtts, rs.stats.ImportedBytes)
+	}
 }
 
 func TestStagingHandleCloseIdleSweepAndRollingBackGuard(t *testing.T) {

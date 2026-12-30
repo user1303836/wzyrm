@@ -832,8 +832,14 @@ func (rs *runState) commitSingleChunk(ctx context.Context, chunk []NormalizedMes
 	// Hold BlobStore ingest lock strictly across fast local Put + DB commit so concurrent
 	// GC cannot delete a freshly stored dedup blob before CommitImportChunk references it.
 	unlockIngest := rs.mgr.store.BeginIngest()
-	defer unlockIngest()
-
+	committed := false
+	var attResults [][]db.ImportAttachmentInput
+	defer func() {
+		unlockIngest()
+		if !committed {
+			rs.mgr.cleanupUncommittedAttachments(ctx, attResults)
+		}
+	}()
 	attResults, err := rs.storeSpooledAttachments(ctx, len(activeChunk), spooled)
 	if err != nil {
 		return err
@@ -908,6 +914,12 @@ func (rs *runState) commitSingleChunk(ctx context.Context, chunk []NormalizedMes
 		// a redundant second write tx per micro-batch.
 		projectedStats := rs.stats
 		projectedStats.ImportedItems += len(inputs)
+		for _, group := range attResults {
+			projectedStats.ImportedAtts += len(group)
+			for _, att := range group {
+				projectedStats.ImportedBytes += att.SizeBytes
+			}
+		}
 		rs.syncBoundedCheckpointReplies()
 		cpRaw, _ := json.Marshal(rs.cp)
 		statsRaw, _ := json.Marshal(projectedStats)
@@ -915,6 +927,9 @@ func (rs *runState) commitSingleChunk(ctx context.Context, chunk []NormalizedMes
 
 		commitRes, err = rs.mgr.db.CommitImportChunk(ctx, rs.batch.ID, rs.batch.Provider, inputs, string(cpRaw), string(statsRaw), string(warnRaw))
 		if err == nil {
+			committed = true
+			rs.stats.ImportedAtts = projectedStats.ImportedAtts
+			rs.stats.ImportedBytes = projectedStats.ImportedBytes
 			break
 		}
 		if attempt == 0 && errors.Is(err, db.ErrNotFound) {
@@ -1367,7 +1382,7 @@ func (rs *runState) storeSpooledAttachments(ctx context.Context, chunkLen int, s
 	for i := range spooled {
 		sp := &spooled[i]
 		if err := rs.checkDiskSpace(sp.size); err != nil {
-			return nil, err
+			return out, err
 		}
 
 		var blobHash string
@@ -1447,8 +1462,6 @@ func (rs *runState) storeSpooledAttachments(ctx context.Context, chunkLen int, s
 			ExtractedText:  strings.TrimSpace(sp.att.Description),
 			Metadata:       meta,
 		})
-		rs.stats.ImportedAtts++
-		rs.stats.ImportedBytes += writtenSize
 	}
 	return out, nil
 }

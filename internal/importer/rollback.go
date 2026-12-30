@@ -74,6 +74,30 @@ func (m *Manager) RollbackBatch(ctx context.Context, batchID, actorID string) (*
 	return view, nil
 }
 
+func (m *Manager) cleanupUncommittedAttachments(ctx context.Context, attachments [][]db.ImportAttachmentInput) {
+	candidates := make(map[string]struct{})
+	for _, group := range attachments {
+		for _, att := range group {
+			if att.StorageMode != "linked" && att.BlobHash != "" {
+				candidates[att.BlobHash] = struct{}{}
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	defer m.store.BeginRemoval()()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	orphans, err := m.db.CollectOrphanImportBlobs(ctx, candidates)
+	if err != nil {
+		return
+	}
+	for _, hash := range orphans {
+		_ = m.store.Store.Delete(ctx, hash)
+	}
+}
+
 func (m *Manager) cleanupRollbackMedia(ctx context.Context, res *db.ImportRollbackResult) {
 	if res == nil {
 		return
