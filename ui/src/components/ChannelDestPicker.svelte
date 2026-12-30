@@ -20,9 +20,10 @@
   let trigger: HTMLButtonElement;
   let open = $state(false);
   let query = $state('');
-  let index = $state(0);
+  let activeId = $state<string>();
   let pickerStyle = $state<{ bottom: number; right: number; maxHeight: number }>();
   const matches = $derived(filterChannels(channels, query));
+  const index = $derived(matches.findIndex(ch => ch.id === activeId));
   const label = $derived(channel ? channelLabel(channel) : 'Choose channel');
 
   function updateBounds() {
@@ -70,7 +71,7 @@
   });
 
   async function highlight(next: number) {
-    index = matches.length ? (next + matches.length) % matches.length : 0;
+    activeId = matches.length ? matches[(next + matches.length) % matches.length].id : undefined;
     await tick();
     root?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   }
@@ -97,7 +98,7 @@
     e.preventDefault();
     if (e.key === 'Enter') {
       if (!e.repeat && matches[index]) choose(matches[index]);
-    } else void highlight(index + (e.key === 'ArrowDown' ? 1 : -1));
+    } else void highlight(e.key === 'ArrowDown' ? index + 1 : Math.max(index, 0) - 1);
   }
 </script>
 
@@ -118,12 +119,15 @@
         <input use:autofocus aria-label="Find a channel" placeholder="Find a channel..." role="combobox"
           aria-autocomplete="list" aria-expanded="true" aria-controls={listId}
           aria-activedescendant={matches[index] ? `${listId}-${index}` : undefined}
-          bind:value={query} oninput={() => highlight(0)} onkeydown={keydown} />
+          value={query} oninput={e => { query = e.currentTarget.value; void highlight(0); }} onkeydown={keydown} />
       </div>
+      {#if activeId && index < 0 && matches.length}
+        <p role="status">Channel unavailable. Choose another channel.</p>
+      {/if}
       <div id={listId} class="options" role="listbox" aria-label="Channels">
         {#each matches as ch, i (ch.id)}
           <button type="button" id={`${listId}-${i}`} role="option" aria-selected={i === index}
-            tabindex="-1" onpointermove={() => index = i} onclick={() => choose(ch)}>
+            tabindex="-1" onpointermove={() => activeId = ch.id} onclick={() => choose(ch)}>
             <ChannelSymbol channel={ch} size={15} />
             <span class="truncate">{channelLabel(ch, false)}</span>
             {#if ch.id === channel?.id}<Icon name="check" size={14} class="ml-auto" />{/if}

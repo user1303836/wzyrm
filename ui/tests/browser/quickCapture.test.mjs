@@ -203,6 +203,35 @@ test('holding Ctrl+J or Cmd+J auto-repeat opens or closes channel picker once an
   assert.equal(generalItems.length, 0, 'nothing should have been posted to #general');
 });
 
+for (const removed of ['earlier', 'highlighted']) {
+  test('composer keeps its keyboard destination when a remote client deletes the ' + removed + ' row', async t => {
+    const hub = await freshHub(t);
+    const context = await createContext(t, hub.baseURL);
+    const a = await createChannel(hub.baseURL, 'take-a');
+    const b = await createChannel(hub.baseURL, 'take-b');
+    await createChannel(hub.baseURL, 'take-c');
+    const page = await openWorkspace(t, context);
+    await page.locator('main textarea').fill('Session notes');
+    await page.getByRole('button', { name: 'Destination #general' }).click();
+    const search = page.getByRole('combobox', { name: 'Find a channel' });
+    const selected = page.getByRole('option', { selected: true });
+    await search.fill('take-');
+    await search.press('ArrowDown');
+    assert.equal(await selected.innerText(), b.name);
+    const deleted = removed === 'earlier' ? a : b;
+    await deleteChannel(hub.baseURL, deleted.id);
+    await page.getByRole('option', { name: deleted.name }).waitFor({ state: 'detached' });
+    await search.press('Enter');
+    if (deleted === b) {
+      assert.ok(await search.isVisible(), 'Enter picked the next channel without a choice');
+      assert.equal(await selected.count(), 0);
+      await search.press('ArrowDown');
+      await search.press('Enter');
+    }
+    assert.equal(await page.locator('main [aria-label^="Destination "]').innerText(), '#' + (deleted === b ? a : b).name);
+  });
+}
+
 test('live channel deletion or rename preserves highlighted channel ID and blocks silent commit when highlighted disappears (#45)', async (t) => {
   const hub = await freshHub(t);
   const surveyA = await createChannel(hub.baseURL, 'Survey A');
