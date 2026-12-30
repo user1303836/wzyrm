@@ -467,3 +467,31 @@ test('merge review fits source names and counts on phones and refreshes live tot
   assert.ok(gated);
   await modal.getByText('1 reply', { exact: true }).waitFor();
 });
+
+test('a purged upload receipt follows channel merges without matching an unrelated channel', async () => {
+  const src = await createChan('Memo Source');
+  const other = await createChan('Memo Notes');
+  const bytes = Buffer.from('private memo');
+  const created = await api.post('/api/v1/uploads', { data: { filename: 'memo.txt', total_size: bytes.length } });
+  assert.equal(created.status(), 201);
+  const { id } = await created.json();
+  const path = '/api/v1/uploads/' + id;
+  assert.ok((await api.patch(path, { data: bytes, headers: { 'X-Upload-Offset': '0' } })).ok());
+  assert.ok((await api.post(path + '/complete')).ok());
+  const data = { body: 'memo', upload_ids: [id], capture_id: 'merge-memo' };
+  const item = await postItem(src.id, data);
+  const merged = await api.post('/api/v1/channels/merge', {
+    data: { source_channel_ids: [src.id, other.id], name: 'Memo Collection' }
+  });
+  assert.equal(merged.status(), 200);
+  const target = (await merged.json()).target_channel;
+  assert.ok((await api.delete('/api/v1/items/' + item.id)).ok());
+  assert.ok((await api.delete('/api/v1/trash/item/' + item.id)).ok());
+  const retry = channel => api.post('/api/v1/channels/' + channel + '/items', { data });
+  assert.equal((await retry('general')).status(), 409);
+  for (const channel of [src.id, target.id]) {
+    const res = await retry(channel);
+    assert.equal(res.status(), 410, await res.text());
+    assert.equal((await res.json()).code, 'capture_deleted');
+  }
+});

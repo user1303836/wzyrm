@@ -175,6 +175,22 @@ func (s *Server) finishBatch(b *uploadBatch) {
 	}
 }
 
+func (s *Server) retryConsumedUploads(ctx context.Context, in db.CreateItemInput, digest func(string) []byte) (*model.Item, error) {
+	ids, err := s.db.ChannelLineageIDs(ctx, in.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		in.UploadRequestDigest = digest(id)
+		var item *model.Item
+		item, err = s.db.RetryConsumedUploads(ctx, in)
+		if !errors.Is(err, db.ErrConflict) {
+			return item, err
+		}
+	}
+	return nil, err
+}
+
 func (s *Server) retryFileCapture(ctx context.Context, in *db.CreateItemInput, files []incomingFile) (*model.Item, error) {
 	if exists, err := s.db.HasCaptureReceipt(ctx, in.ActorID, in.CaptureID); err != nil || !exists {
 		return nil, err
