@@ -4895,7 +4895,8 @@
       const opened = lightboxEntry.att;
       const fresh = source?.attachments?.find((att) => att.id === opened.id);
       if (!fresh) lightboxEntry = null;
-      else if (source && (fresh.kind === 'video' || fresh.filename !== opened.filename)) {
+      else if (source && (fresh.kind === 'video' || fresh.filename !== opened.filename ||
+          (previewFiles && fresh.source_offline !== opened.source_offline))) {
         lightboxEntry = { ...lightboxEntry, att: fresh, item: source };
       }
     }
@@ -7826,6 +7827,7 @@
       {selectedAttachments}
       onToggle={toggleSelectAttachment}
       onNavigate={(next) => lightboxEntry = { ...next, peek: lightboxEntry?.peek }}
+      onRefresh={upsertLocalItem}
       initialShowText={lightboxEntry.match?.source === 'ocr'}
       highlightQuery={lightboxEntry.match}
       initialTimestampMs={lightboxEntry.match?.timestamp_ms}

@@ -1,7 +1,8 @@
 // Run with Playwright on NODE_PATH, CHROMIUM_PATH, and WZYRM_TEST_DAEMON pointing to a freshly built hub.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -36,6 +37,42 @@ async function openFresh(t, opts = {}) {
   await page.locator('main textarea').waitFor();
   return { page, hub };
 }
+
+test('retrying an offline linked PDF refreshes its status and keeps the document range limit', async t => {
+  const { page, hub } = await openFresh(t);
+  const path = await mkdtemp(join(tmpdir(), 'wzyrm-pdf-'));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  const bound = await page.request.put('/api/v1/channels/general/local-folder', { data: { path } });
+  assert.ok(bound.ok(), await bound.text());
+  const data = new FormData();
+  for (const name of ['first.pdf', 'second.pdf']) {
+    data.append('files', new Blob(['%PDF-1.4\n%%EOF'], { type: 'application/pdf' }), name);
+  }
+  const res = await fetch(hub.baseURL + '/api/v1/channels/general/items', { method: 'POST', body: data });
+  assert.equal(res.status, 201);
+  const post = await res.json();
+  const file = post.attachments.find(a => a.filename === 'second.pdf');
+  const original = join(path, file.filename);
+  await rename(original, original + '.away');
+  await page.reload();
+  await page.getByRole('button', { name: 'Preview first.pdf' }).click();
+  const dialog = page.locator('[data-wzyrm-part="lightbox"]');
+  const strip = dialog.getByRole('button', { name: 'Filmstrip' });
+  if (await strip.getAttribute('aria-pressed') === 'false') await strip.click();
+  await dialog.getByRole('button', { name: 'Preview second.pdf' }).click();
+  const retry = dialog.getByRole('button', { name: 'Try again' });
+  await retry.waitFor();
+  await rename(original + '.away', original);
+  const request = page.waitForRequest(r => r.url().includes(file.content_url));
+  await retry.click();
+  assert.equal((await request).headers().range, 'bytes=0-16777215');
+  const preview = name => dialog.locator(`object[aria-label="${name}.pdf"]`).waitFor();
+  await preview('second');
+  await dialog.getByRole('button', { name: 'Preview first.pdf' }).click();
+  await preview('first');
+  await dialog.getByRole('button', { name: 'Preview second.pdf' }).click();
+  await preview('second');
+});
 
 async function tabTo(page, targetLocator, maxSteps = 40) {
   const targetHandle = await targetLocator.elementHandle();

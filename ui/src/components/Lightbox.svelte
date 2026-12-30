@@ -12,7 +12,7 @@
   import type { Attachment, Item, MatchContext } from '../lib/types';
   import { highlightPassage } from '../lib/quickFind';
   import { formatBytes } from '../lib/format';
-  import { resolveAssetUrl, savePiece } from '../lib/api';
+  import { fetchItem, resolveAssetUrl, savePiece } from '../lib/api';
   import { withCorsParam } from '../lib/assetUrl';
   import { createClipSaver } from '../lib/capture';
   import type { SavedLink } from '../lib/saveFeedback';
@@ -44,7 +44,7 @@
   let {
     entry, items, selectedIds, selectedAttachments, channel, tauriMac, storageAvailable, storageVolumeLabel,
     initialShowText = false, highlightQuery, initialTimestampMs, shelfCombo,
-    onReconnectStorage, onClose, onNavigate, onToggle, onShelf, onJumpChannel, onDownload, onInspect, onSaved
+    onReconnectStorage, onRefresh, onClose, onNavigate, onToggle, onShelf, onJumpChannel, onDownload, onInspect, onSaved
   }: {
     entry: Entry & { piece?: MediaPiece; peek?: boolean; compareId?: string | null };
     items: Entry[];
@@ -59,6 +59,7 @@
     storageAvailable: boolean;
     storageVolumeLabel: string;
     onReconnectStorage: () => Promise<void> | void;
+    onRefresh: (item: Item) => void;
     onClose: () => void;
     onNavigate: (entry: Entry) => void;
     onShelf: (item: Item, file: Attachment, notify: (message: string) => void) => Promise<void>;
@@ -114,6 +115,7 @@
   let activeTrackEl: HTMLElement | null = null;
   let handoff = $state.raw<{ id: string; url: string; cors: boolean } | null>(null);
   let disposed = false;
+  let documentRetry = $state.raw<AbortController>();
   let viewer = $state<ReturnType<typeof LightboxCompare>>();
   let view = $state.raw<View>(null);
   let stripOpen = $state(true);
@@ -185,6 +187,7 @@
     window.addEventListener('copy', onCopy, true);
     return () => {
       disposed = true;
+      documentRetry?.abort();
       clearMotionTimers();
       clearTimeout(timer);
       clearTimeout(copyTimer);
@@ -278,6 +281,23 @@
   function handleVideoError() {
     video = undefined;
     primary.videoError(storageAvailable);
+  }
+
+  async function retryPreview() {
+    if (att.kind === 'video') return primary.reload();
+    const file = att;
+    const request = new AbortController();
+    documentRetry = request;
+    try {
+      const fresh = await fetchItem(entry.item.id, request.signal);
+      if (request.signal.aborted || file !== att) return;
+      onRefresh(fresh);
+      if (fresh.attachments?.find(a => a.id === file.id)?.source_offline) tell('File is still offline.');
+    } catch {
+      if (!request.signal.aborted && file === att) tell('Could not refresh the preview.');
+    } finally {
+      if (request === documentRetry) documentRetry = undefined;
+    }
   }
 
   $effect(() => {
@@ -389,6 +409,8 @@
   }
 
   function navigate(next: Entry, swap = false) {
+    documentRetry?.abort();
+    documentRetry = undefined;
     if (carouselState.phase !== 'idle') abortOrFinalizeCarousel(false);
     compare(swap ? entry : undefined);
     if (!swap) view = null;
@@ -1009,14 +1031,14 @@
   </button>
 {/snippet}
 
-{#snippet offline(media: PreviewMedia)}
+{#snippet offline()}
   <div class="offline" data-lightbox-nas-offline={!storageAvailable}>
     <Icon name="hard-drive" size={18} />
     {#if !storageAvailable}
       <p>This file is on {storageVolumeLabel || 'external storage'}, which is currently unavailable.</p>
       <button type="button" onclick={() => void onReconnectStorage()}>Reconnect</button>
     {:else}<p>This preview is unavailable.</p>{/if}
-    <button type="button" onclick={() => media.reload()}>Try again</button>
+    <button type="button" disabled={!!documentRetry} onclick={retryPreview}>Try again</button>
   </div>
 {/snippet}
 
@@ -1115,7 +1137,7 @@
       {/snippet}
     </LightboxCompare>
   {:else if primary.failed || att.source_offline}
-    {@render offline(primary)}
+    {@render offline()}
   {:else if isPDF(att)}
     <DocumentPreview attachment={att} type="pdf" large />
   {:else}
