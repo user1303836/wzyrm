@@ -28,7 +28,7 @@
   } from '../lib/quickFind';
   import { resolveAssetUrl, savePiece } from '../lib/api';
   import { copyTextWithFallback } from '../lib/assetActions';
-  import { quoteRange } from '../lib/quoteRange';
+  import { quoteRange, renderedText } from '../lib/quoteRange';
   import { readingPosition, saveReadingPosition } from '../lib/readingPosition';
   import { copyFeedback } from '../lib/copyFeedback';
   import type { Quote } from '../lib/pieces';
@@ -61,7 +61,7 @@
   let userToggledSavedText = $state(false);
   let matchStatus = $state<'idle' | 'verified' | 'missing' | 'ambiguous'>('idle');
   let quoteMissing = $state(false);
-  let selection = $state<{ text: string; offset: number; x: number; y: number } | null>(null);
+  let selection = $state<{ text: string; range: Range; x: number; y: number } | null>(null);
   let busy = $state(false);
   let refreshing = $state(false);
   let failedMediaUrls = $state<ReadonlySet<string>>(new Set());
@@ -85,11 +85,8 @@
     const bounds = range.getBoundingClientRect();
     const viewport = article.parentElement!.getBoundingClientRect();
     if (bounds.bottom < viewport.top || bounds.top > viewport.bottom) return;
-    const prefix = range.cloneRange();
-    prefix.selectNodeContents(article);
-    prefix.setEnd(range.startContainer, range.startOffset);
     selection = {
-      text, offset: prefix.toString().length,
+      text, range: range.cloneRange(),
       x: Math.max(135, Math.min(window.innerWidth - 135, bounds.left + bounds.width / 2)),
       y: bounds.top >= viewport.top + 46 ? bounds.top - 43 : Math.min(viewport.bottom - 38, bounds.bottom + 7)
     };
@@ -192,13 +189,14 @@
   });
 
   async function saveHighlight() {
-    if (!selection || !activeLink || busy) return;
+    if (!selection || !activeLink || !article || busy) return;
     busy = true;
     const id = activeLink.id;
     try {
       const item = await savePiece(channel, {
         derived_kind: 'article_quote', source_item_id: activeLink.item_id, source_url: activeLink.canonical_url || activeLink.url,
-        source_title: activeLink.title || activeLink.domain || activeLink.url, quote: selection.text, quote_offset: selection.offset
+        source_title: activeLink.title || activeLink.domain || activeLink.url, quote: selection.text,
+        quote_offset: renderedText(article).selectionOffset(selection.range)
       });
       const notice = onSaved(item);
       if (activeLink?.id === id) {
@@ -277,16 +275,16 @@
     class="fixed inset-0 z-50 bg-[var(--bg-overlay)] flex items-center justify-center p-2 sm:p-4 overscroll-none"
     role="dialog"
     aria-modal="true"
+    tabindex="-1"
+    use:focusPanel
+    use:escape={onClose}
     data-history-overlay
     aria-label={activeLink.title || activeLink.domain}
   >
-    <button type="button" aria-label="Close" onclick={onClose} use:overlayDrag class="fixed inset-0 cursor-default touch-none"></button>
+    <button type="button" tabindex="-1" aria-label="Close" onclick={onClose} use:overlayDrag class="fixed inset-0 cursor-default touch-none"></button>
 
     <div
       data-wzyrm-part="reader"
-      tabindex="-1"
-      use:focusPanel
-      use:escape={onClose}
       class="relative z-10 w-full max-w-[740px] max-h-[86vh] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col overflow-hidden overscroll-none animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >

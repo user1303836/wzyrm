@@ -165,7 +165,17 @@ export function renderedText(root: HTMLElement) {
     range.setEnd(last.node, Math.min(last.node.length, end - last.start));
     return range;
   }
-  return { text: chunks.join(''), range };
+  // A DOM Range's string omits the block separators used to reopen a quote.
+  function selectionOffset(selection: Range) {
+    for (const { node, start } of spans) {
+      if (!selection.intersectsNode(node)) continue;
+      const from = node === selection.startContainer ? selection.startOffset : 0;
+      const to = node === selection.endContainer ? selection.endOffset : node.length;
+      const first = node.data.slice(from, to).search(/\S/);
+      if (first >= 0) return start + from + first;
+    }
+  }
+  return { text: chunks.join(''), range, selectionOffset };
 }
 
 export function quoteRange(article: HTMLElement, quote: string, preferred?: number): Range | null {
