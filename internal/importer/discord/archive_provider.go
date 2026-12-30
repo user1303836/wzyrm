@@ -7,6 +7,7 @@ import (
 	"mime"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -338,6 +339,10 @@ func (p *ArchiveProvider) FetchPage(_ context.Context, creds importer.Credential
 
 	end := min(offset+limit, total)
 	pageItems := matched[offset:end]
+	// Staging normalizes refs and the runner refreshes URLs in place.
+	for i := range pageItems {
+		pageItems[i].Attachments = slices.Clone(pageItems[i].Attachments)
+	}
 	hasMore := end < total
 	nextCursor := ""
 	if hasMore {

@@ -784,6 +784,33 @@ func TestArchiveDCEWithLocalMediaAndPathTraversalRejection(t *testing.T) {
 	}
 }
 
+func TestArchivePageAttachmentRefreshIsBatchLocal(t *testing.T) {
+	export := filepath.Join(t.TempDir(), "export.json")
+	const original = "https://cdn.discordapp.com/attachments/55/123456/art.png?ex=1"
+	data := `[{"id":"1345678901234567891","channel_id":"55","content":"art",
+		"attachments":[{"id":"123456","filename":"art.png","url":"` + original + `"}]}]`
+	if err := os.WriteFile(export, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	provider := NewArchiveProvider(nil)
+	creds := importer.Credentials{Mode: importer.ModeArchiveJSON, ArchivePath: export}
+	fetch := func() *importer.NormalizedAttachment {
+		t.Helper()
+		page, err := provider.FetchPage(t.Context(), creds, importer.PageRequest{})
+		if err != nil || len(page.Items) != 1 || len(page.Items[0].Attachments) != 1 {
+			t.Fatalf("archive page = %+v, err = %v", page, err)
+		}
+		return &page.Items[0].Attachments[0]
+	}
+	first := fetch()
+	first.URL = "https://cdn.discordapp.com/attachments/55/123456/art.png?ex=ffffffff"
+	first.MediaStatus = importer.MediaStatusCDNLive
+	first.RefreshAttempted = true
+	if next := fetch(); next.URL != original || next.MediaStatus != importer.MediaStatusCDNExpired || next.RefreshAttempted {
+		t.Fatalf("second import inherited a previous batch's refresh: %+v", next)
+	}
+}
+
 func TestArchiveDiscrubZipMediaSymlinkAndZipBombRejection(t *testing.T) {
 	tmp := t.TempDir()
 	zipPath := filepath.Join(tmp, "discrub_export.zip")
