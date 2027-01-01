@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useMessageEdits } from '../lib/messageEdits.svelte';
   import { copyFeedback } from '../lib/copyFeedback';
   import { articleSource, copyableText } from '../lib/article';
   import { autofocus, focusPanel, gridNeighbor, overlayDrag } from '../lib/focus';
@@ -516,6 +517,14 @@
   function fileFor(hit: Hit) {
     return evidenceFor(hit).attachment;
   }
+  const edits = useMessageEdits();
+  const { drafts } = edits.editor;
+  function unsaved(id: string) {
+    const note = !floating && $drafts.get(edits.key(id));
+    return note && !note.deleted ? note.key : undefined;
+  }
+  const activeDraft = $derived(active && unsaved(active.item.id));
+
   const activeEvidence = $derived(active && evidenceFor(active));
   const target = $derived(activeEvidence?.attachment);
   const previewFiles = $derived(active ? matchingAttachments(active.item, term) : []);
@@ -1435,6 +1444,7 @@
                     <span class="result-text">
                       <span class="result-title">{#each parts as part, p}{#if p % 2}<mark class="qf-mark">{part}</mark>{:else}{part}{/if}{/each}</span>
                       <span class="details">
+                        {#if unsaved(item.id)}<span class="source">Unsaved edit</span>{/if}
                         {#if usage}<span class="source usage">{usage}</span>{/if}
                         {#if match}<span id={`qf-label-${i}`} class="source">{match.label}</span>{/if}
                         {#if item.channel_slug && match?.source !== 'body'}<span>#{item.channel_slug}</span>{/if}
@@ -1525,7 +1535,16 @@
     <div class="footer" data-tauri-drag-region>
       <span class="message" role="status">{notice || (busy ? 'Working…' : indexing ? 'Indexing older images…' : '')}</span>
       {#if !short && !notice && !busy && keys.length}
-        <button class="jump" onclick={() => perform(() => jump(active, currentChannel))}><kbd>Enter</kbd> Jump</button>
+        {#if activeDraft && !takeBusy}
+          <button onclick={() => {
+            if (!activeDraft || hasActiveTakeWork(libraryId)) return;
+            const key = activeDraft;
+            dismissQuickFind();
+            void tick().then(() => edits.resume(key));
+          }}><Icon name="pencil" size={13} /> Resume edit</button>
+        {:else}
+          <button class="jump" onclick={() => perform(() => jump(active, currentChannel))}><kbd>Enter</kbd> Jump</button>
+        {/if}
         {#if primaryCopy}
           <button onclick={(e) => primaryCopy && perform(primaryCopy.run, e)} title={primaryCopy.label}><kbd>{mod}C</kbd> {primaryCopy.label}</button>
         {/if}

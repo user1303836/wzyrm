@@ -24,7 +24,7 @@
     setBrowserAttachmentDragData
   } from '../lib/native';
   import { beginChannelMovePointerDrag, type DragPreviewPayload, type DragPreviewThumb } from '../lib/dragPreview';
-  import { savedRegionFile, pieceLabel, pieceRangeLabel, provenance, type MediaPiece, type Piece } from '../lib/pieces';
+  import { savedRegionFile, pieceLabel, pieceRangeLabel, provenance, quoteBody, type MediaPiece, type Piece } from '../lib/pieces';
   import { itemTitle } from '../lib/quickFind';
   import { recordFiles } from '../lib/usage';
   import { exclusiveVideo } from '../lib/mediaPlayback';
@@ -38,6 +38,9 @@
   import { collectionEntries, itemDragFiles, shelfFiles } from '../lib/shelf';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
+  import EditableMessage from './EditableMessage.svelte';
+  import { canEditMessage } from '../lib/editRecent';
+  import { useMessageEdits } from '../lib/messageEdits.svelte';
   import RichText from './RichText.svelte';
   import { markdownTags, parseMarkdown } from '../lib/markdown';
   import TagLabel from './TagLabel.svelte';
@@ -51,6 +54,7 @@
     item,
     device,
     grouped = false,
+    thread = false,
     restoreLoop,
     onProvenance,
     showChannelBadge = false,
@@ -96,6 +100,7 @@
     item: Item;
     device: DeviceIdentity;
     grouped?: boolean;
+    thread?: boolean;
     restoreLoop?: Extract<MediaPiece, { derived_kind: 'audio_loop' }> | null;
     onProvenance: (piece: Piece) => void;
     showChannelBadge?: boolean;
@@ -139,6 +144,9 @@
     onDragError?: (msg: string) => void;
   } = $props();
 
+  const edits = useMessageEdits();
+  const surface = $derived(thread ? 'thread' : 'stream');
+  const editing = $derived(edits.editing(item.id, surface));
   const source = $derived(provenance(item));
   const importMeta = $derived(getImportMeta(item));
   const references = $derived(item.refs?.filter(ref => ref.relation !== 'copy' && ref.target) ?? []);
@@ -251,10 +259,11 @@
   });
   const fileSource = $derived(item.attachments?.length && item.links?.length === 1 && item.links[0].url === caption?.trim()
     ? item.links[0] : null);
-  const blocks = $derived(caption && !fileSource && source?.derived_kind !== 'article_quote' ? parseMarkdown(caption) : []);
+  const originalQuote = $derived(source?.derived_kind === 'article_quote' && item.body === quoteBody(source) ? source : null);
+  const blocks = $derived(caption && !fileSource && !originalQuote ? parseMarkdown(caption) : []);
   const visibleTags = $derived.by(() => {
     const tags = item.tags ?? [];
-    if (addingTag || !tags.length || source?.derived_kind === 'article_quote') return tags;
+    if (addingTag || !tags.length || originalQuote) return tags;
     const inline = markdownTags(blocks);
     return tags.filter((tag) => !inline.has(tag.name.toLowerCase()));
   });
@@ -541,7 +550,7 @@
     if (!(e.target instanceof Element) || e.target.closest('button, a, input, [role="button"]')) return;
     if (e.target === e.currentTarget || e.target.closest('[data-capture-meta]')) handleMoveItemPointerDown(e);
   }}
-  data-keep-mounted={addingTag || showAll || expandedEmbedIds.size > 0 || draggingMove || undefined}
+  data-keep-mounted={editing || addingTag || showAll || expandedEmbedIds.size > 0 || draggingMove || undefined}
   onpointerenter={() => { showActionIcons = true; hovering = true; }}
   onpointerleave={() => (hovering = false)}
   onfocusin={(e) => {
@@ -550,18 +559,19 @@
   }}
   onclick={(e) => { if (isPostClick(e)) onFocusItem?.(item); }}
   oncontextmenu={(e) => {
+    if (e.target instanceof Element && e.target.closest('[data-message-editor]')) return;
     if (!item._queued) onItemContextMenu?.(e, item, openTagEditor);
   }}
   class={`group relative rounded-lg px-3 ${grouped ? 'py-1' : 'py-2'} transition-colors ${
     highlighted ? 'item-jump-highlight' : ''
   } ${
-    focused ? 'ring-1 ring-[var(--accent-border)] focus-visible:ring-0 bg-[var(--bg-hover)]/45' : ''
+    focused && !editing ? 'ring-1 ring-[var(--accent-border)] focus-visible:ring-0 bg-[var(--bg-hover)]/45' : ''
   } ${
     item._queued
       ? 'bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30'
       : item.pinned
         ? "hover:bg-[var(--bg-hover)]/50 before:content-[''] before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[2px] before:rounded-full before:bg-[var(--accent)]"
-        : 'hover:bg-[var(--bg-hover)]/45'
+        : editing ? '' : 'hover:bg-[var(--bg-hover)]/45'
   }`}
 >
   {#if !grouped}
@@ -628,7 +638,7 @@
     </div>
 
   {/if}
-  {#if !item._queued}
+  {#if !item._queued && !editing}
     <div class="card-actions" class:dragging={draggingMove}
       {@attach grouped && (hovering || actionsFocused) ? placeGroupedActions : undefined}
       onfocusin={() => (actionsFocused = true)}
@@ -644,6 +654,12 @@
         aria-label={copyPlan.label}>
         {#if showActionIcons}<Icon name="copy" size={14} />{/if}
       </button>
+      {#if canEditMessage(item)}
+        <button type="button" data-edit-message onclick={() => { onExpandEmbed?.(); edits.start(item.id, surface); }}
+          data-tip data-shortcut="E" aria-label="Edit message">
+          {#if showActionIcons}<Icon name="pencil" size={14} />{/if}
+        </button>
+      {/if}
       <button type="button" onclick={() => onTogglePin(item)} aria-pressed={item.pinned}
         data-tip aria-label={postActionLabels(item.attachments?.length ?? 0, item.pinned).pin}>
         {#if showActionIcons}<Icon name={item.pinned ? 'pin-filled' : 'pin'} size={14} />{/if}
@@ -708,21 +724,23 @@
   {/if}
 
   {#if savedRegion}<MediaToolsPrompt bind:this={regionPrompt} />{/if}
-  {#if source?.derived_kind === 'article_quote'}
-    <blockquote class="border-l-2 border-[var(--border-strong)] pl-3 text-[13.5px] whitespace-pre-wrap break-words">{source.quote}</blockquote>
-    {#if /^https?:\/\//i.test(source.source_url)}
-      <a class="block text-xs mt-1 pl-3 text-[var(--accent)] truncate hover:underline" href={source.source_url} target="_blank" rel="noopener noreferrer">{source.source_title || source.source_url}</a>
+  <EditableMessage {item} {surface}>
+    {#if originalQuote}
+      <blockquote class="border-l-2 border-[var(--border-strong)] pl-3 text-[13.5px] whitespace-pre-wrap break-words">{originalQuote.quote}</blockquote>
+      {#if /^https?:\/\//i.test(originalQuote.source_url)}
+        <a class="block text-xs mt-1 pl-3 text-[var(--accent)] truncate hover:underline" href={originalQuote.source_url} target="_blank" rel="noopener noreferrer">{originalQuote.source_title || originalQuote.source_url}</a>
+      {/if}
+    {:else if fileSource}
+      <a class="inline-flex max-w-full items-center gap-1.5 align-middle text-xs text-[var(--ink-secondary)] hover:text-[var(--accent)] hover:underline"
+        href={fileSource.url} title={fileSource.url} target="_blank" rel="noopener noreferrer">
+        <Icon name="link" size={13} />
+        <span class="truncate">{fileSource.domain || fileSource.url}</span>
+        <Icon name="external-link" size={11} />
+      </a>
+    {:else if caption}
+      <RichText body={blocks} itemId={item.id} {onClickTag} {onJumpChannel} />
     {/if}
-  {:else if fileSource}
-    <a class="inline-flex max-w-full items-center gap-1.5 align-middle text-xs text-[var(--ink-secondary)] hover:text-[var(--accent)] hover:underline"
-      href={fileSource.url} title={fileSource.url} target="_blank" rel="noopener noreferrer">
-      <Icon name="link" size={13} />
-      <span class="truncate">{fileSource.domain || fileSource.url}</span>
-      <Icon name="external-link" size={11} />
-    </a>
-  {:else if caption}
-    <RichText body={blocks} itemId={item.id} {onClickTag} {onJumpChannel} />
-  {/if}
+  </EditableMessage>
 
   {#if onOpenArena && arena.length}
     <div class="mt-1 space-y-2">
@@ -1599,7 +1617,7 @@
     transition: opacity 90ms;
   }
   [data-grouped] .card-actions { top: var(--group-actions-top, -26px); }
-  article:hover .card-actions, .card-actions:focus-within, .card-actions.dragging {
+  article:is(:hover, :focus-visible) .card-actions, .card-actions:focus-within, .card-actions.dragging {
     opacity: 1;
     pointer-events: auto;
   }

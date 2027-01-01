@@ -63,9 +63,13 @@ To skip the composer, drop files directly onto a sidebar channel. Or hold `Optio
 
 ### Format a note or save code
 
-Use `Shift+Enter` for a new line. Press `Enter` to save, even inside a code block. **Edit note** shows the original Markdown. Press `Cmd/Ctrl+Enter` or leave the note field to save your edits. If a save fails, reopen the note in the same window and choose **Retry save** before reloading or quitting.
+When writing a new post, use `Shift+Enter` for a new line. Press `Enter` to save, even inside a code block.
 
-If another device changes the note while you type, Inspector shows the latest version below your draft. Copy any text you want to keep, then choose **Use latest** to discard your draft or **Save my version** to replace the other edit.
+**Edit a saved message** with the pencil or **More → Edit message**. You can also press `E` on a focused post, or press the up arrow in an empty composer to edit the latest post in that channel or thread. Choose **Expand** (`Cmd/Ctrl+Shift+Enter`) for more space and **Preview** to check Markdown.
+
+While editing, `Enter` adds a new line. Only **Save** or `Cmd/Ctrl+Enter` sends the changes. Press `Esc` to leave an inline edit unfinished. Look for **Unsaved edit** on the post, in Quick Find or in the bottom status strip to resume. **Discard** has an **Undo** action.
+
+Drafts stay on this device. If a save fails, choose **Retry save**. If another device changes the post, compare the latest text with your draft and choose **Use latest** or **Save my version**. If the post is deleted, **Copy text** lets you keep your writing. Copy any edit marked **In memory only** before closing the app.
 
 ````text
 # Delay settings #mixing

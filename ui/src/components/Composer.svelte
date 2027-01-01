@@ -6,6 +6,7 @@
 
 <script lang="ts">
   import { consumeCaptureEnter, preventRepeatedEnter } from '../lib/hotkeys';
+  import { isEditRecentKey } from '../lib/editRecent';
   import { copyTextWithFallback } from '../lib/assetActions';
   import { stripFade } from '../lib/stripFade';
   import { preserveSuffix } from '../lib/filename';
@@ -40,6 +41,7 @@
     offline = false,
     onRestoreShelf,
     onOpenShelf,
+    onEditRecent,
     onSubmit
   }: {
     draft: Draft;
@@ -55,6 +57,7 @@
     offline?: boolean;
     onRestoreShelf?: () => void;
     onOpenShelf?: () => void;
+    onEditRecent?: () => boolean;
     onSubmit: SavePosts;
   } = $props();
 
@@ -499,6 +502,11 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
+    if (isEditRecentKey(e, body, stagedFiles.length > 0 || $missingFiles.length > 0) &&
+        !recording && !recovering && onEditRecent?.()) {
+      e.preventDefault();
+      return;
+    }
     if (consumeCaptureEnter(e)) void handleSubmit();
   }
 

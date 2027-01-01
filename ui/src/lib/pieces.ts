@@ -1,5 +1,5 @@
-import type { Attachment, Item } from './types';
-import type { SamplerPatch } from './sampler/types';
+import type { Attachment, Item } from './types.ts';
+import type { SamplerPatch } from './sampler/types.ts';
 
 export type Crop = { x: number; y: number; w: number; h: number };
 export type Point = { x: number; y: number };
@@ -19,6 +19,10 @@ export type Quote = {
 };
 export type TabCollection = { derived_kind: 'tab_collection'; source_item_id: string; tab_ids: string[] };
 export type Piece = MediaPiece | Quote | TabCollection;
+
+export function quoteBody(piece: Quote) {
+  return `${piece.quote.split('\n').map(line => `> ${line}`).join('\n')}\n\n— ${piece.source_title}\n${piece.source_url}`;
+}
 
 export function mediaSource(file: Attachment): MediaSource {
   return { source_item_id: file.item_id, source_attachment_id: file.id, source_filename: file.filename };

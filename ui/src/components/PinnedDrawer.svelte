@@ -25,6 +25,9 @@
     setBrowserAttachmentDragData
   } from '../lib/native';
   import Icon from './Icon.svelte';
+  import EditableMessage from './EditableMessage.svelte';
+  import { canEditMessage } from '../lib/editRecent';
+  import { useMessageEdits } from '../lib/messageEdits.svelte';
   import RichText from './RichText.svelte';
 
   let {
@@ -77,6 +80,7 @@
     onDragError?: (msg: string) => void;
   } = $props();
 
+  const edits = useMessageEdits();
   const inTauri = isTauri();
   const selectionMode = $derived(selectedIds.size > 0);
 
@@ -276,7 +280,9 @@
         </div>
       {:else}
         {#each sortedItems as it (it.id)}
-          <article tabindex="-1" data-pinned-id={it.id} oncontextmenu={(e) => onItemContextMenu(e, it)} class="group/pin rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] p-2.5 transition space-y-2">
+          <article tabindex="-1" data-pinned-id={it.id} oncontextmenu={(e) => {
+            if (e.target instanceof Element && !e.target.closest('[data-message-editor]')) onItemContextMenu(e, it);
+          }} class="group/pin rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] p-2.5 transition space-y-2">
             <div class="flex items-center justify-between gap-2">
               <time class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]"
                 datetime={it.pinned_at || it.created_at} title={formatTimeExact(it.pinned_at || it.created_at)}>
@@ -303,19 +309,27 @@
                 >
                   <Icon name="x" size={13} />
                 </button>
+                {#if canEditMessage(it) && !edits.editing(it.id, 'pinned')}
+                  <button type="button" data-edit-message onclick={() => edits.start(it.id, 'pinned')}
+                    class="header-button" aria-label="Edit message" data-tip data-shortcut="E">
+                    <Icon name="pencil" size={14} />
+                  </button>
+                {/if}
               </div>
             </div>
 
-            {#if it.body && (it.attachments?.length || it.body.trim() !== it.links?.[0]?.url)}
-              <div role="presentation" onclick={(e) => {
-                if (e.target instanceof Element && e.target.closest('a, button, pre')) return;
-                if (window.getSelection()?.isCollapsed === false) return;
-                e.currentTarget.closest('article')?.focus({ preventScroll: true });
-                onJumpItem(it);
-              }}>
-                <RichText body={it.body} itemId={it.id} {onClickTag} {onJumpChannel} />
-              </div>
-            {/if}
+            <EditableMessage item={it} surface="pinned">
+              {#if it.body && (it.attachments?.length || it.body.trim() !== it.links?.[0]?.url)}
+                <div role="presentation" onclick={(e) => {
+                  if (e.target instanceof Element && e.target.closest('a, button, pre')) return;
+                  if (window.getSelection()?.isCollapsed === false) return;
+                  e.currentTarget.closest('article')?.focus({ preventScroll: true });
+                  onJumpItem(it);
+                }}>
+                  <RichText body={it.body} itemId={it.id} {onClickTag} {onJumpChannel} />
+                </div>
+              {/if}
+            </EditableMessage>
 
             {#if it.links && it.links.length > 0 && !it.attachments?.length}
               {@const lk = it.links[0]}

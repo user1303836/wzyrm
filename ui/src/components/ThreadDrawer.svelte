@@ -3,6 +3,7 @@
   import { channelLabel } from '../lib/channels';
   import { focusPanel, rovingList } from '../lib/focus';
   import { createFeedScroll } from '../lib/feedScroll';
+  import { editRecent } from '../lib/editRecent';
   import { itemInViewport } from '../lib/saveFeedback';
   import type { Draft } from '../lib/drafts';
   import type { DraftRecovery } from '../lib/composerDrafts';
@@ -186,6 +187,7 @@
         <div class="pb-2.5 border-b border-[var(--border-hairline)]">
           <ItemCard
             item={parentItem}
+            thread
             {selectedIds}
             {selectedAttachments}
             {selectedPosts}
@@ -257,6 +259,7 @@
           {#each replies as r (r.id)}
             <ItemCard
               item={r}
+              thread
               {selectedIds}
               {selectedAttachments}
               {selectedPosts}
@@ -308,6 +311,7 @@
       replyChannel={{ id: parentItem.channel_id, slug: parentItem.channel_slug ?? '' }}
       {sending}
       {offline}
+      onEditRecent={() => !loading && !error && !onNewer && !!parentItem && editRecent(viewportEl, [parentItem, ...replies])}
       onSubmit={sendReply}
     />
   </aside>

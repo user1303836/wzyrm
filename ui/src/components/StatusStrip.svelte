@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { openButtonMenu } from '../lib/contextMenu';
+  import { useMessageEdits } from '../lib/messageEdits.svelte';
   import { transferSummary } from '../lib/offline';
   import TransferPanel from './TransferPanel.svelte';
   import { version as APP_VERSION } from '../../package.json';
@@ -69,6 +71,21 @@
     onRestoreOutboxItem: (id: string) => void;
     onChangeOutboxDestination: (id: string, channelId: string) => void;
   } = $props();
+
+  const edits = useMessageEdits();
+  const { drafts } = edits.editor;
+  const paused = $derived(Array.from($drafts.values()).filter(note =>
+    !note.deleted && (!edits.inline || edits.key(edits.inline.id) !== note.key)));
+  const editLabel = $derived(paused.length === 1 ? '1 unsaved edit' : `${paused.length} unsaved edits`);
+
+  function resumeEdit(anchor: HTMLButtonElement) {
+    if (paused.length === 1) return edits.resume(paused[0].key);
+    openButtonMenu(anchor, paused.map(note => ({
+      kind: 'action', id: note.key, icon: 'pencil',
+      label: (note.body.trim() || note.saved.trim() || 'Empty note').slice(0, 120),
+      onSelect: () => edits.resume(note.key)
+    })));
+  }
 
   let outboxOpen = $state(false);
 
@@ -242,7 +259,7 @@
 
 <footer
   data-wzyrm-part="status-strip"
-  class:busy={!!(outboxBadge || activeImportPill || activeMigration || migrationCleanupReady || storageOffline || hubNotice || updateVersion || updating)}
+  class:busy={!!(paused.length || outboxBadge || activeImportPill || activeMigration || migrationCleanupReady || storageOffline || hubNotice || updateVersion || updating)}
   style:z-index={outboxOpen ? 60 : undefined}
   class="relative h-[26px] w-full shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-frame)] px-3 pb-px flex items-center justify-between gap-3 text-[11px] leading-4 text-[var(--ink-muted)] select-none z-20"
 >
@@ -315,6 +332,15 @@
       >
         <Icon name="hard-drive" size={12} strokeWidth={1.6} />
         <span class="truncate">{storageLabel}</span>
+      </button>
+    {/if}
+
+    {#if paused.length}
+      <button type="button" aria-label={editLabel} aria-haspopup={paused.length > 1 ? 'menu' : 'dialog'}
+        title="Resume an unsaved edit" onclick={e => resumeEdit(e.currentTarget)}
+        class="inline-flex items-center gap-1 shrink-0 rounded-sm px-1.5 py-0.5 text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer">
+        <Icon name="pencil" size={12} />
+        <span class="truncate">{editLabel}</span>
       </button>
     {/if}
 

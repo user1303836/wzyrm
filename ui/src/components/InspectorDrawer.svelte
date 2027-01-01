@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { isCompositionKey } from '../lib/hotkeys';
+  import MessageEditor from './MessageEditor.svelte';
+  import { canEditMessage } from '../lib/editRecent';
   import { tabDumpCount } from '../lib/tabResume';
   import { thumbnailSource } from '../lib/imagePreview';
   import { preserveSuffix } from '../lib/filename';
@@ -9,8 +10,7 @@
   import AudioWave from './AudioWave.svelte';
   import { onDestroy, tick } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import { autofocus, escape, focusPanel, rovingList } from '../lib/focus';
-  import { browserNoteStorage, createNoteEditor, noteDraftKey, type NoteEditor } from '../lib/noteEditor';
+  import { focusPanel, rovingList } from '../lib/focus';
   import TagInput from './TagInput.svelte';
   import { fileTags, hasTag, matchedAttachments } from '../lib/tags';
   import type {
@@ -42,11 +42,9 @@
     selectedAttId,
     onSelectAttachment,
     edit,
-    editor,
     getHubPin,
     onClose,
     onTogglePin,
-    onSaveNote,
     onAddTag,
     onRemoveTag,
     onAddAttachmentTag,
@@ -71,12 +69,10 @@
     selectedAttachments: Attachment[];
     selectedAttId: string | null;
     onSelectAttachment: (attachmentId: string) => void;
-    edit?: { field: 'tag' | 'note' };
-    editor?: NoteEditor;
+    edit?: { field: 'tag' };
     getHubPin: (item: Item, att: Attachment) => HubPinControl | null;
     onClose: () => void;
     onTogglePin: (item: Item) => void;
-    onSaveNote: (item: Item, nextBody: string, expected: string) => Promise<{ conflict: string } | 'superseded' | void>;
     onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onAddAttachmentTag: (item: Item, file: Attachment, tags: string[]) => void;
@@ -97,22 +93,18 @@
     onToast?: (msg: string) => void;
   } = $props();
 
+  let disposed = false;
+  onDestroy(() => disposed = true);
+  const inspectedId = $derived(item?.id);
   let scroller = $state<HTMLDivElement>();
   let failedThumb = $state('');
   let switcher = $state<HTMLDivElement>();
-  const fallbackNote = createNoteEditor({ storage: browserNoteStorage() });
-  const note = $derived(editor ?? fallbackNote);
-  const noteKey = $derived(item ? noteDraftKey(libraryId, item.id) : '');
   const drafts = $derived.by(() => ({
     libraryId, names: new Map<string, RenameDraft>(), tags: new SvelteMap<string, string>()
   }));
   const tagKey = $derived(JSON.stringify([item?.id, selectedAttId]));
-  let disposed = false;
-  let noteSavedFlash = $state(false);
   let addingTag = $state(false);
-  let noteInput: HTMLTextAreaElement | undefined = $state();
   let tagInput: TagInput | undefined = $state();
-  let savedTimer: ReturnType<typeof setTimeout>;
 
   let loadingMeta = $state(false);
   let details = $state.raw<AttachmentMetadataResponse>();
@@ -166,12 +158,10 @@
     (locData?.exists_on_hub && locData.local_path) || effectiveAtt?.linked_path || null
   );
 
-  $effect(() => note.open(noteKey, item?.body ?? ''));
-
   $effect(() => {
-    if (!noteKey) return;
+    if (!inspectedId) return;
     void selectedAttId;
-    addingTag = noteSavedFlash = ocrExpanded = false;
+    addingTag = ocrExpanded = false;
     failedThumb = '';
     if (scroller) scroller.scrollTop = 0;
   });
@@ -179,11 +169,9 @@
   $effect(() => {
     const request = edit;
     if (!request) return;
-    if (request.field === 'tag') addingTag = true;
+    addingTag = true;
     void tick().then(() => {
-      if (edit !== request) return;
-      if (request.field === 'tag') tagInput?.focus();
-      else if (noteInput) autofocus(noteInput, 'end');
+      if (edit === request) tagInput?.focus();
     });
   });
 
@@ -201,46 +189,11 @@
     return () => request.abort();
   });
 
-  onDestroy(() => {
-    disposed = true;
-    clearTimeout(savedTimer);
-  });
-
   function auditionAudio(seconds?: number) {
     if (!item || !effectiveAtt) return;
     const target = { item, file: effectiveAtt };
     if (seconds === undefined) audioEngine.toggle(target);
     else void audioEngine.play(target, seconds);
-  }
-
-  async function saveNoteIfChanged(replace = false) {
-    const target = item;
-    const library = libraryId;
-    if (!target || $note.key !== noteKey) return;
-    try {
-      let superseded = false;
-      const saved = await note.save(async (body, expected) => {
-        if (library !== libraryId) throw new Error('Library changed');
-        const result = await onSaveNote(target, body, expected);
-        superseded = result === 'superseded';
-        if (result !== 'superseded') return result;
-      }, replace);
-      if (superseded && !disposed && item?.id === target.id && library === libraryId) {
-        note.open(noteKey, item.body);
-        return;
-      }
-      if (!saved || disposed) return;
-      noteSavedFlash = true;
-      clearTimeout(savedTimer);
-      savedTimer = setTimeout(() => (noteSavedFlash = false), 1400);
-    } catch {
-      if (!disposed) onToast?.('Note not saved. Your edits are still in Inspector.');
-    }
-  }
-
-  function cancelNote() {
-    note.cancel($note.conflict ?? item?.body ?? '');
-    noteInput?.blur();
   }
 
   async function copyVal(event: MouseEvent, value: string) {
@@ -618,56 +571,10 @@
         </div>
       {/if}
 
-      <!-- Editable Note -->
-      {#if !isTabDump}
-        <div class="space-y-1.5">
-          <div class="flex items-center justify-between">
-            <label for="inspector-note-input" class="text-[11px] font-medium text-[var(--ink-muted)]">Note</label>
-            {#if $note.pending !== undefined}
-              <span class="font-mono-meta text-[10px] text-[var(--ink-muted)]">Saving…</span>
-            {:else if $note.failed && $note.conflict === undefined}
-              <button type="button" class="text-[11px] font-medium text-[var(--accent)] cursor-pointer" onclick={() => saveNoteIfChanged()}>
-                Retry save
-              </button>
-            {:else if $note.body !== $note.saved && $note.conflict === undefined}
-              <button type="button" class="text-[11px] font-medium text-[var(--accent)] cursor-pointer" onclick={() => saveNoteIfChanged()}>
-                Save
-              </button>
-            {:else if noteSavedFlash}
-              <span class="font-mono-meta text-[10px] text-[var(--status-ok-ink)]">Saved</span>
-            {/if}
-          </div>
-          <textarea
-            id="inspector-note-input"
-            data-inspector-note="1"
-            bind:this={noteInput}
-            value={$note.body}
-            oninput={(e) => { noteSavedFlash = false; note.edit(e.currentTarget.value); }}
-            use:escape={cancelNote}
-            rows={3}
-            disabled={item._queued}
-            onblur={() => saveNoteIfChanged()}
-            onkeydown={(e) => {
-              if (!isCompositionKey(e) && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                e.stopPropagation();
-                saveNoteIfChanged();
-              }
-            }}
-            placeholder="Add a note…"
-            class="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-subtle)]/70 border border-[var(--border-hairline)] focus:border-[var(--accent-border)] focus:bg-[var(--bg-canvas)] text-[12.5px] leading-[1.5] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none resize-y transition"
-          ></textarea>
-          {#if $note.conflict !== undefined}
-            <div class="space-y-1.5 text-xs">
-              <p role="status" class="text-[var(--ink-secondary)]">This note changed elsewhere. Latest version</p>
-              <p class="max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-[var(--ink-primary)]" dir="auto">{$note.conflict || 'Empty note'}</p>
-              <div class="flex gap-2">
-                <button type="button" class="header-button" onclick={cancelNote}>Use latest</button>
-                <button type="button" class="header-button" onclick={() => saveNoteIfChanged(true)}>Save my version</button>
-              </div>
-            </div>
-          {/if}
-        </div>
+      {#if canEditMessage(item)}
+        {#key item.id}
+          <MessageEditor {item} mode="inspector" />
+        {/key}
       {/if}
 
       {#if !item._queued}

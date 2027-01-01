@@ -11,7 +11,10 @@
   import { installEdgeScroll } from './lib/edgeScroll';
   import { captureFeedAnchor, captureHistoryAnchors, createFeedScroll, drawerCursors, fetchAnchoredPage, historyCursor, historyPosition, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor, type FeedAnchor, type HistoryDirection } from './lib/feedScroll';
   import { applyPinnedItemChange, emptyPinnedDrawerState, mergePinnedPage, recordPendingPinnedChange, removePinnedItem, type PinnedDrawerState, type PinnedMutationResult } from './lib/pinnedDrawer';
-  import { browserNoteStorage, createNoteEditor, noteDraftKey } from './lib/noteEditor';
+  import { provideMessageEdits } from './lib/messageEdits.svelte';
+  import { editCard, editRecent } from './lib/editRecent';
+  import MessageEditorModal from './components/MessageEditorModal.svelte';
+  import DeletedEdits from './components/DeletedEdits.svelte';
   import { provideMediaTools } from './lib/mediaTools.svelte';
   import { clearFileTypeIconCache } from './lib/fileIcons';
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
@@ -477,9 +480,9 @@
   let archiveCount = $state<number | null>(null);
   let awayFromLatest = $state(false);
   const readingPositions = new Map<string, StreamReadingPosition>();
-  const noteEditor = createNoteEditor({ storage: browserNoteStorage() });
   const recentFeeds = new Map<string, Item[] | null>();
   let activeLibraryId = $state<string | null>(initialLibraryId);
+  const messageEdits = provideMessageEdits(() => activeLibraryId, channelsAreCurrent, itemWrites, offerUndo);
   let feedHub = initialHub;
   let liveChannelId = $state<string>();
   let feedToken = getAuthToken();
@@ -1260,7 +1263,7 @@
   }
 
   function resetRecovery() {
-    readingPositions.clear(); noteEditor.clear();
+    readingPositions.clear(); messageEdits.pause();
     hotkeySync.reset();
     rulesSync.reset();
     cancelPendingSaves();
@@ -1540,7 +1543,7 @@
     inspectedTarget = { item, attachmentId };
   }
 
-  function openInspector(item: Item, attachmentId?: string | null, field?: 'tag' | 'note') {
+  function openInspector(item: Item, attachmentId?: string | null, field?: 'tag') {
     closeDrawers();
     rememberOpened(activeLibraryId, item.id, attachmentId ?? undefined);
     focusedItemId = item.id;
@@ -2400,7 +2403,7 @@
   }
 
   function addItemActions(
-    entries: ContextMenuEntry[], item: Item, editTags?: () => void, att?: Attachment,
+    entries: ContextMenuEntry[], item: Item, origin: EventTarget | null, editTags?: () => void, att?: Attachment,
     opts?: { inSemanticGrid?: boolean }
   ) {
     if (item._queued) return;
@@ -2411,8 +2414,8 @@
     if (item.metadata?.kind !== 'tab_dump') {
       const tagFile = att && (item.attachments?.length ?? 0) > 1;
       entries.push({
-        kind: 'action', id: 'edit-note', label: 'Edit note', icon: 'file-text',
-        onSelect: () => openInspector(item, att?.id, 'note')
+        kind: 'action', id: 'edit-note', label: 'Edit message', icon: 'pencil', shortcut: 'E',
+        onSelect: () => messageEdits.fromMenu(item, origin)
       }, {
         kind: 'action', id: 'edit-tags', label: tagFile ? 'Tag this file' : item.tags?.length ? 'Edit tags' : 'Add tag', icon: 'tag',
         onSelect: tagFile ? () => openInspector(item, att.id, 'tag') : editTags ?? (() => openInspector(item, null, 'tag'))
@@ -2511,7 +2514,7 @@
       entries.push(moreLikeThisAction(() => openQuickFind(null, '', att)));
     }
     if (!item._queued) entries.push(renameFileAction(e, () => renameTarget = att));
-    addItemActions(entries, item, triggerEditTags, att, opts);
+    addItemActions(entries, item, e.target, triggerEditTags, att, opts);
     entries.push({ kind: 'divider' });
     if (!att.source_offline) entries.push(copyFileAction(item, att));
     if (tauriActive && att.kind === 'image' && !att.source_offline) {
@@ -2687,7 +2690,7 @@
     entries.push({ kind: 'divider' });
 
     if (firstAtt && !item._queued) entries.push(renameFileAction(e, () => renameTarget = firstAtt));
-    addItemActions(entries, item, triggerEditTags, undefined, opts);
+    addItemActions(entries, item, e.target, triggerEditTags, undefined, opts);
     const pin = !isTabDump && itemHubPin(item);
     if (pin) entries.push(pin.entry);
     const block = blockSelection(item);
@@ -3206,7 +3209,9 @@
         recallId = undefined;
         toast = null;
       }
+      messageEdits.editor.clear();
       activeLibraryId = clean;
+      messageEdits.hydrate();
       setStoredLibraryId(clean);
       if (prev) themeController.onConnectionChanged();
       void claimLegacyDropsForLibrary(clean).then(() => refreshOfflineDrops());
@@ -3644,6 +3649,7 @@
       const fresh = await fetchItemsPage({ channel: targetId, lens: 'pinned', cursor, sort: 'newest', limit: 100, signal: pinLoad.signal });
       if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id || !pinnedDrawerOpen) return;
       setPinnedState(mergePinnedPage(pinnedState(), fresh, cursor, changes, currentChannels.item));
+      messageEdits.observePage(fresh.items, changes);
       pinnedError = null;
     } catch (err) {
       if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id || !pinnedDrawerOpen) return;
@@ -3881,6 +3887,7 @@
       } else scheduleFeedCount();
       items = next;
       composerDrafts.observeLiveItems(next);
+      messageEdits.observePage(incoming);
       if (!hasNewer && offlineDrops.length) syncOptimisticQueuedItems(offlineDrops);
       await tick();
       if (!request.signal.aborted && viewport === feedViewportEl) position?.restore();
@@ -4032,6 +4039,7 @@
       for (const [id, change] of changes) next = applyFeedChange(next, id, change);
       items = next;
       composerDrafts.observeLiveItems(next);
+      messageEdits.observePage(next);
       if (nav.kind === 'channel' && !nav.threadId && !serverType && !dateParams && !page.has_newer) liveChannelId = activeChannel?.id;
       if (changes.size) scheduleFeedCount();
       if (!changes.size && !page.has_newer && recentFeeds.get(key) === recent) {
@@ -4949,6 +4957,7 @@
     it = currentChannels.item(it);
     trashSync.observeItem(it);
     itemWrites.observe(it);
+    messageEdits.observe(it);
     composerDrafts.observeLiveItems([it]);
     if (activeReplyParent?.id === it.id) activeReplyParent = it;
     reconcileSource(it.id, it);
@@ -4998,7 +5007,7 @@
 
   function removeItemFromViews(itemId: string) {
     itemWrites.remove(itemId);
-    noteEditor.remove(noteDraftKey(activeLibraryId, itemId));
+    messageEdits.deleted(itemId);
     freshDeviceSaves = freshDeviceSaves.filter(save => save.id !== itemId);
     undo.forget('revision:clip:' + itemId);
     if (recallId === itemId) recallId = undefined;
@@ -5055,6 +5064,7 @@
     audioEngine.removeContainer(channel ? { channelId: ev.channel_id } : { threadId: ev.thread_id });
     freshDeviceSaves = freshDeviceSaves.filter(save => !removed(save));
     handleItemsRemoved(ids);
+    void messageEdits.recheck();
     if (!channel && ev.thread_id === activeReplyThreadId) {
       repliesRequestSeq++;
       activeReplyParent = null;
@@ -5673,6 +5683,7 @@
       replyPage = drawerCursors(page, cursor, replyPage);
       threadReplies = mergeDrawerPage(page.items, threadReplies, changes, cursor)
         .sort(compareCaptures);
+      messageEdits.observePage(page.items, changes);
       repliesError = null;
     } catch (err) {
       if (reqSeq !== repliesRequestSeq) return;
@@ -5953,6 +5964,10 @@
       }
     }
 
+    if (!assigned && !editing && !modalActive && isPlainKey(e) && e.key.toLowerCase() === 'e') {
+      const card = e.target instanceof Element ? e.target.closest('article[data-item-id], article[data-pinned-id]') : null;
+      if (!e.repeat && editCard(card)) { e.preventDefault(); return; }
+    }
     const drawerRow = focusedDrawerRow(e.target);
     if (drawerRow && !editing && !modalActive) {
       const keep = matchesHotkey(e, hotkeys.add_to_shelf);
@@ -6187,6 +6202,7 @@
         wsConnected = connected;
         if (connected) {
           isOffline = false;
+          void messageEdits.recheck();
           // The cursor already includes events whose HTTP reads failed or stalled.
           for (const id of new Set([...interruptedReads, ...liveReads.keys()])) {
             cancelLiveRead(id);
@@ -6633,7 +6649,7 @@
     function warnUnpersisted(event: BeforeUnloadEvent) {
       void capture.draft.flush();
       void replyDraft?.flush();
-      void protectOutbox(event, !!(saving || sendingReplies || changingDrop || $activeRecordings || draftFor.unsafeToClose() || noteEditor.unsafeToClose()))?.then(() => refreshOfflineDrops());
+      void protectOutbox(event, !!(saving || sendingReplies || changingDrop || $activeRecordings || draftFor.unsafeToClose() || messageEdits.editor.unsafeToClose()))?.then(() => refreshOfflineDrops());
     }
     window.addEventListener('beforeunload', warnUnpersisted);
     window.addEventListener('storage', syncDeviceSettings);
@@ -7534,6 +7550,7 @@
         {#if recallId && (viewMode !== 'stream' || recentView || audioLens || !filteredItems.some(item => item.id === recallId))}
           {@render recallHint()}
         {/if}
+        <DeletedEdits />
         {#key activeLibraryId}
           <ShelfBar {shelf} {channels} {channelRedirects} bind:extraHeight={shelfHeight} onReveal={jumpToItem} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
             onRenameAttachment={saveFilename}
@@ -7544,6 +7561,8 @@
         {#if (!activeTabDumpId && !activeArena) || !panels}
         <Composer
           bind:this={composerRef}
+          onEditRecent={() => !!streamEl && !hasNewer && !loadingFeed && !feedError && !!activeChannel &&
+            destination?.id === activeChannel.id && capture.threadId === defaultCapture.threadId && editRecent(feedViewportEl, filteredItems)}
           focusShortcut={formatComboDisplay(hotkeys.focus_composer)}
           onOpenShelf={inTauri && !$shelf.entries.length ? () => openShelfWindow().catch((err) => showToast(String(err))) : undefined}
           onRestoreShelf={!$shelf.entries.length && $shelf.lastClearedShelf.length
@@ -7699,26 +7718,11 @@
           {selectedAttachments}
           selectedAttId={inspectedTarget?.attachmentId ?? null}
           onSelectAttachment={(attachmentId) => focusItem(inspectedItem, attachmentId)}
-          edit={inspectedTarget?.edit} editor={noteEditor}
+          edit={inspectedTarget?.edit}
           onAroundTime={openAroundTime}
           getHubPin={itemHubPin}
           onClose={() => (inspectedTarget = null)}
           onTogglePin={handleTogglePin}
-          onSaveNote={async (target, nextBody, expected) => {
-            const library = activeLibraryId;
-            const current = () => library === activeLibraryId && channelsAreCurrent();
-            if (!current()) throw new Error('Library changed');
-            let conflict = false;
-            const response = updateItem(target.id, { body: nextBody, expected_body: expected }).catch(error => {
-              if (!current() || !(error instanceof HttpError) || error.status !== 409) throw error;
-              conflict = true;
-              return fetchItem(target.id);
-            });
-            const updated = await itemWrites.save(target.id, response);
-            if (!updated && conflict) throw new Error('The post changed again');
-            if (!updated) return 'superseded' as const;
-            if (conflict) return { conflict: updated.body ?? '' };
-          }}
           onAddTag={changeTags}
           onRemoveTag={(target, tag) => changeTags(target, [], [tag])}
           onAddAttachmentTag={(target, file, tags) => changeTags(target, tags, [], file)}
@@ -7776,6 +7780,7 @@
       onRestore={async entry => { await restoreFromTrash(entry); }} onPurge={permanentlyDelete} onClose={() => { trashOpen = false; trashEntries = null; }} />
   {/if}
 
+  <MessageEditorModal />
   {#if quickFind && QuickFind}
     {#key quickFind}
       <QuickFind

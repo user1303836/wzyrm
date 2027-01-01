@@ -1298,6 +1298,9 @@ test('touch selectors in Stream and Pinned appear only while selecting files', a
   };
   const card = page.locator('article[data-item-id="' + item.id + '"]');
   await check(card, false);
+  // The menu dismisses if the pending pin or viewport resize moves its anchor.
+  await card.locator('button[aria-label="Unpin entire post"]').waitFor({ state: 'attached' });
+  await scrollState(page.locator('[data-wzyrm-part="feed"]'));
   await cardAction(page, card, 'Select files');
   await check(card, true);
   await page.keyboard.press('Control+Shift+p');
@@ -2530,7 +2533,8 @@ test('grouped captures retain exact times, keyboard tag editing and a reversible
   const grouped = card(next);
   assert.equal(await grouped.locator('[data-capture-meta]').count(), 0);
   await grouped.hover();
-  assert.equal(await grouped.locator('.card-actions button').count(), 4);
+  assert.equal(await grouped.locator('.card-actions button').count(), 5);
+  assert.ok(await grouped.getByRole('button', { name: 'Edit message', exact: true }).isVisible());
   assert.ok(await grouped.locator('time').getAttribute('title'));
   const remove = grouped.getByRole('button', { name: 'Remove tag prints' });
   assert.equal(await remove.count(), 0);
@@ -6058,14 +6062,14 @@ test('Markdown edits re-render from source and carry through pins, thread replie
   await input.press('Enter');
   const card = page.locator('main article').filter({ hasText: 'Raw' });
   await card.locator('pre code').waitFor();
-  await cardAction(page, card, 'Edit note');
-  const note = page.locator('[data-inspector-note]');
+  await cardAction(page, card, 'Edit message');
+  const note = page.locator('main [data-message-editor="inline"] textarea');
   assert.equal(await note.inputValue(), original);
-  await note.press('Shift+Enter');
+  await note.press('Enter');
   await page.keyboard.insertText('```\n> **Revised** #mixroom\n' + 'line\n'.repeat(20));
   await note.press('Control+Enter');
   await card.locator('blockquote strong').getByText('Revised').waitFor();
-  await page.getByRole('button', { name: 'Close inspector' }).click();
+  assert.equal(await page.locator('[data-wzyrm-part="inspector-drawer"]').count(), 0);
   await card.getByRole('button', { name: 'Pin', exact: true }).press('Enter');
   await card.getByRole('button', { name: 'Unpin', exact: true }).waitFor({ state: 'attached' });
   await page.getByRole('button', { name: 'Pinned items', exact: true }).click();

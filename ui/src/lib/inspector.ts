@@ -1,10 +1,10 @@
-import type { Item } from './types';
-import { olderItem } from './itemWrites';
+import type { Item } from './types.ts';
+import { olderItem } from './itemWrites.ts';
 
 export type Inspection = {
   item: Item;
   attachmentId?: string | null;
-  edit?: { field: 'tag' | 'note' };
+  edit?: { field: 'tag' };
 };
 
 // A moved post can outlive its row. Older search, map and pin snapshots must never replace it.

@@ -1,12 +1,12 @@
-import type { Piece } from './pieces';
+import { quoteBody, type Piece } from './pieces.ts';
 import { libraryParams, type LibraryQuery, type LibraryPage } from './library.ts';
 import { legacyLibrary } from './legacyLibrary.ts';
 import { compareVersions } from './updates.ts';
 import { applyChannelMerge, mergeChannel, type ChannelUpdate } from './channels.ts';
 import { applyChannelMove, type ChannelMove } from './channelOrder.ts';
-import type { ChannelFolder, FolderImportResult } from './channelFolder';
-import type { ShelfTarget } from './shelf';
-import type { ShareApproval } from './sharePreview';
+import type { ChannelFolder, FolderImportResult } from './channelFolder.ts';
+import type { ShelfTarget } from './shelf.ts';
+import type { ShareApproval } from './sharePreview.ts';
 import type {
   APIToken,
   AssetUsage,
@@ -74,8 +74,8 @@ import type {
   Thread,
   UserPrefs,
   WSEvent
-} from './types';
-import type { CustomThemeMeta, ThemeDiagnostic, ThemeValidationResult } from './theme';
+} from './types.ts';
+import type { CustomThemeMeta, ThemeDiagnostic, ThemeValidationResult } from './theme.ts';
 import { detectDefaultDevice } from './format.ts';
 
 const CHUNK_THRESHOLD_BYTES = 8 * 1024 * 1024; // >= 8 MB uses resumable chunked upload
@@ -1184,9 +1184,7 @@ export function savePiece(channel: string | undefined, piece: Piece, options?: {
     });
   }
   const rendered = options && 'file' in options ? options : undefined;
-  const body = piece.derived_kind === 'article_quote'
-    ? `${piece.quote.split('\n').map((line) => `> ${line}`).join('\n')}\n\n— ${piece.source_title}\n${piece.source_url}`
-    : undefined;
+  const body = piece.derived_kind === 'article_quote' ? quoteBody(piece) : undefined;
   return postItem(channel, {
     body, files: rendered ? [{ ...rendered, type: piece.derived_kind === 'audio_edit' ? 'audio/wav' : 'image/png' }] : undefined,
     refItemIds: piece.derived_kind === 'tab_collection' ? piece.tab_ids : [piece.source_item_id],

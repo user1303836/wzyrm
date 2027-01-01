@@ -2740,6 +2740,7 @@
         "channel-folder",
         "discord-import",
         "merge",
+        "message-editor",
         "onboarding",
         "rename",
         "settings",
@@ -2748,12 +2749,13 @@
       "states": [
         "[data-wzyrm-kind]"
       ],
-      "occurrences": 9,
+      "occurrences": 10,
       "sites": [
         "ui/src/App.svelte",
         "ui/src/components/AddDeviceModal.svelte",
         "ui/src/components/ChannelFolderModal.svelte",
         "ui/src/components/MergeChannelsModal.svelte",
+        "ui/src/components/MessageEditorModal.svelte",
         "ui/src/components/OnboardingModal.svelte",
         "ui/src/components/RenameAttachment.svelte",
         "ui/src/components/SettingsModal.svelte",
@@ -3049,6 +3051,6 @@
     "optionalOverrideCount": 5,
     "internalTokenCount": 24,
     "partCount": 69,
-    "partOccurrenceCount": 86
+    "partOccurrenceCount": 87
   }
 }
