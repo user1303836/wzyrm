@@ -4,6 +4,15 @@ All notable changes to `wzyrm` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and `wzyrm` adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.42] - 2027-01-01
+
+Replaces tiny Inspector-only note editing with full-width inline message editing, an expanded Markdown preview editor, and durable per-post draft recovery that never auto-commits or loses half-written edits when navigating away.
+
+### Added
+
+- **Full-Width Inline & Expanded Message Editor (`ui/`):** Edit any message directly in place across Stream, Threads, and Pinned via the card hover pencil button, **More → Edit message**, `E` on a focused post, or `↑` from an empty channel/thread composer (auto-growing from 3 lines up to half the viewport, `Enter` for newlines, `Cmd/Ctrl+Enter` to save). Press **Expand** (`Cmd/Ctrl+Shift+Enter`) for a wide focus modal with live Markdown **Preview** (`MessageEditorModal.svelte`), carrying your cursor selection seamlessly across inline, expanded, and Inspector surfaces.
+- **Durable Multi-Post Edit Recovery (`ui/`):** Removes surprise blur/navigation auto-commits so switching channels, threads, lenses, apps, or opening Quick Find never overwrites saved messages or drops unsaved text. Dirty, conflicting, failed, and in-flight drafts persist per `(libraryId, itemId)` with `beforeunload` protection, automatic post-reload hydration, calm `Unsaved edit · Resume / Discard` indicators on cards, Status Strip, and Quick Find, one-click **Undo** on discard, explicit `expected_body` conflict resolution (**Use latest** / **Save my version** / **Keep draft**), offline **Retry save**, selectable **Copy text** recovery if a post is deleted remotely (`DeletedEdits.svelte`), and revised Markdown rendering for edited Reader quotations.
+
 ## [0.4.41] - 2026-12-30
 
 Hardens data integrity, Discord import recovery, Lightbox/Reader interactions, Unicode destination/Tab Dump matching, and content extraction across 19 verified reliability fixes.
