@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { get } from 'svelte/store';
-import { createNoteEditor, noteDraftKey, noteDraftStorageKey } from '../src/lib/noteEditor.ts';
+import { createNoteEditor, noteDraftKey, noteDraftLimit, noteDraftStorageKey, noteItemId } from '../src/lib/noteEditor.ts';
 
 function setup() {
   const editor = createNoteEditor();
@@ -11,7 +11,7 @@ function setup() {
   return { editor, writes, save };
 }
 
-test('a blur during a slow save sends the latest revision after the first response', async () => {
+test('a second explicit save during a slow write sends the latest revision after the first response', async () => {
   const { editor, writes, save } = setup();
   editor.edit('First save.');
   const done = save();
@@ -39,10 +39,10 @@ test('continued typing is neither overwritten nor marked saved by an older respo
   assert.equal(await done, false);
   editor.open('A', 'One');
   assert.equal(get(editor).body, 'One more');
-  const blur = save();
+  const next = save();
   assert.equal(writes[1].body, 'One more');
   writes[1].resolve();
-  assert.ok(await blur);
+  assert.ok(await next);
 });
 
 test('an untouched Inspector tracks live changes and starts the next edit from the new version', async () => {
@@ -90,7 +90,7 @@ test('a conflict returned mid-save stops queued edits, including when the newer 
   assert.equal(writes.length, 1);
 });
 
-test('coalesced saves support clearing text, reverting to the original, and Escape during a save', async () => {
+test('coalesced saves support clearing text, reverting to the original, and cancelling a queued change', async () => {
   for (const final of ['', 'Original', 'First']) {
     const { editor, writes, save } = setup();
     editor.edit('First');
@@ -186,7 +186,7 @@ test('unsafeToClose covers dirty, failed, conflicting, and pending edits even wh
   assert.equal(editor.unsafeToClose(), false);
   assert.equal(storage.getItem(noteDraftStorageKey('lib-1')), null);
 
-  // Failed save stays unsafe when closed and clears on Escape/cancel.
+  // A failed save stays unsafe until explicitly discarded.
   editor.edit('Will fail');
   await assert.rejects(editor.save(async () => { throw new Error('503'); }), /503/);
   editor.open('', '');
@@ -316,4 +316,256 @@ test('remove() discards deleted post edits even mid-save, clear() preserves disk
   full.open(keyA, 'Original');
   full.edit('Still protected');
   assert.equal(full.unsafeToClose(), true);
+  assert.equal(get(full.drafts).get(keyA).volatile, true);
+});
+
+const a = noteDraftKey('library', 'post');
+const b = noteDraftKey('library', 'reply');
+
+function reload(storage, library = 'library') {
+  const editor = createNoteEditor({ storage });
+  editor.hydrate(library);
+  return editor;
+}
+
+test('item IDs come only from well-formed, library-scoped draft keys', () => {
+  assert.equal(noteItemId(a), 'post');
+  for (const invalid of [noteDraftKey(null, 'post'), noteDraftKey('library', ''), 'bad key', '["one"]']) {
+    assert.equal(noteItemId(invalid), undefined);
+  }
+});
+
+test('keyed edits publish independent snapshots and hydrate all posts without opening a view', async () => {
+  const storage = memoryStorage();
+  const editor = reload(storage);
+  editor.edit('First', a, 'Post');
+  editor.open(b, 'Reply');
+  editor.edit('');
+  const previous = get(editor.drafts);
+  editor.edit('First\n  paragraph\n', a, 'Post');
+  assert.equal(previous.get(a).body, 'First');
+  assert.equal(get(editor.drafts).get(b), previous.get(b));
+  assert.equal(get(editor).body, '');
+  editor.open('', '');
+  editor.clear();
+  assert.equal(reload(storage, 'elsewhere').unsafeToClose(), false);
+  const resumed = reload(storage);
+  assert.equal(resumed.unsafeToClose(), true);
+  assert.equal(get(resumed.drafts).size, 2);
+  assert.equal(get(resumed.drafts).get(a).body, 'First\n  paragraph\n');
+  assert.equal(get(resumed.drafts).get(b).body, '');
+  resumed.open(b, 'Reply');
+  const writes = [];
+  assert.ok(await resumed.save(async (...args) => { writes.push(args); }, false, a));
+  assert.deepEqual(writes, [['First\n  paragraph\n', 'Post']]);
+  assert.equal(get(resumed).key, b);
+  assert.deepEqual([...get(reload(storage).drafts).keys()], [b]);
+});
+
+test('discard undo restores exact text, checks later remote revisions and cannot clobber a new edit', () => {
+  const storage = memoryStorage();
+  const editor = reload(storage);
+  const body = '\n  **words**\n\t';
+  editor.edit(body, a, 'Original');
+  const undo = editor.discard(a);
+  assert.equal(editor.unsafeToClose(), false);
+  assert.equal(reload(storage).unsafeToClose(), false);
+  editor.edit('Other', b, '');
+  editor.reconcile(a, 'From another device');
+  assert.ok(undo());
+  assert.equal(undo(), false);
+  const restored = get(reload(storage).drafts).get(a);
+  assert.equal(restored.body, body);
+  assert.equal(restored.conflict, 'From another device');
+  const stale = editor.discard(a);
+  editor.edit('New draft', a, 'From another device');
+  assert.equal(stale(), false);
+  assert.equal(get(editor.drafts).get(a).body, 'New draft');
+  const retired = editor.discard(a);
+  editor.clear();
+  assert.equal(retired(), false);
+});
+
+test('live conflict and 409 during replacement require fresh approval, even across reload', async () => {
+  const storage = memoryStorage();
+  const editor = reload(storage);
+  editor.edit('Mine', a, 'Base');
+  editor.reconcile(a, 'Theirs');
+  const writes = [];
+  const save = async (...args) => {
+    writes.push(args);
+    if (args[1] === 'Theirs') return { conflict: '' };
+  };
+  assert.equal(await editor.save(save, false, a), false);
+  assert.equal(await editor.save(save, true, a), false);
+  const resumed = reload(storage);
+  assert.equal(get(resumed.drafts).get(a).conflict, '');
+  assert.equal(await resumed.save(save, false, a), false);
+  assert.ok(await resumed.save(save, true, a));
+  assert.deepEqual(writes, [['Mine', 'Theirs'], ['Mine', '']]);
+  assert.equal(reload(storage).unsafeToClose(), false);
+});
+
+test('an offline save remains retryable after reload, and an acknowledged echo cleans up', async () => {
+  const storage = memoryStorage();
+  const editor = reload(storage);
+  editor.edit('Offline', a, 'Original');
+  await assert.rejects(editor.save(async () => { throw new Error('503'); }, false, a), /503/);
+  const resumed = reload(storage);
+  resumed.reconcile(a, 'Original');
+  assert.equal(get(resumed.drafts).get(a).failed, true);
+  assert.ok(await resumed.save(async (body, expected) => {
+    assert.deepEqual([body, expected], ['Offline', 'Original']);
+    resumed.reconcile(a, body);
+    assert.equal(get(resumed.drafts).get(a).pending, body);
+  }, false, a));
+  assert.equal(resumed.unsafeToClose(), false);
+  assert.equal(reload(storage).unsafeToClose(), false);
+});
+
+test('an echo or a newer remote change during a write never commits subsequent typing', async () => {
+  for (const remote of ['Sent', 'Newer']) {
+    const editor = reload(memoryStorage());
+    const held = Promise.withResolvers();
+    editor.edit('Sent', a, 'Base');
+    const pending = editor.save(() => held.promise, false, a);
+    editor.edit('Unsubmitted', a);
+    editor.reconcile(a, remote);
+    assert.equal(editor.discard(a), undefined);
+    held.resolve(remote === 'Sent' ? undefined : 'superseded');
+    assert.equal(await pending, false);
+    const draft = get(editor.drafts).get(a);
+    assert.equal(draft.body, 'Unsubmitted');
+    assert.equal(draft.saved, 'Sent');
+    assert.equal(draft.conflict, remote === 'Sent' ? undefined : remote);
+  }
+});
+
+test('deletion detaches late writes and keeps a recoverable copy through reload until dismissed', async () => {
+  const storage = memoryStorage();
+  const editor = reload(storage);
+  const held = Promise.withResolvers();
+  editor.edit('Submitted', a, 'Original');
+  const pending = editor.save(() => held.promise, false, a);
+  editor.edit('Newer unsent text', a);
+  editor.deleted(a);
+  held.resolve();
+  assert.equal(await pending, false);
+  const recovered = reload(storage);
+  recovered.reconcile(a, 'Original');
+  const copy = get(recovered.drafts).get(a);
+  assert.ok(copy.deleted);
+  assert.equal(copy.pending, undefined);
+  assert.equal(copy.body, 'Newer unsent text');
+  assert.equal(await recovered.save(assert.fail, true, a), false);
+  const undo = recovered.discard(a);
+  assert.equal(reload(storage).unsafeToClose(), false);
+  assert.ok(undo());
+  recovered.restored(a, 'Restored');
+  assert.ok(!get(recovered.drafts).get(a).deleted);
+  assert.equal(get(recovered.drafts).get(a).conflict, 'Restored');
+});
+
+test('storage limits and stale windows cannot silently evict an earlier backup', () => {
+  const storage = memoryStorage();
+  const editor = reload(storage);
+  editor.edit('Original draft', a, 'Base');
+  const stale = reload(storage);
+  editor.edit('Newer draft', a);
+  stale.discard(a);
+  editor.edit('x'.repeat(512 * 1024), a);
+  assert.equal(get(editor.drafts).get(a).volatile, true);
+  for (let i = 1; i < noteDraftLimit; i++) editor.edit('Body', noteDraftKey('library', String(i)), '');
+  editor.edit('One too many', b, '');
+  assert.equal(get(editor.drafts).get(b).volatile, true);
+  const recovered = get(reload(storage).drafts);
+  assert.equal(recovered.size, noteDraftLimit);
+  assert.equal(recovered.get(a).body, 'Newer draft');
+});
+
+test('a late response cannot consume a rehydrated draft with the same key', async () => {
+  const storage = memoryStorage();
+  const editor = reload(storage);
+  editor.edit('Submitted', a, 'Original');
+  const held = Promise.withResolvers();
+  const pending = editor.save(() => held.promise, false, a);
+  editor.clear();
+  editor.hydrate('library');
+  assert.equal(get(editor.drafts).get(a).failed, true);
+  editor.edit('Continued after switching back', a);
+  held.resolve();
+  assert.equal(await pending, false);
+  editor.reconcile(a, 'Submitted');
+  const recovered = get(reload(storage).drafts).get(a);
+  assert.equal(recovered.body, 'Continued after switching back');
+  assert.equal(recovered.conflict, 'Submitted');
+});
+
+test('a local revert while saving survives a reload before the write reaches the hub', async () => {
+  for (const original of ['Original', '']) {
+    const storage = memoryStorage();
+    const editor = reload(storage);
+    editor.edit('Submitted', a, original);
+    const held = Promise.withResolvers();
+    const pending = editor.save(() => held.promise, false, a);
+    editor.edit(original, a);
+    editor.clear();
+    const resumed = reload(storage);
+    resumed.reconcile(a, original);
+    resumed.restored(a, original);
+    assert.equal(get(resumed.drafts).get(a).failed, true);
+    const undo = resumed.discard(a);
+    assert.ok(undo());
+    assert.equal(get(resumed.drafts).get(a).body, original);
+    assert.equal(reload(storage).unsafeToClose(), true);
+    held.resolve();
+    assert.equal(await pending, false);
+    resumed.restored(a, 'Submitted');
+    assert.equal(get(resumed.drafts).get(a).body, original);
+    assert.equal(get(resumed.drafts).get(a).conflict, 'Submitted');
+    assert.equal(await resumed.save(assert.fail, false, a), false);
+    assert.ok(await resumed.save(async (body, expected) => {
+      assert.deepEqual([body, expected], [original, 'Submitted']);
+    }, true, a));
+    assert.equal(reload(storage).unsafeToClose(), false);
+  }
+});
+
+test('a blocked storage read does not turn the next keystroke into a destructive overwrite', () => {
+  const storage = memoryStorage();
+  const editor = reload(storage);
+  editor.edit('Already persisted', a, '');
+  const blocked = reload({ ...storage, getItem() { throw new Error('Blocked'); } });
+  blocked.edit('In memory', b, '');
+  assert.equal(get(blocked.drafts).get(b).volatile, true);
+  assert.equal(get(reload(storage).drafts).get(a).body, 'Already persisted');
+});
+
+test('memory-only edits stay private and survive library changes even with a stale backup and a late save', async () => {
+  for (const storage of [null, memoryStorage()]) {
+    const editor = reload(storage);
+    editor.edit('First version', a, 'Original');
+    const write = storage?.setItem;
+    if (storage) storage.setItem = () => { throw new Error('Full'); };
+    editor.edit('Submitted', a);
+    const held = Promise.withResolvers();
+    const pending = editor.save(() => held.promise, false, a);
+    editor.edit('Newest text', a);
+    editor.clear();
+    editor.hydrate('other');
+    assert.equal(get(editor.drafts).size, 0);
+    assert.equal(editor.unsafeToClose(), true);
+    editor.clear();
+    if (storage) storage.setItem = write;
+    editor.hydrate('library');
+    held.resolve();
+    assert.equal(await pending, false);
+    const draft = get(editor.drafts).get(a);
+    assert.equal(draft.body, 'Newest text');
+    assert.equal(draft.failed, true);
+    assert.equal(draft.volatile, !storage);
+    if (storage) assert.equal(get(reload(storage).drafts).get(a).body, 'Newest text');
+    editor.discard(a);
+    assert.equal(editor.unsafeToClose(), false);
+  }
 });
